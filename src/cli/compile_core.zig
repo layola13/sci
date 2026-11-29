@@ -94,7 +94,7 @@ pub fn compileSource(allocator: std.mem.Allocator, source_path: []const u8, opti
         return switch (verified) {
             .ok => |ok| blk: {
                 const digest = incr_verify.hashInstructionsMode(flat.instructions, verifyModeByte(options.default_immutable));
-                incr_verify.recordVerified(digest);
+                incr_verify.recordVerified(digest, "build-exe");
                 break :blk .{ .ok = .{ .flat = flat, .verified = ok, .metrics = computeCompileMetrics(&flat, &ok, if (options.profile) .{ .load_ns = 0, .setup_ns = 0, .flatten_ns = 0, .verify_ns = 0, .total_ns = if (total_start) |start| elapsedNs(start) else null } else null, memory_metrics) } };
             },
             .trap => |report| {
@@ -226,7 +226,7 @@ pub fn compileSource(allocator: std.mem.Allocator, source_path: []const u8, opti
     const content_hash = incr_verify.hashInstructionsMode(flat.instructions, verifyModeByte(options.default_immutable));
     // Phase B-B hybrid: on verdict hit rebuild a trusted annotated shell from the
     // current FlattenResult (no dangling VerifyOk reuse). Misses run the referee.
-    if (incr_verify.isVerified(content_hash)) {
+    if (incr_verify.isVerified(content_hash, "build-exe")) {
         const trusted = try trustedSabVerifyOk(allocator, &flat);
         const verify_ns = if (verify_start) |start| elapsedNs(start) else 0;
         if (memory_metrics) |*memory| {
@@ -249,7 +249,7 @@ pub fn compileSource(allocator: std.mem.Allocator, source_path: []const u8, opti
 
     return switch (verified) {
         .ok => |ok| blk: {
-            incr_verify.recordVerified(content_hash);
+            incr_verify.recordVerified(content_hash, "build-exe");
             // NOTE: no recordResultFromInstructions call here on purpose
             // (LINE-OPT-INCR-SNAPSHOT-FIX, R320 opt1_stop). The B-B result
             // snapshot it built is a write-only cache: hasResult has zero
