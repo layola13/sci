@@ -54,6 +54,21 @@
 // when there is no positive-constant increment, as in a loop whose
 // index is a loop-invariant parameter).
 //
+// Round 4 extends the dominating class in two ways (Rung 1 only):
+//   * facts are also collected from the loop body: the comparisons on
+//     the single-predecessor chain dominating the check (see
+//     collectBodyFacts). A fact on a nested Vec's length lives in the
+//     body, not on the header's OK-chain.
+//   * the leaf-register requirement on the fact's bound base is
+//     replaced by D6': the base's defining chain must be pure
+//     (borrow/load/ptr_add/assign/add-mul only, rooted at leaf
+//     registers), and the mutation scan for such a base is the Rung-1
+//     chain scan (see mutationScanDomChain): the interval must contain
+//     no store, atomic, call, or take, and no chain register may be
+//     redefined there, and the chain's leaf roots must not escape the
+//     function. Intervals containing a store or a call are NOT covered
+//     by Rung 1 (that is later work, Rung 2).
+//
 // Soundness notes (read before extending):
 //   * Loops are found textually: the plugin emits structured while loops
 //     (header, body, exit in order, one backward `jmp`). A general
@@ -784,6 +799,286 @@ fn mutationScanDom(
     return null;
 }
 
+// ---------------------------------------------------------------- round 4: nested-Vec facts (Rung 1)
+
+/// Index of the start of the block containing `idx` (scan back to the
+/// nearest label / function declaration, or 0).
+fn blockStart(insts: []const Inst, idx: usize) usize {
+    var s = idx;
+    while (s > 0) {
+        s -= 1;
+        if (insts[s].kind == .label) return s;
+        if (insts[s].kind == .func_decl) return s;
+    }
+    return 0;
+}
+
+/// Collect the defining chain of `reg` (used at `use_pos`): every
+/// register the value is computed from, the leaf roots (registers with
+/// no definition in [0, use)), and the defining instruction indices
+/// (the chain's own definitions). Sets `pure.*` to false when any
+/// definition's kind is outside the pure set (borrow / load / ptr_add
+/// / assign / op add-mul), or the chain is deeper than 16. A leaf
+/// register yields pure == true with itself as the only root. The
+/// lists are appended to (with dedupe), so the fact-side and
+/// check-side chains can share them.
+fn collectBoundChain(
+    insts: []const Inst,
+    reg: u32,
+    use_pos: usize,
+    regs: *std.array_list.Managed(u32),
+    roots: *std.array_list.Managed(u32),
+    defs: *std.array_list.Managed(usize),
+    pure: *bool,
+) !void {
+    try collectChainReg(insts, reg, use_pos, regs, roots, defs, pure, 0);
+}
+
+fn collectChainReg(
+    insts: []const Inst,
+    reg: u32,
+    use_pos: usize,
+    regs: *std.array_list.Managed(u32),
+    roots: *std.array_list.Managed(u32),
+    defs: *std.array_list.Managed(usize),
+    pure: *bool,
+    depth: u32,
+) !void {
+    if (depth > 16) {
+        pure.* = false;
+        return;
+    }
+    var seen = false;
+    for (regs.items) |r| {
+        if (r == reg) {
+            seen = true;
+            break;
+        }
+    }
+    if (!seen) try regs.append(reg);
+    const def_idx = findDef(insts, 0, use_pos, reg) orelse {
+        var rseen = false;
+        for (roots.items) |r| {
+            if (r == reg) {
+                rseen = true;
+                break;
+            }
+        }
+        if (!rseen) try roots.append(reg);
+        return;
+    };
+    var dseen = false;
+    for (defs.items) |d| {
+        if (d == def_idx) {
+            dseen = true;
+            break;
+        }
+    }
+    if (dseen) return;
+    try defs.append(def_idx);
+    const def = insts[def_idx];
+    switch (def.kind) {
+        .borrow, .load, .ptr_add, .assign => {},
+        .op => {
+            const k = def.op_kind orelse {
+                pure.* = false;
+                return;
+            };
+            if (k != .add and k != .mul) {
+                pure.* = false;
+                return;
+            }
+        },
+        else => {
+            pure.* = false;
+            return;
+        },
+    }
+    for (def.operands[1..]) |op| {
+        if (regOf(op)) |r| {
+            try collectChainReg(insts, r, def_idx, regs, roots, defs, pure, depth + 1);
+        }
+    }
+}
+
+/// The Rung-1 chain mutation scan for the dominating class, over
+/// [scan_lo, scan_hi). Returns null when the scan passes, or a reason
+/// string when it rejects. Rules:
+///   * any store / atomic_store / atomic_rmw / cmpxchg rejects;
+///   * any call / call_indirect rejects;
+///   * any `take` rejects;
+///   * a definition of a chain register rejects, unless it is the
+///     chain's own defining instruction (recorded in
+///     `chain_def_idxs`);
+///   * every chain root (and the two bound bases, which are borrow
+///     locals) must not escape the function (never stored as a value,
+///     never borrowed), checked over the whole function first.
+/// A `.move_` (`^x`) is an ownership annotation with no runtime effect
+/// (the interpreter leaves the register's value untouched), so it never
+/// counts as a redefinition. The scan is sound because with no write
+/// and no call in the interval, no chain link's memory can change, and
+/// with no chain-register redefinition (and the leaf-version checks in
+/// sameValue / D2 / D5), no chain link's register value can change.
+fn mutationScanDomChain(
+    insts: []const Inst,
+    func_start: usize,
+    func_end: usize,
+    scan_lo: usize,
+    scan_hi: usize,
+    chain_roots: []const u32,
+    chain_regs: []const u32,
+    chain_def_idxs: []const usize,
+    escape_bases: []const u32,
+) ?[]const u8 {
+    for (escape_bases) |b| {
+        if (boundBaseEscapes(insts, func_start, func_end, b)) {
+            return "bound base escapes the function (stored as a value or borrowed)";
+        }
+    }
+    for (chain_roots) |r| {
+        if (boundBaseEscapes(insts, func_start, func_end, r)) {
+            return "chain root register escapes the function (stored as a value or borrowed)";
+        }
+    }
+    var s = scan_lo;
+    while (s < scan_hi and s < insts.len) : (s += 1) {
+        const inst = insts[s];
+        const k = inst.kind;
+        if (isMemoryWrite(k)) {
+            return "store or atomic write on the path from the fact to the check";
+        }
+        if (isCall(k)) {
+            return "call on the path from the fact to the check";
+        }
+        if (k == .take) {
+            return "take on the path from the fact to the check";
+        }
+        // `.move_` (`^x`) is an ownership annotation: the interpreter
+        // leaves the register's value untouched, so it is not a
+        // redefinition.
+        if (k == .move_) continue;
+        if (definesReg(inst)) |d| {
+            for (chain_regs) |r| {
+                if (d != r) continue;
+                var allowed = false;
+                for (chain_def_idxs) |di| {
+                    if (di == s) {
+                        allowed = true;
+                        break;
+                    }
+                }
+                if (!allowed) {
+                    return "chain register redefined on the path from the fact to the check";
+                }
+                break;
+            }
+        }
+    }
+    return null;
+}
+
+/// Collect dominating facts from the loop body: walk the
+/// single-predecessor chain backward from the check's block, taking
+/// the comparison of each predecessor block reached on its true edge.
+/// The walk stops at the loop header (header facts already come from
+/// collectEntryFacts), at a block with != 1 predecessor, at a non-`br`
+/// predecessor (a `jmp` carries no comparison), or after 64 steps /
+/// 16 facts. Any stop only loses facts, never claims a false one.
+/// Only true-edge facts are taken: a false-edge comparison proves the
+/// negated inequality, which Rung 1 does not use. Fact extraction
+/// mirrors collectEntryFacts (unsigned comparison, bound side must be
+/// a load in the same block).
+fn collectBodyFacts(allocator: std.mem.Allocator, insts: []const Inst, header_idx: usize, br_idx: usize) ![]DomFact {
+    var facts = std.array_list.Managed(DomFact).init(allocator);
+    var cur_start = blockStart(insts, br_idx);
+    if (insts[cur_start].kind != .label) return facts.toOwnedSlice();
+    var cur_label = labelOf(insts[cur_start].operands[1]) orelse return facts.toOwnedSlice();
+    var steps: usize = 0;
+    while (steps < 64) : (steps += 1) {
+        // Find the (unique) predecessor terminator targeting cur_label.
+        var pred_idx: ?usize = null;
+        var pred_is_br = false;
+        var pred_count: usize = 0;
+        for (insts, 0..) |inst, i| {
+            if (inst.kind == .br) {
+                const t = labelOf(inst.operands[1]) orelse continue;
+                const f = labelOf(inst.operands[3]) orelse continue;
+                if (t == cur_label or f == cur_label) {
+                    pred_count += 1;
+                    pred_idx = i;
+                    pred_is_br = true;
+                }
+            } else if (inst.kind == .jmp) {
+                const t = labelOf(inst.operands[1]) orelse continue;
+                if (t == cur_label) {
+                    pred_count += 1;
+                    if (pred_idx == null) {
+                        pred_idx = i;
+                        pred_is_br = false;
+                    }
+                }
+            }
+        }
+        if (pred_count != 1) break;
+        const pbr = pred_idx.?;
+        if (!pred_is_br) break;
+        const p_start = blockStart(insts, pbr);
+        if (p_start >= cur_start) break; // no backward progress
+        if (p_start <= header_idx) break; // reached the header (or before)
+        const true_label = labelOf(insts[pbr].operands[1]) orelse break;
+        if (true_label == cur_label) {
+            const cond_reg = regOf(insts[pbr].operands[0]) orelse {
+                cur_label = labelOf(insts[p_start].operands[1]) orelse break;
+                cur_start = p_start;
+                continue;
+            };
+            if (findDef(insts, p_start, pbr, cond_reg)) |cmp_idx| {
+                const cmp = insts[cmp_idx];
+                if (cmp.kind == .op) {
+                    if (cmp.op_kind) |kind| {
+                        if (kind == .ult or kind == .ule or kind == .ugt or kind == .uge) {
+                            if (regOf(cmp.operands[1])) |lhs| {
+                                if (regOf(cmp.operands[2])) |rhs| {
+                                    var fact = DomFact{
+                                        .br_idx = pbr,
+                                        .cmp_idx = cmp_idx,
+                                        .cmp_kind = kind,
+                                        .idx_reg = 0,
+                                        .bound_reg = 0,
+                                        .bound_base = 0,
+                                        .bound_offset = 0,
+                                        .bound_load_idx = 0,
+                                        .has_bound = false,
+                                    };
+                                    for ([_]struct { idx: u32, bnd: u32 }{
+                                        .{ .idx = lhs, .bnd = rhs },
+                                        .{ .idx = rhs, .bnd = lhs },
+                                    }) |c| {
+                                        const li = findDef(insts, p_start, cmp_idx, c.bnd) orelse continue;
+                                        const ld = loadOperands(insts[li]) orelse continue;
+                                        fact.idx_reg = c.idx;
+                                        fact.bound_reg = c.bnd;
+                                        fact.bound_base = ld.base;
+                                        fact.bound_offset = ld.offset;
+                                        fact.bound_load_idx = li;
+                                        fact.has_bound = true;
+                                        break;
+                                    }
+                                    try facts.append(fact);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cur_label = labelOf(insts[p_start].operands[1]) orelse break;
+        cur_start = p_start;
+        if (facts.items.len >= 16) break;
+    }
+    return facts.toOwnedSlice();
+}
+
 // ---------------------------------------------------------------- analysis
 
 const LoopHead = struct {
@@ -1189,9 +1484,17 @@ fn analyzeCheck(
     // tried in OK-chain order; the first that proves the goal wins. A
     // fact is skipped when it is the check itself (a check cannot prove
     // itself), when it has no load bound, or when any gate fails.
+    // Round 4 also tries the body facts: comparisons on the
+    // single-predecessor chain dominating this check.
     var dom_unproven = false;
     var dom_reason: []const u8 = "";
-    for (entry_facts) |fact| {
+    const body_facts = try collectBodyFacts(allocator, insts, func_start, br_idx);
+    defer allocator.free(body_facts);
+    var all_facts = std.array_list.Managed(DomFact).init(allocator);
+    defer all_facts.deinit();
+    try all_facts.appendSlice(entry_facts);
+    try all_facts.appendSlice(body_facts);
+    for (all_facts.items) |fact| {
         if (fact.cmp_idx == cmp_idx) continue;
         if (!fact.has_bound) continue;
         const fact_ineq = normalizeCmp(fact.cmp_kind, regOf(insts[fact.cmp_idx].operands[1]).?, regOf(insts[fact.cmp_idx].operands[2]).?, fact.idx_reg, fact.bound_reg) orelse continue;
@@ -1215,14 +1518,41 @@ fn analyzeCheck(
         }
         // Gate D5: the bound base is not redefined between fact and check.
         if (versionAt(insts, func_start, fact.bound_load_idx, fact.bound_base) != versionAt(insts, func_start, bound_load_idx, bound_base)) continue;
-        // Gate D6: the fact's bound base is a leaf register (a function
-        // parameter). A base loaded from memory could be reached through
-        // a containing struct passed to a call, which the scan below
-        // cannot rule out; such facts are out of scope for this class.
-        if (findDef(insts, 0, fact.bound_load_idx, fact.bound_base) != null) continue;
+        // Gate D6' (round 4): the fact's bound base is a leaf register
+        // (a function parameter), or its defining chain is pure
+        // (borrow/load/ptr_add/assign/add-mul only, rooted at leaf
+        // registers). A base whose chain contains a call result (or any
+        // other kind) cannot be reasoned about, so such facts stay out
+        // of scope. The pure chain's registers, roots, and defining
+        // instructions are collected for the D7 scan below.
+        const base_is_leaf = findDef(insts, 0, fact.bound_load_idx, fact.bound_base) == null;
+        var chain_regs = std.array_list.Managed(u32).init(allocator);
+        defer chain_regs.deinit();
+        var chain_roots = std.array_list.Managed(u32).init(allocator);
+        defer chain_roots.deinit();
+        var chain_defs = std.array_list.Managed(usize).init(allocator);
+        defer chain_defs.deinit();
+        if (!base_is_leaf) {
+            var chain_pure = true;
+            try collectBoundChain(insts, fact.bound_base, fact.bound_load_idx, &chain_regs, &chain_roots, &chain_defs, &chain_pure);
+            if (!chain_pure) continue;
+            // The check side's chain must be pure too (sameValue already
+            // showed the two chains compute the same value; an impure
+            // check-side chain cannot be scanned).
+            var check_pure = true;
+            try collectBoundChain(insts, bound_base, bound_load_idx, &chain_regs, &chain_roots, &chain_defs, &check_pure);
+            if (!check_pure) continue;
+        }
         // Gate D7: the relaxed mutation scan on [fact chain start,
-        // check bound load).
-        const scan_reason = try mutationScanDom(allocator, insts, 0, insts.len, fact_chain_start, bound_load_idx, fact.bound_base, fact.bound_offset, symbols);
+        // check bound load). Leaf bases use the round-3 scan (stores
+        // and calls are allowed when they provably miss the bound);
+        // load-derived bases use the round-4 Rung-1 chain scan (the
+        // interval must contain no store, atomic, call, or take, and
+        // no chain register may be redefined there).
+        const scan_reason = if (base_is_leaf)
+            try mutationScanDom(allocator, insts, 0, insts.len, fact_chain_start, bound_load_idx, fact.bound_base, fact.bound_offset, symbols)
+        else
+            mutationScanDomChain(insts, 0, insts.len, fact_chain_start, bound_load_idx, chain_roots.items, chain_regs.items, chain_defs.items, &.{ fact.bound_base, bound_base });
         if (scan_reason) |r| {
             dom_reason = r;
             continue;
@@ -2223,4 +2553,375 @@ test "obligation proves a dominating check past a call that does not receive the
     try std.testing.expectEqual(@as(u32, 1), result.stats.proven);
     try std.testing.expectEqual(@as(u32, 0), result.stats.unproven);
     try std.testing.expect(result.obligations[1].status == .proven);
+}
+
+// ---------------------------------------------------------------- nested-Vec tests (round 4)
+//
+// The nested-Vec loop: the header first checks `i < len(conns)`, then
+// the real condition `i < len(other)`. The index `before` is a
+// loop-invariant parameter (never incremented). In the body, a
+// dominating `ugt` comparison guards `before < len(nested)`, where
+// `nested` is the Vec in `conns[i]`'s +24 field, reached through a
+// borrow of a field load; the body's bounds check compares `before`
+// against the same length recomputed through an identical chain. The
+// IV class cannot prove it (`before` is not the IV); the dominating
+// class must prove it from the body's `ugt` fact via D6' + the Rung-1
+// chain scan. Mirrors @sla__conn_exec_all (main.sa:96773 fact,
+// 96802 check).
+
+const N_CONNS: u32 = 1;
+const N_I: u32 = 2;
+const N_BEFORE: u32 = 3;
+const N_OTHER: u32 = 4;
+const N_TOTAL: u32 = 5;
+const N_VAL: u32 = 6;
+const N_ONE: u32 = 7;
+const N_F_PTR: u32 = 10;
+const N_F_MUL: u32 = 11;
+const N_F_ADDR: u32 = 12;
+const N_F_ELEM: u32 = 13;
+const N_F_FADDR: u32 = 14;
+const N_F_FIELD: u32 = 15;
+const N_F_BORROW: u32 = 16;
+const N_F_LEN: u32 = 17;
+const N_F_COND: u32 = 18;
+const N_C_PTR: u32 = 20;
+const N_C_MUL: u32 = 21;
+const N_C_ADDR: u32 = 22;
+const N_C_ELEM: u32 = 23;
+const N_C_FADDR: u32 = 24;
+const N_C_FIELD: u32 = 25;
+const N_C_BORROW: u32 = 26;
+const N_C_LEN: u32 = 27;
+const N_C_COND: u32 = 28;
+const N_E_LEN: u32 = 30;
+const N_E_COND: u32 = 31;
+const N_H_LEN: u32 = 32;
+const N_H_COND: u32 = 33;
+const N_M_LEN: u32 = 34;
+const N_M_COND: u32 = 35;
+const N_INC: u32 = 36;
+const N_CALLRES: u32 = 37;
+
+const N_L_ENTRY: u32 = 400;
+const N_L_HEAD: u32 = 401;
+const N_L_OKE: u32 = 402;
+const N_L_OOB_E: u32 = 403;
+const N_L_BODY: u32 = 404;
+const N_L_THEN: u32 = 405;
+const N_L_ELSE: u32 = 406;
+const N_L_CHECK: u32 = 407;
+const N_L_OK: u32 = 408;
+const N_L_OOB: u32 = 409;
+const N_L_OOB_M: u32 = 410;
+const N_L_FALSE: u32 = 411;
+const N_L_EXIT: u32 = 412;
+const N_L_SKIP: u32 = 413;
+
+const NestedVariant = enum { base, store_in_interval, call_in_interval, fact_false_side, call_chain };
+
+fn mkBorrow(dst: u32, src: u32, line: u32) Inst {
+    var inst = mk(.borrow, line);
+    inst.operands[0] = .{ .reg = dst };
+    inst.operands[1] = .{ .reg = src };
+    return inst;
+}
+
+fn mkPtrAddImm(dst: u32, base: u32, off: u64, line: u32) Inst {
+    var inst = mk(.ptr_add, line);
+    inst.operands[0] = .{ .reg = dst };
+    inst.operands[1] = .{ .reg = base };
+    inst.operands[2] = .{ .imm_u64 = off };
+    return inst;
+}
+
+fn mkCall(dst: u32, body: []const u8, line: u32) Inst {
+    var call = mk(.call, line);
+    call.operands[0] = .{ .reg = dst };
+    call.operands[1] = .{ .text = body };
+    return call;
+}
+
+fn buildNestedVecLoop(allocator: std.mem.Allocator, variant: NestedVariant) ![]Inst {
+    var list = std.array_list.Managed(Inst).init(allocator);
+    var line: u32 = 1;
+    try list.append(mk(.func_decl, line));
+    line += 1;
+    try list.append(mkLabel(N_L_ENTRY, line));
+    line += 1;
+    var a = mk(.assign, line);
+    a.operands[0] = .{ .reg = N_TOTAL };
+    a.operands[1] = .{ .imm_i64 = 0 };
+    try list.append(a);
+    line += 1;
+    a = mk(.assign, line);
+    a.operands[0] = .{ .reg = N_ONE };
+    a.operands[1] = .{ .imm_i64 = 1 };
+    try list.append(a);
+    line += 1;
+    a = mk(.assign, line);
+    a.operands[0] = .{ .reg = N_VAL };
+    a.operands[1] = .{ .imm_i64 = 42 };
+    try list.append(a);
+    line += 1;
+    try list.append(mkJmp(N_L_HEAD, line));
+    line += 1;
+    // Header: `i < len(conns)` bounds check (entry fact).
+    try list.append(mkLabel(N_L_HEAD, line));
+    line += 1;
+    try list.append(mkLoad(N_E_LEN, N_CONNS, 8, line));
+    line += 1;
+    try list.append(mkOp(N_E_COND, .ult, .{ .reg = N_I }, .{ .reg = N_E_LEN }, line));
+    line += 1;
+    try list.append(mkBr(N_E_COND, N_L_OKE, N_L_OOB_E, line));
+    line += 1;
+    try list.append(mkLabel(N_L_OOB_E, line));
+    line += 1;
+    var p = mk(.panic, line);
+    p.operands[0] = .{ .text = "32" };
+    try list.append(p);
+    line += 1;
+    // Real condition: `i < len(other)`.
+    try list.append(mkLabel(N_L_OKE, line));
+    line += 1;
+    try list.append(mkLoad(N_H_LEN, N_OTHER, 8, line));
+    line += 1;
+    try list.append(mkOp(N_H_COND, .ult, .{ .reg = N_I }, .{ .reg = N_H_LEN }, line));
+    line += 1;
+    try list.append(mkBr(N_H_COND, N_L_BODY, N_L_FALSE, line));
+    line += 1;
+    // Fact block: the nested-Vec length comparison.
+    try list.append(mkLabel(N_L_BODY, line));
+    line += 1;
+    if (variant == .call_chain) {
+        // The bound chain runs through a call result: D6' must refuse.
+        try list.append(mkCall(N_F_FIELD, "@g()", line));
+        line += 1;
+    } else {
+        try list.append(mkLoad(N_F_PTR, N_CONNS, 0, line));
+        line += 1;
+        try list.append(mkOp(N_F_MUL, .mul, .{ .reg = N_I }, .{ .imm_i64 = 8 }, line));
+        line += 1;
+        try list.append(mkPtrAdd(N_F_ADDR, N_F_PTR, N_F_MUL, line));
+        line += 1;
+        try list.append(mkLoad(N_F_ELEM, N_F_ADDR, 0, line));
+        line += 1;
+        try list.append(mkPtrAddImm(N_F_FADDR, N_F_ELEM, 24, line));
+        line += 1;
+        try list.append(mkLoad(N_F_FIELD, N_F_FADDR, 0, line));
+        line += 1;
+    }
+    try list.append(mkBorrow(N_F_BORROW, N_F_FIELD, line));
+    line += 1;
+    try list.append(mkLoad(N_F_LEN, N_F_BORROW, 8, line));
+    line += 1;
+    // A `^field` move marker after the bound load, as the real .sa has
+    // (`^tmp_29551`): an ownership annotation, not a redefinition.
+    if (variant != .call_chain) {
+        var mv = mk(.move_, line);
+        mv.operands[0] = .{ .reg = N_F_FIELD };
+        try list.append(mv);
+        line += 1;
+    }
+    try list.append(mkOp(N_F_COND, .ugt, .{ .reg = N_F_LEN }, .{ .reg = N_BEFORE }, line));
+    line += 1;
+    if (variant == .fact_false_side) {
+        try list.append(mkBr(N_F_COND, N_L_SKIP, N_L_CHECK, line));
+    } else if (variant == .call_chain) {
+        try list.append(mkBr(N_F_COND, N_L_CHECK, N_L_ELSE, line));
+    } else {
+        try list.append(mkBr(N_F_COND, N_L_THEN, N_L_ELSE, line));
+    }
+    line += 1;
+    // Else block: exit the loop.
+    if (variant != .fact_false_side) {
+        try list.append(mkLabel(N_L_ELSE, line));
+        line += 1;
+        try list.append(mkJmp(N_L_EXIT, line));
+        line += 1;
+    }
+    // Intermediate block: an `i < len(conns)` check (base variants).
+    if (variant == .base or variant == .store_in_interval or variant == .call_in_interval) {
+        try list.append(mkLabel(N_L_THEN, line));
+        line += 1;
+        if (variant == .store_in_interval) {
+            // A store to the field slot (element + 24) inside the
+            // fact-to-check interval: the Rung-1 chain scan must refuse.
+            try list.append(mkStore(N_F_ADDR, 24, N_VAL, line));
+            line += 1;
+        }
+        if (variant == .call_in_interval) {
+            // Any call inside the interval: the Rung-1 chain scan must
+            // refuse (and the no-table relaxed scan refuses it for the
+            // intermediate check too).
+            try list.append(mkCall(N_CALLRES, "@f(&other)", line));
+            line += 1;
+        }
+        try list.append(mkLoad(N_M_LEN, N_CONNS, 8, line));
+        line += 1;
+        try list.append(mkOp(N_M_COND, .ult, .{ .reg = N_I }, .{ .reg = N_M_LEN }, line));
+        line += 1;
+        try list.append(mkBr(N_M_COND, N_L_CHECK, N_L_OOB_M, line));
+        line += 1;
+        try list.append(mkLabel(N_L_OOB_M, line));
+        line += 1;
+        p = mk(.panic, line);
+        p.operands[0] = .{ .text = "32" };
+        try list.append(p);
+        line += 1;
+    }
+    // Skip block: the fact's true side when the check is on the false side.
+    if (variant == .fact_false_side) {
+        try list.append(mkLabel(N_L_SKIP, line));
+        line += 1;
+        try list.append(mkJmp(N_L_OK, line));
+        line += 1;
+    }
+    // Check block: `before < len(nested)`, recomputed chain.
+    try list.append(mkLabel(N_L_CHECK, line));
+    line += 1;
+    if (variant == .call_chain) {
+        try list.append(mkLoad(N_C_LEN, N_F_BORROW, 8, line));
+        line += 1;
+    } else {
+        try list.append(mkLoad(N_C_PTR, N_CONNS, 0, line));
+        line += 1;
+        try list.append(mkOp(N_C_MUL, .mul, .{ .reg = N_I }, .{ .imm_i64 = 8 }, line));
+        line += 1;
+        try list.append(mkPtrAdd(N_C_ADDR, N_C_PTR, N_C_MUL, line));
+        line += 1;
+        try list.append(mkLoad(N_C_ELEM, N_C_ADDR, 0, line));
+        line += 1;
+        try list.append(mkPtrAddImm(N_C_FADDR, N_C_ELEM, 24, line));
+        line += 1;
+        try list.append(mkLoad(N_C_FIELD, N_C_FADDR, 0, line));
+        line += 1;
+        try list.append(mkBorrow(N_C_BORROW, N_C_FIELD, line));
+        line += 1;
+        try list.append(mkLoad(N_C_LEN, N_C_BORROW, 8, line));
+        line += 1;
+    }
+    try list.append(mkOp(N_C_COND, .ult, .{ .reg = N_BEFORE }, .{ .reg = N_C_LEN }, line));
+    line += 1;
+    try list.append(mkBr(N_C_COND, N_L_OK, N_L_OOB, line));
+    line += 1;
+    try list.append(mkLabel(N_L_OOB, line));
+    line += 1;
+    p = mk(.panic, line);
+    p.operands[0] = .{ .text = "32" };
+    try list.append(p);
+    line += 1;
+    // Increment the counter (not `i`), back edge.
+    try list.append(mkLabel(N_L_OK, line));
+    line += 1;
+    try list.append(mkOp(N_INC, .add, .{ .reg = N_TOTAL }, .{ .reg = N_ONE }, line));
+    line += 1;
+    try list.append(mkOp(N_TOTAL, .add, .{ .reg = N_INC }, .{ .imm_i64 = 0 }, line));
+    line += 1;
+    try list.append(mkJmp(N_L_HEAD, line));
+    line += 1;
+    // Exit.
+    try list.append(mkLabel(N_L_FALSE, line));
+    line += 1;
+    try list.append(mkJmp(N_L_EXIT, line));
+    line += 1;
+    try list.append(mkLabel(N_L_EXIT, line));
+    line += 1;
+    var ret = mk(.return_, line);
+    ret.operands[0] = .{ .reg = N_TOTAL };
+    try list.append(ret);
+    return list.toOwnedSlice();
+}
+
+test "obligation proves a nested-vec check from a dominating body fact" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const insts = try buildNestedVecLoop(arena.allocator(), .base);
+    const result = try analyzeFunction(arena.allocator(), insts, 0, "nested_vec");
+    // 3 checks: the header's own `i < len(conns)` check, the body's
+    // intermediate `i < len(conns)` check, and the nested `before`
+    // check. The header check cannot prove itself; the other two are
+    // proven (the intermediate from the entry fact, the nested one
+    // from the body's `ugt` fact).
+    try std.testing.expectEqual(@as(u32, 1), result.stats.loops_found);
+    try std.testing.expectEqual(@as(u32, 3), result.stats.checks_found);
+    try std.testing.expectEqual(@as(u32, 2), result.stats.target_class);
+    try std.testing.expectEqual(@as(u32, 2), result.stats.proven);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.unproven);
+    try std.testing.expectEqual(@as(u32, 1), result.stats.not_target_class);
+    try std.testing.expectEqual(@as(u32, 3), result.obligations.len);
+    try std.testing.expect(result.obligations[0].status == .not_target_class);
+    try std.testing.expect(result.obligations[1].status == .proven);
+    try std.testing.expect(result.obligations[2].status == .proven);
+    try std.testing.expectEqualStrings("proved from a dominating loop-entry check and verified by the Farkas checker", result.obligations[2].reason);
+}
+
+test "obligation refuses a nested-vec check when a store writes the field slot" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const insts = try buildNestedVecLoop(arena.allocator(), .store_in_interval);
+    const result = try analyzeFunction(arena.allocator(), insts, 0, "nested_store");
+    // The intermediate check still proves (the store's base is a load
+    // result, so the round-3 scan allows it); the nested check must
+    // refuse: the Rung-1 chain scan rejects any store in the interval.
+    try std.testing.expectEqual(@as(u32, 3), result.stats.checks_found);
+    try std.testing.expectEqual(@as(u32, 1), result.stats.target_class);
+    try std.testing.expectEqual(@as(u32, 1), result.stats.proven);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.unproven);
+    try std.testing.expectEqual(@as(u32, 2), result.stats.not_target_class);
+    try std.testing.expect(result.obligations[1].status == .proven);
+    try std.testing.expect(result.obligations[2].status == .not_target_class);
+}
+
+test "obligation refuses a nested-vec check when a call sits in the interval" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const insts = try buildNestedVecLoop(arena.allocator(), .call_in_interval);
+    const result = try analyzeFunction(arena.allocator(), insts, 0, "nested_call");
+    // The call is in both checks' intervals: the intermediate check
+    // refuses (no symbol table to check the call's arguments), and the
+    // nested check refuses (the Rung-1 chain scan rejects any call).
+    try std.testing.expectEqual(@as(u32, 3), result.stats.checks_found);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.target_class);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.proven);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.unproven);
+    try std.testing.expectEqual(@as(u32, 3), result.stats.not_target_class);
+    try std.testing.expect(result.obligations[1].status == .not_target_class);
+    try std.testing.expect(result.obligations[2].status == .not_target_class);
+}
+
+test "obligation refuses a nested-vec check when the fact guards the false side" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const insts = try buildNestedVecLoop(arena.allocator(), .fact_false_side);
+    const result = try analyzeFunction(arena.allocator(), insts, 0, "nested_false_side");
+    // The check sits on the fact's false edge, so the `ugt` fact does
+    // not dominate it on its true edge: Rung 1 takes no fact here.
+    try std.testing.expectEqual(@as(u32, 2), result.stats.checks_found);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.target_class);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.proven);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.unproven);
+    try std.testing.expectEqual(@as(u32, 2), result.stats.not_target_class);
+    try std.testing.expect(result.obligations[1].status == .not_target_class);
+}
+
+test "obligation refuses a nested-vec check when the bound chain runs through a call" {
+    const alloc = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(alloc);
+    defer arena.deinit();
+    const insts = try buildNestedVecLoop(arena.allocator(), .call_chain);
+    const result = try analyzeFunction(arena.allocator(), insts, 0, "nested_call_chain");
+    // The fact's bound base is borrowed from a call result: D6' pure
+    // chain fails, so the fact is skipped even though the check reuses
+    // the same borrow register (D4 short-circuit).
+    try std.testing.expectEqual(@as(u32, 2), result.stats.checks_found);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.target_class);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.proven);
+    try std.testing.expectEqual(@as(u32, 0), result.stats.unproven);
+    try std.testing.expectEqual(@as(u32, 2), result.stats.not_target_class);
+    try std.testing.expect(result.obligations[1].status == .not_target_class);
 }
