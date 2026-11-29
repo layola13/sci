@@ -1,0 +1,62 @@
+// Behaviour tests for sa_std/bytes_buffer.sai, the runtime
+// growable byte buffer added for psa GAP-net N-7.
+//
+// psa_std modules stage dyn-str bytes into fixed stack
+// arrays (4096 B for URLs / request bodies) because ptr+len
+// externs need a contiguous pointer. This test exercises the
+// sanctioned replacement: append byte-wise (the psa push
+// pattern) and in bulk, grow far past the old 4096 B cap,
+// read the contiguous pointer back, clear and free.
+//
+// On a tree without bytes_buffer.sai / the sa_bytes_buffer_*
+// externs this file cannot compile or link, which is what
+// makes it a regression test.
+//
+// Run from the sa_plugin_sla repo root with SA_PLUGIN_DEV=1
+// and SA_STD_DIR pointed at this sci tree's sa_std:
+//   sa test <sci>/tests/psa_gapnet_bytes_buffer.sla
+
+@import "sa_std/bytes_buffer.sai"
+@import "sa_std/ptr.sa"
+@import "sa_std/string.sa"
+
+@test "bytes buffer grows past the 4096 staging cap"() {
+    let h: u64 = sa_bytes_buffer_new();
+    if h != 0 { } else { panic(8201); };
+    let i: u64 = 0;
+    while i < 5000 {
+        let rc: i32 = sa_bytes_buffer_append_byte(h, 0x61);
+        if rc == 0 { } else { panic(8202); };
+        i = i + 1;
+    }
+    if sa_bytes_buffer_len(h) == 5000 { } else { panic(8203); };
+    let p: ptr = sa_bytes_buffer_data(h);
+    let one: [u8; 1] = [0u8; 1];
+    PTR_COPY_BYTES(PTR_BYTE_ADD(&one, 0), p, 1);
+    if one[0] == 0x61 { } else { panic(8204); };
+    PTR_COPY_BYTES(PTR_BYTE_ADD(&one, 0), PTR_BYTE_ADD(p, 4999), 1);
+    if one[0] == 0x61 { } else { panic(8205); };
+    let rc2: i32 = sa_bytes_buffer_append(h, STR_PTR("tail"), STR_LEN("tail"));
+    if rc2 == 0 { } else { panic(8206); };
+    if sa_bytes_buffer_len(h) == 5004 { } else { panic(8207); };
+    let p2: ptr = sa_bytes_buffer_data(h);
+    let four: [u8; 4] = [0u8; 4];
+    PTR_COPY_BYTES(PTR_BYTE_ADD(&four, 0), PTR_BYTE_ADD(p2, 5000), 4);
+    if four[0] == 0x74 { } else { panic(8208); };
+    if four[3] == 0x6c { } else { panic(8209); };
+    let rc3: i32 = sa_bytes_buffer_clear(h);
+    if rc3 == 0 { } else { panic(8210); };
+    if sa_bytes_buffer_len(h) == 0 { } else { panic(8211); };
+    let rc4: i32 = sa_bytes_buffer_free(h);
+    if rc4 == 0 { } else { panic(8212); };
+};
+
+@test "bytes buffer rejects bad handles loudly"() {
+    let rc: i32 = sa_bytes_buffer_append_byte(0, 0x61);
+    if rc != 0 { } else { panic(8221); };
+    let rc2: i32 = sa_bytes_buffer_append(0, STR_PTR("x"), STR_LEN("x"));
+    if rc2 != 0 { } else { panic(8222); };
+    if sa_bytes_buffer_len(0) == 0 { } else { panic(8223); };
+    let rc3: i32 = sa_bytes_buffer_clear(0);
+    if rc3 != 0 { } else { panic(8224); };
+};

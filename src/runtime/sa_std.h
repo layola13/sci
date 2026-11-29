@@ -1130,6 +1130,8 @@ const uint8_t *sa_http_client_resp_body_ptr(void *resp);
 uint32_t sa_http_client_resp_body_reader(void *resp, void **out_reader);
 uint32_t sa_http_client_resp_free(void *resp);
 uint32_t sa_http_client_resp_get_header(void *resp, const uint8_t *key, uint64_t key_len, const uint8_t **out_val, uint64_t *out_len);
+uint64_t sa_http_client_resp_header_count(void *resp);
+uint32_t sa_http_client_resp_header_at(void *resp, uint64_t index, const uint8_t **out_name, uint64_t *out_name_len, const uint8_t **out_val, uint64_t *out_val_len);
 uint32_t sa_http_client_resp_read_chunk(void *reader, uint8_t *buf, uint64_t cap, uint64_t *out_len);
 uint16_t sa_http_client_resp_status(void *resp);
 uint32_t sa_http_client_sse_free(void *handle);

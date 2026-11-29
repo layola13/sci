@@ -193,6 +193,33 @@ pub export fn sa_http_client_resp_get_header(resp: ?*anyopaque, key_ptr: ?[*]con
     }
     return @intFromEnum(AbiStatus.failed);
 }
+// psa GAP-net N-3: response header enumeration. The by-name
+// lookup above cannot enumerate (urllib info() / http.client
+// getheaders() need the full list, duplicates included). The
+// stored headers are exposed in wire order; name/value
+// pointers are borrowed from the response and stay valid
+// until sa_http_client_resp_free, exactly like
+// resp_get_header's value pointer.
+pub export fn sa_http_client_resp_header_count(resp: ?*anyopaque) u64 {
+    const resp_ptr = resp orelse return 0;
+    const response = @as(*HttpResponse, @ptrCast(@alignCast(resp_ptr)));
+    return @intCast(response.headers.len);
+}
+pub export fn sa_http_client_resp_header_at(resp: ?*anyopaque, index: u64, out_name_ptr: ?*?[*]const u8, out_name_len: ?*u64, out_val_ptr: ?*?[*]const u8, out_val_len: ?*u64) u32 {
+    const resp_ptr = resp orelse return @intFromEnum(AbiStatus.failed);
+    const name_slot = out_name_ptr orelse return @intFromEnum(AbiStatus.failed);
+    const name_len_slot = out_name_len orelse return @intFromEnum(AbiStatus.failed);
+    const value_slot = out_val_ptr orelse return @intFromEnum(AbiStatus.failed);
+    const value_len_slot = out_val_len orelse return @intFromEnum(AbiStatus.failed);
+    const response = @as(*HttpResponse, @ptrCast(@alignCast(resp_ptr)));
+    if (index >= response.headers.len) return @intFromEnum(AbiStatus.failed);
+    const header = response.headers[@intCast(index)];
+    name_slot.* = header.name.ptr;
+    name_len_slot.* = header.name.len;
+    value_slot.* = header.value.ptr;
+    value_len_slot.* = header.value.len;
+    return @intFromEnum(AbiStatus.ok);
+}
 pub export fn sa_http_client_resp_body_slice(resp: ?*anyopaque, out_body_ptr: ?*?[*]const u8, out_body_len: ?*u64) u32 {
     const resp_ptr = resp orelse return @intFromEnum(AbiStatus.failed);
     const ptr_slot = out_body_ptr orelse return @intFromEnum(AbiStatus.failed);
@@ -263,6 +290,53 @@ test "http fetch bytes: truncated body reports required length; bad scheme rejec
     var out_len: u64 = 0;
     try testing.expectEqual(@as(i32, 1), sa_http_fetch_bytes("ftp://127.0.0.1/x".ptr, 17, &buf, buf.len, &out_len));
 }
+test "http client v1: response header enumeration (psa GAP-net N-3)" {
+    const srv = try TestServer.start(httpEchoHandler);
+    defer srv.join();
+    var url_buf: [128]u8 = undefined;
+    const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/echo", .{srv.port});
+    var client: ?*anyopaque = null;
+    try testing.expectEqual(@intFromEnum(AbiStatus.ok), sa_http_client_new(0, &client));
+    defer _ = sa_http_client_free(client);
+    var req: ?*anyopaque = null;
+    try testing.expectEqual(@intFromEnum(AbiStatus.ok), sa_http_client_req_new(client, 1, url.ptr, url.len, &req));
+    defer _ = sa_http_client_req_free(req);
+    var resp: ?*anyopaque = null;
+    try testing.expectEqual(@intFromEnum(AbiStatus.ok), sa_http_client_req_send(req, &resp));
+    defer _ = sa_http_client_resp_free(resp);
+    // The echo handler sends exactly Content-Type, Content-Length,
+    // Connection, in that order.
+    try testing.expectEqual(@as(u64, 3), sa_http_client_resp_header_count(resp));
+    try testing.expectEqual(@as(u64, 0), sa_http_client_resp_header_count(null));
+    var seen_content_type = false;
+    var i: u64 = 0;
+    while (i < 3) : (i += 1) {
+        var np: ?[*]const u8 = null;
+        var nl: u64 = 0;
+        var vp: ?[*]const u8 = null;
+        var vl: u64 = 0;
+        try testing.expectEqual(@intFromEnum(AbiStatus.ok), sa_http_client_resp_header_at(resp, i, &np, &nl, &vp, &vl));
+        const name = np.?[0..@intCast(nl)];
+        const value = vp.?[0..@intCast(vl)];
+        // Every enumerated header agrees with the by-name lookup.
+        var gv: ?[*]const u8 = null;
+        var gl: u64 = 0;
+        try testing.expectEqual(@intFromEnum(AbiStatus.ok), sa_http_client_resp_get_header(resp, name.ptr, name.len, &gv, &gl));
+        try testing.expectEqualStrings(value, gv.?[0..@intCast(gl)]);
+        if (std.ascii.eqlIgnoreCase(name, "content-type")) {
+            seen_content_type = true;
+            try testing.expectEqualStrings("text/plain", value);
+        }
+    }
+    try testing.expect(seen_content_type);
+    var np: ?[*]const u8 = null;
+    var nl: u64 = 0;
+    var vp: ?[*]const u8 = null;
+    var vl: u64 = 0;
+    try testing.expectEqual(@intFromEnum(AbiStatus.failed), sa_http_client_resp_header_at(resp, 3, &np, &nl, &vp, &vl));
+    try testing.expectEqual(@intFromEnum(AbiStatus.failed), sa_http_client_resp_header_at(null, 0, &np, &nl, &vp, &vl));
+}
+
 pub export fn sa_http_client_resp_body_ptr(resp: ?*anyopaque) ?[*]const u8 {
     const response = resp orelse return null;
     const value = @as(*HttpResponse, @ptrCast(@alignCast(response)));

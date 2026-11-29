@@ -1,4 +1,5 @@
 const std = @import("std");
+const BytesBufferHandle = @import("bytes_buffer.zig").BytesBufferHandle;
 const DirEntriesHandle = @import("dir_stat.zig").DirEntriesHandle;
 const DynamicLibHandle = @import("dlopen.zig").DynamicLibHandle;
 const JsonNodeHandle = @import("json_node.zig").JsonNodeHandle;
@@ -193,6 +194,7 @@ pub const Resource = union(enum) {
     tcp_listener: TcpListener,
     udp_socket: std.posix.socket_t,
     buffer: BufferHandle,
+    bytes_buffer: *BytesBufferHandle,
     metadata: MetadataHandle,
     dir_entries: DirEntriesHandle,
     dir_entry: DirEntryHandle,
@@ -226,6 +228,7 @@ pub const Resource = union(enum) {
             .tcp_listener => |*server| lxClose(server.fd),
             .udp_socket => |fd| lxClose(fd),
             .buffer => |*buffer| buffer.deinit(),
+            .bytes_buffer => |buffer| buffer.destroy(),
             .metadata => |*metadata| metadata.deinit(),
             .dir_entries => |*entries| entries.deinit(),
             .dir_entry => |*entry| entry.deinit(),

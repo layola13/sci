@@ -1,0 +1,24 @@
+// SA-facing ABI for the sa_std growable byte buffer.
+// Implementation: sci src/runtime/sa_std/bytes_buffer.zig
+// (in libsa_std.a).
+//
+// psa GAP-net N-7: psa_std modules stage dyn-str bytes into
+// fixed stack arrays (host names 256 B, UDP datagrams / URLs /
+// request bodies 4096 B, header name/value 1024 B) because the
+// ptr+len externs need a contiguous pointer. This buffer is
+// the sanctioned growable surface: append without a cap, then
+// pass sa_bytes_buffer_data/len to any ptr+len extern.
+//
+// Handles are registry handles (u64; 0 = none / failure).
+// The data pointer is borrowed: it stays valid until the
+// next mutating call on the same buffer (append /
+// append_byte / clear / free). Status returns are SA_STD_*
+// i32 codes (0 = SA_STD_OK); data/len on a bad or wrong-kind
+// handle return null / 0, like the fmt/env buffer family.
+@extern sa_bytes_buffer_new() -> u64
+@extern sa_bytes_buffer_append(buffer: u64, &data: ptr, data_len: u64) -> i32
+@extern sa_bytes_buffer_append_byte(buffer: u64, byte: u8) -> i32
+@extern sa_bytes_buffer_data(buffer: u64) -> &ptr
+@extern sa_bytes_buffer_len(buffer: u64) -> u64
+@extern sa_bytes_buffer_clear(buffer: u64) -> i32
+@extern sa_bytes_buffer_free(^buffer: u64) -> i32

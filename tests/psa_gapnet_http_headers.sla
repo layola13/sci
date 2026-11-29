@@ -1,0 +1,96 @@
+// Behaviour tests for the psa GAP-net N-3 response header
+// enumeration surface (sa_http_client_resp_header_count /
+// sa_http_client_resp_header_at in sa_std/http/client/
+// http_client.sai).
+//
+// Requires the fixed-response stub in
+// tests/psa_gapnet_http_stub.py on 127.0.0.1:18742 (see
+// tests/run_psa_gapnet_http_tests.sh, which starts it, runs
+// this file and stops it). The stub sends a duplicated
+// X-Multi header: enumeration must surface both values in
+// wire order, while the by-name lookup keeps returning only
+// the first — the gap N-3 closes for urllib info() /
+// http.client getheaders().
+//
+// On a tree without the N-3 externs this file cannot link,
+// which is what makes it a regression test.
+//
+// Run from the sa_plugin_sla repo root with SA_PLUGIN_DEV=1
+// and SA_STD_DIR pointed at this sci tree's sa_std:
+//   sa test <sci>/tests/psa_gapnet_http_headers.sla
+
+@import "sa_std/http/client/http_client.sai"
+@import "sa_std/ptr.sa"
+@import "sa_std/string.sa"
+
+fn lit_eq(p: ptr, n: u64, lit: ptr, lit_len: u64) -> bool {
+    if n != lit_len { return false; };
+    if n > 64 { return false; };
+    let a: [u8; 64] = [0u8; 64];
+    let b: [u8; 64] = [0u8; 64];
+    PTR_COPY_BYTES(PTR_BYTE_ADD(&a, 0), p, n);
+    PTR_COPY_BYTES(PTR_BYTE_ADD(&b, 0), lit, n);
+    let i: u64 = 0;
+    while i < n {
+        if a[i] != b[i] { return false; };
+        i = i + 1;
+    }
+    return true;
+}
+
+@test "response headers enumerate in wire order, duplicates included"() {
+    let client: u64 = 0;
+    let c_st: u32 = sa_http_client_new(0, &client);
+    if c_st == 0 { } else { panic(8301); };
+    let req: u64 = 0;
+    let r_st: u32 = sa_http_client_req_new(client, 1, STR_PTR("http://127.0.0.1:18742/"), STR_LEN("http://127.0.0.1:18742/"), &req);
+    if r_st == 0 { } else { panic(8302); };
+    let resp: u64 = 0;
+    let s_st: u32 = sa_http_client_req_send(req, &resp);
+    if s_st == 0 { } else { panic(8303); };
+    let status: u16 = sa_http_client_resp_status(resp);
+    if status == 200 { } else { panic(8304); };
+    let count: u64 = sa_http_client_resp_header_count(resp);
+    if count >= 5 { } else { panic(8305); };
+    let np = [0u64; 1];
+    let nl = [0u64; 1];
+    let vp = [0u64; 1];
+    let vl = [0u64; 1];
+    let multi_seen: u64 = 0;
+    let ct_seen: bool = false;
+    let i: u64 = 0;
+    while i < count {
+        let st: u32 = sa_http_client_resp_header_at(resp, i, &np[0], &nl[0], &vp[0], &vl[0]);
+        if st == 0 { } else { panic(8306); };
+        if lit_eq(np[0] as ptr, nl[0], STR_PTR("X-Multi"), STR_LEN("X-Multi")) {
+            if multi_seen == 0 {
+                if lit_eq(vp[0] as ptr, vl[0], STR_PTR("one"), STR_LEN("one")) { } else { panic(8307); };
+            };
+            if multi_seen == 1 {
+                if lit_eq(vp[0] as ptr, vl[0], STR_PTR("two"), STR_LEN("two")) { } else { panic(8308); };
+            };
+            multi_seen = multi_seen + 1;
+        };
+        if lit_eq(np[0] as ptr, nl[0], STR_PTR("Content-Type"), STR_LEN("Content-Type")) {
+            if lit_eq(vp[0] as ptr, vl[0], STR_PTR("text/plain"), STR_LEN("text/plain")) { } else { panic(8309); };
+            ct_seen = true;
+        };
+        i = i + 1;
+    }
+    if multi_seen == 2 { } else { panic(8310); };
+    if ct_seen { } else { panic(8311); };
+    let oob: u32 = sa_http_client_resp_header_at(resp, count, &np[0], &nl[0], &vp[0], &vl[0]);
+    if oob != 0 { } else { panic(8312); };
+    // The by-name lookup still returns only the first X-Multi.
+    let gv = [0u64; 1];
+    let gl = [0u64; 1];
+    let g_st: u32 = sa_http_client_resp_get_header(resp, STR_PTR("X-Multi"), STR_LEN("X-Multi"), &gv[0], &gl[0]);
+    if g_st == 0 { } else { panic(8313); };
+    if lit_eq(gv[0] as ptr, gl[0], STR_PTR("one"), STR_LEN("one")) { } else { panic(8314); };
+    let rf: u32 = sa_http_client_resp_free(resp);
+    if rf == 0 { } else { panic(8315); };
+    let qf: u32 = sa_http_client_req_free(req);
+    if qf == 0 { } else { panic(8316); };
+    let cf: u32 = sa_http_client_free(client);
+    if cf == 0 { } else { panic(8317); };
+};

@@ -37,6 +37,14 @@
 @extern sa_http_client_async_free(op: ptr) -> u32
 @extern sa_http_client_resp_status(resp: ptr) -> u16
 @extern sa_http_client_resp_get_header(resp: ptr, &key: ptr, key_len: u64, &out_val: ptr, &out_len: ptr) -> u32
+// psa GAP-net N-3: response header enumeration, in wire order
+// (duplicates included, unlike the by-name lookup above).
+// The name/value pointers returned by resp_header_at are
+// borrowed from the response and stay valid until resp_free.
+// resp_header_at returns a nonzero status when the index is
+// out of range (index >= resp_header_count) or on null args.
+@extern sa_http_client_resp_header_count(resp: ptr) -> u64
+@extern sa_http_client_resp_header_at(resp: ptr, index: u64, &out_name: ptr, &out_name_len: ptr, &out_val: ptr, &out_val_len: ptr) -> u32
 @extern sa_http_client_resp_body_slice(resp: ptr, &out_body: ptr, &out_len: ptr) -> u32
 @extern sa_http_client_resp_body_ptr(resp: ptr) -> ptr
 @extern sa_http_client_resp_body_len(resp: ptr) -> u64
