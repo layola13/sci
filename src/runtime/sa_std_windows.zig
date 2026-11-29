@@ -161,7 +161,8 @@ pub const sa_fmt_f64_into = @import("sa_std_windows/w06.zig").sa_fmt_f64_into; p
 pub const sa_fmt_bool_into = @import("sa_std_windows/w06.zig").sa_fmt_bool_into; pub const sa_fmt_bytes = @import("sa_std_windows/w06.zig").sa_fmt_bytes;
 pub const sa_fmt_bytes_into = @import("sa_std_windows/w06.zig").sa_fmt_bytes_into; pub const sa_fmt_buffer_data = @import("sa_std_windows/w06.zig").sa_fmt_buffer_data;
 pub const sa_fmt_buffer_len = @import("sa_std_windows/w06.zig").sa_fmt_buffer_len; pub const sa_fmt_buffer_write_to = @import("sa_std_windows/w06.zig").sa_fmt_buffer_write_to;
-pub const sa_fmt_buffer_free = @import("sa_std_windows/w06.zig").sa_fmt_buffer_free; pub const sa_string_concat = @import("sa_std_windows/w06.zig").sa_string_concat;
+pub const sa_fmt_buffer_free = @import("sa_std_windows/w06.zig").sa_fmt_buffer_free; pub const sa_bytes_buffer_new = @import("sa_std_windows/w02.zig").sa_bytes_buffer_new; pub const sa_bytes_buffer_append = @import("sa_std_windows/w02.zig").sa_bytes_buffer_append; pub const sa_bytes_buffer_append_byte = @import("sa_std_windows/w02.zig").sa_bytes_buffer_append_byte; pub const sa_bytes_buffer_data = @import("sa_std_windows/w02.zig").sa_bytes_buffer_data; pub const sa_bytes_buffer_len = @import("sa_std_windows/w02.zig").sa_bytes_buffer_len; pub const sa_bytes_buffer_clear = @import("sa_std_windows/w02.zig").sa_bytes_buffer_clear; pub const sa_bytes_buffer_free = @import("sa_std_windows/w02.zig").sa_bytes_buffer_free;
+pub const sa_string_concat = @import("sa_std_windows/w06.zig").sa_string_concat;
 pub const sa_string_from_char_code = @import("sa_std_windows/w06.zig").sa_string_from_char_code; pub const sa_string_index_of = @import("sa_std_windows/w07.zig").sa_string_index_of;
 pub const sa_string_last_index_of = @import("sa_std_windows/w07.zig").sa_string_last_index_of; pub const sa_string_starts_with = @import("sa_std_windows/w07.zig").sa_string_starts_with;
 pub const sa_string_ends_with = @import("sa_std_windows/w07.zig").sa_string_ends_with; pub const sa_string_to_lower_ascii = @import("sa_std_windows/w07.zig").sa_string_to_lower_ascii;
@@ -461,6 +462,7 @@ pub const sa_http_client_resp_status = @import("sa_std_windows/w14.zig").sa_http
 pub const sa_http_client_resp_body_reader = @import("sa_std_windows/w14.zig").sa_http_client_resp_body_reader;
 pub const sa_http_client_resp_read_chunk = @import("sa_std_windows/w14.zig").sa_http_client_resp_read_chunk;
 pub const sa_http_client_resp_free = @import("sa_std_windows/w14.zig").sa_http_client_resp_free;
+pub const sa_http_client_resp_header_count = @import("sa_std_windows/w14.zig").sa_http_client_resp_header_count; pub const sa_http_client_resp_header_at = @import("sa_std_windows/w14.zig").sa_http_client_resp_header_at;
 pub const sa_http_client_body_reader_free = @import("sa_std_windows/w14.zig").sa_http_client_body_reader_free;
 pub const sa_http_client_req_free = @import("sa_std_windows/w14.zig").sa_http_client_req_free; pub const sa_http_client_free = @import("sa_std_windows/w14.zig").sa_http_client_free;
 pub const sa_http_server_new = @import("sa_std_windows/w14.zig").sa_http_server_new; pub const sa_http_server_start = @import("sa_std_windows/w14.zig").sa_http_server_start;

@@ -56,6 +56,8 @@ pub fn isKnownShim(name: []const u8) bool {
     if (std.mem.eql(u8, name, "sa_http_client_req_new_joined")) return true;
     if (std.mem.eql(u8, name, "sa_http_client_req_add_openai_auth")) return true;
     if (std.mem.eql(u8, name, "sa_http_client_resp_get_header")) return true;
+    if (std.mem.eql(u8, name, "sa_http_client_resp_header_count")) return true;
+    if (std.mem.eql(u8, name, "sa_http_client_resp_header_at")) return true;
     if (std.mem.eql(u8, name, "sa_http_client_resp_body_slice")) return true;
     if (std.mem.eql(u8, name, "sa_http_client_resp_body_ptr")) return true;
     if (std.mem.eql(u8, name, "sa_http_client_resp_body_len")) return true;
@@ -133,6 +135,13 @@ pub fn isKnownShim(name: []const u8) bool {
     if (std.mem.eql(u8, name, "sa_fmt_buffer_data")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_buffer_len")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_buffer_free")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_new")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_append")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_append_byte")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_data")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_len")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_clear")) return true;
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_free")) return true;
     if (std.mem.eql(u8, name, "sa_string_concat")) return true;
     if (std.mem.eql(u8, name, "sa_string_from_char_code")) return true;
     if (std.mem.eql(u8, name, "sa_string_index_of")) return true;

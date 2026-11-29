@@ -571,5 +571,92 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
         );
         return true;
     }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_new")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_new() {
+            \\  return __sa_buf_open(new Uint8Array(0));
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_append")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_append(buffer, data, data_len) {
+            \\  const b = __sa_buf_get(buffer);
+            \\  if (b === null) return 2;
+            \\  const add = __sa_mem_bytes(data, data_len);
+            \\  const grown = new Uint8Array(b.length + add.length);
+            \\  grown.set(b, 0);
+            \\  grown.set(add, b.length);
+            \\  __sa_buffers.set(__sa_num(buffer), grown);
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_append_byte")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_append_byte(buffer, byte) {
+            \\  const b = __sa_buf_get(buffer);
+            \\  if (b === null) return 2;
+            \\  const grown = new Uint8Array(b.length + 1);
+            \\  grown.set(b, 0);
+            \\  grown[b.length] = __sa_num(byte) & 0xff;
+            \\  __sa_buffers.set(__sa_num(buffer), grown);
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_data")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_data(buffer) {
+            \\  const b = __sa_buf_get(buffer);
+            \\  if (b === null || b.length === 0) return 0;
+            \\  const p = __sa_alloc(b.length);
+            \\  __sa_u8.set(b, p);
+            \\  return p;
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_len")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_len(buffer) {
+            \\  const b = __sa_buf_get(buffer);
+            \\  return b === null ? 0n : BigInt(b.length);
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_clear")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_clear(buffer) {
+            \\  const b = __sa_buf_get(buffer);
+            \\  if (b === null) return 2;
+            \\  __sa_buffers.set(__sa_num(buffer), new Uint8Array(0));
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_bytes_buffer_free")) {
+        try writer.writeAll(
+            \\function sa_bytes_buffer_free(buffer) {
+            \\  const b = __sa_buf_get(buffer);
+            \\  if (b === null) return 2;
+            \\  __sa_buffers.delete(__sa_num(buffer));
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
     return false;
 }

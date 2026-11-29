@@ -254,6 +254,78 @@ pub fn emitFmtBufferFree(writer: anytype, _name: []const u8, _uniform_arity: usi
     _ = _gas;
     try writer.writeAll(" { sa_owned_drop(a0); return 0; } }\n");
 }
+// sa_bytes_buffer_* (psa GAP-net N-7): owned-buffer kind 8.
+pub fn emitBytesBufferNew(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { return sa_owned_new(0, 0, 8); } }\n");
+}
+
+pub fn emitBytesBufferAppend(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
+    try writer.writeAll(" if (o == 0 || o->kind != 8) return 2;");
+    try writer.writeAll(" sa_u64 nl = o->len + a2;");
+    try writer.writeAll(" sa_u64 np = sa_alloc(nl);");
+    try writer.writeAll(" if (nl != 0 && np == 0) return 5;");
+    try writer.writeAll(" if (o->len != 0) memcpy((void *)np, (void *)o->ptr, (size_t)o->len);");
+    try writer.writeAll(" if (a2 != 0) memcpy((void *)(np + o->len), (void *)a1, (size_t)a2);");
+    try writer.writeAll(" o->ptr = np; o->len = nl; return 0; } }\n");
+}
+
+pub fn emitBytesBufferAppendByte(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
+    try writer.writeAll(" if (o == 0 || o->kind != 8) return 2;");
+    try writer.writeAll(" sa_u64 nl = o->len + 1;");
+    try writer.writeAll(" sa_u64 np = sa_alloc(nl);");
+    try writer.writeAll(" if (np == 0) return 5;");
+    try writer.writeAll(" if (o->len != 0) memcpy((void *)np, (void *)o->ptr, (size_t)o->len);");
+    try writer.writeAll(" ((unsigned char *)np)[o->len] = (unsigned char)a1;");
+    try writer.writeAll(" o->ptr = np; o->len = nl; return 0; } }\n");
+}
+
+pub fn emitBytesBufferData(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
+    try writer.writeAll(" if (o == 0 || o->kind != 8) return 0;");
+    try writer.writeAll(" return o->len ? o->ptr : 0; } }\n");
+}
+
+pub fn emitBytesBufferLen(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
+    try writer.writeAll(" if (o == 0 || o->kind != 8) return 0;");
+    try writer.writeAll(" return o->len; } }\n");
+}
+
+pub fn emitBytesBufferClear(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
+    try writer.writeAll(" if (o == 0 || o->kind != 8) return 2;");
+    try writer.writeAll(" o->len = 0; return 0; } }\n");
+}
+
+pub fn emitBytesBufferFree(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
+    try writer.writeAll(" if (o == 0 || o->kind != 8) return 2;");
+    try writer.writeAll(" sa_owned_drop(a0); return 0; } }\n");
+}
+
 
 pub fn emitNpmTotalmem(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
     _ = _name;

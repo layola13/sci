@@ -303,6 +303,20 @@ pub fn bindingForCookieJsonFmt(name: []const u8) ?Binding {
         .{ .voids = all_void ^ 0b1, .tag = .fmt_buffer_len }
     else if (std.mem.eql(u8, name, "sa_fmt_buffer_free"))
         .{ .voids = all_void ^ 0b1, .tag = .fmt_buffer_free }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_new"))
+        .{ .voids = all_void, .tag = .bytes_buffer_new }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_append"))
+        .{ .voids = all_void ^ 0b111, .tag = .bytes_buffer_append }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_append_byte"))
+        .{ .voids = all_void ^ 0b11, .tag = .bytes_buffer_append_byte }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_data"))
+        .{ .voids = all_void ^ 0b1, .tag = .bytes_buffer_data }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_len"))
+        .{ .voids = all_void ^ 0b1, .tag = .bytes_buffer_len }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_clear"))
+        .{ .voids = all_void ^ 0b1, .tag = .bytes_buffer_clear }
+    else if (std.mem.eql(u8, name, "sa_bytes_buffer_free"))
+        .{ .voids = all_void ^ 0b1, .tag = .bytes_buffer_free }
     else if (std.mem.eql(u8, name, "npm_totalmem"))
         .{ .voids = all_void, .tag = .npm_totalmem }
     else if (std.mem.eql(u8, name, "npm_parallelism"))

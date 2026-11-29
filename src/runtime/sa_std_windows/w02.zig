@@ -516,6 +516,86 @@ pub fn bufferSlot(handle: u64) ?usize {
     return idx;
 }
 
+
+// psa GAP-net N-7 (windows mirror): growable byte buffer on the shared
+// buffer registry — sa_std/bytes_buffer.sai is the SA-facing ABI, the
+// POSIX implementation is sa_std/bytes_buffer.zig. The windows registry
+// is kind-less, so any live buffer handle is accepted, the same
+// convention as sa_fmt_buffer_* / sa_env_buffer_* on this host.
+pub export fn sa_bytes_buffer_new() u64 {
+    const allocator = std.heap.page_allocator;
+    const empty = allocator.alloc(u8, 0) catch return 0;
+    return registerBuffer(empty) catch {
+        allocator.free(empty);
+        return 0;
+    };
+}
+
+pub export fn sa_bytes_buffer_append(buffer: u64, data_ptr: ?[*]const u8, data_len: u64) i32 {
+    const data = constBytes(data_ptr, data_len) catch |err| return finishErr(err);
+    while (!registry_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer registry_mutex.unlock();
+    const idx = bufferSlot(buffer) orelse return finish(SA_STD_ERR_INVALID_HANDLE);
+    const allocator = std.heap.page_allocator;
+    const old = buffers.items[idx].?.bytes;
+    const grown = allocator.alloc(u8, old.len + data.len) catch return finish(SA_STD_ERR_NO_MEMORY);
+    @memcpy(grown[0..old.len], old);
+    if (data.len != 0) @memcpy(grown[old.len..], data);
+    allocator.free(old);
+    buffers.items[idx].?.bytes = grown;
+    return finish(SA_STD_OK);
+}
+
+pub export fn sa_bytes_buffer_append_byte(buffer: u64, byte: u8) i32 {
+    while (!registry_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer registry_mutex.unlock();
+    const idx = bufferSlot(buffer) orelse return finish(SA_STD_ERR_INVALID_HANDLE);
+    const allocator = std.heap.page_allocator;
+    const old = buffers.items[idx].?.bytes;
+    const grown = allocator.alloc(u8, old.len + 1) catch return finish(SA_STD_ERR_NO_MEMORY);
+    @memcpy(grown[0..old.len], old);
+    grown[old.len] = byte;
+    allocator.free(old);
+    buffers.items[idx].?.bytes = grown;
+    return finish(SA_STD_OK);
+}
+
+pub export fn sa_bytes_buffer_data(buffer: u64) ?[*]u8 {
+    while (!registry_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer registry_mutex.unlock();
+    const idx = bufferSlot(buffer) orelse return null;
+    const bytes = buffers.items[idx].?.bytes;
+    return if (bytes.len == 0) null else bytes.ptr;
+}
+
+pub export fn sa_bytes_buffer_len(buffer: u64) u64 {
+    while (!registry_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer registry_mutex.unlock();
+    const idx = bufferSlot(buffer) orelse return 0;
+    return @as(u64, @intCast(buffers.items[idx].?.bytes.len));
+}
+
+pub export fn sa_bytes_buffer_clear(buffer: u64) i32 {
+    while (!registry_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer registry_mutex.unlock();
+    const idx = bufferSlot(buffer) orelse return finish(SA_STD_ERR_INVALID_HANDLE);
+    const allocator = std.heap.page_allocator;
+    const empty = allocator.alloc(u8, 0) catch return finish(SA_STD_ERR_NO_MEMORY);
+    allocator.free(buffers.items[idx].?.bytes);
+    buffers.items[idx].?.bytes = empty;
+    return finish(SA_STD_OK);
+}
+
+pub export fn sa_bytes_buffer_free(buffer: u64) i32 {
+    while (!registry_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer registry_mutex.unlock();
+    const idx = bufferSlot(buffer) orelse return finish(SA_STD_ERR_INVALID_HANDLE);
+    std.heap.page_allocator.free(buffers.items[idx].?.bytes);
+    buffers.items[idx] = null;
+    free_slots.append(idx) catch return finish(SA_STD_ERR_NO_MEMORY);
+    return finish(SA_STD_OK);
+}
+
 pub fn taggedSlot(handle: u64, tag: u64) ?usize {
     if ((handle & tagged_handle_mask) != tag) return null;
     const value = handle & ~tagged_handle_mask;

@@ -598,5 +598,55 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
         );
         return true;
     }
+    if (std.mem.eql(u8, name, "sa_http_client_resp_header_count")) {
+        try writer.writeAll(
+            \\function sa_http_client_resp_header_count(resp) {
+            \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
+            \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
+            \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});
+            \\  globalThis.__sa_http_rd = (globalThis.__sa_http_rd || {});
+            \\  globalThis.__sa_http_op = (globalThis.__sa_http_op || {});
+            \\  globalThis.__sa_http_ws = (globalThis.__sa_http_ws || {});
+            \\  globalThis.__sa_http_sse = (globalThis.__sa_http_sse || {});
+            \\  const r = globalThis.__sa_http_resp[__sa_addr(resp)];
+            \\  if (!r) return 0n;
+            \\  return BigInt(Object.keys(r.headers || {}).length);
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_http_client_resp_header_at")) {
+        try writer.writeAll(
+            \\function sa_http_client_resp_header_at(resp, index, out_name, out_name_len, out_val, out_val_len) {
+            \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
+            \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
+            \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});
+            \\  globalThis.__sa_http_rd = (globalThis.__sa_http_rd || {});
+            \\  globalThis.__sa_http_op = (globalThis.__sa_http_op || {});
+            \\  globalThis.__sa_http_ws = (globalThis.__sa_http_ws || {});
+            \\  globalThis.__sa_http_sse = (globalThis.__sa_http_sse || {});
+            \\  const r = globalThis.__sa_http_resp[__sa_addr(resp)];
+            \\  if (!r) return 2;
+            \\  const entries = Object.entries(r.headers || {});
+            \\  const i = __sa_num(index);
+            \\  if (i >= entries.length) return 2;
+            \\  const enc = new globalThis.TextEncoder();
+            \\  const nb = enc.encode(entries[i][0]);
+            \\  const np = __sa_alloc(nb.length);
+            \\  __sa_u8.set(nb, np);
+            \\  __sa_store_ptr(out_name, np);
+            \\  __sa_store_i64(out_name_len, BigInt(nb.length));
+            \\  const vb = enc.encode(entries[i][1]);
+            \\  const vp = __sa_alloc(vb.length);
+            \\  __sa_u8.set(vb, vp);
+            \\  __sa_store_ptr(out_val, vp);
+            \\  __sa_store_i64(out_val_len, BigInt(vb.length));
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
     return false;
 }

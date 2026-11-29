@@ -417,6 +417,24 @@ pub export fn sa_http_client_resp_free(resp: u64) u32 {
     last_error = SA_STD_OK;
     return SA_STD_OK;
 }
+pub export fn sa_http_client_resp_header_count(resp: u64) u64 {
+    _ = resp;
+    last_error = SA_STD_OK;
+    return 0;
+}
+
+pub export fn sa_http_client_resp_header_at(resp: u64, index: u64, out_name: ?*?[*]const u8, out_name_len: ?*u64, out_val: ?*?[*]const u8, out_val_len: ?*u64) u32 {
+    _ = resp;
+    _ = index;
+    _ = out_name;
+    _ = out_name_len;
+    _ = out_val;
+    _ = out_val_len;
+    // The mock response carries no headers, so every index is out of
+    // range (the native ABI reports AbiStatus.failed == 2 there).
+    last_error = SA_STD_ERR_NOT_FOUND;
+    return 2;
+}
 
 pub export fn sa_http_client_body_reader_free(reader: u64) u32 {
     _ = reader;

@@ -209,6 +209,10 @@ pub fn bindingForStdHttp(name: []const u8) ?Binding {
         .{ .voids = all_void ^ 0b1, .tag = .hc_op_free }
     else if (std.mem.eql(u8, name, "sa_http_client_resp_get_header"))
         .{ .voids = all_void ^ 0b11111, .tag = .hc_resp_get_header }
+    else if (std.mem.eql(u8, name, "sa_http_client_resp_header_count"))
+        .{ .voids = all_void ^ 0b1, .tag = .hc_resp_header_count }
+    else if (std.mem.eql(u8, name, "sa_http_client_resp_header_at"))
+        .{ .voids = all_void ^ 0b111111, .tag = .hc_resp_header_at }
     else if (std.mem.eql(u8, name, "sa_http_client_resp_body_slice"))
         .{ .voids = all_void ^ 0b111, .tag = .hc_resp_body_slice }
     else if (std.mem.eql(u8, name, "sa_http_client_resp_body_ptr"))
