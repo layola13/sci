@@ -269,11 +269,12 @@ pub fn emitBytesBufferAppend(writer: anytype, _name: []const u8, _uniform_arity:
     try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
     try writer.writeAll(" if (o == 0 || o->kind != 8) return 2;");
     try writer.writeAll(" sa_u64 nl = o->len + a2;");
-    try writer.writeAll(" sa_u64 np = sa_alloc(nl);");
-    try writer.writeAll(" if (nl != 0 && np == 0) return 5;");
-    try writer.writeAll(" if (o->len != 0) memcpy((void *)np, (void *)o->ptr, (size_t)o->len);");
-    try writer.writeAll(" if (a2 != 0) memcpy((void *)(np + o->len), (void *)a1, (size_t)a2);");
-    try writer.writeAll(" o->ptr = np; o->len = nl; return 0; } }\n");
+    try writer.writeAll(" sa_u64 ng = sa_alloc(nl);");
+    try writer.writeAll(" if (nl != 0 && ng == 0) return 5;");
+    try writer.writeAll(" { uint32_t d = sa_checked_addr(ng, (size_t)nl);");
+    try writer.writeAll(" if (o->len != 0) { uint32_t s0 = sa_checked_addr(o->ptr, (size_t)o->len); memcpy(&sa_mem[d], &sa_mem[s0], (size_t)o->len); }");
+    try writer.writeAll(" if (a2 != 0) { uint32_t s1 = sa_checked_addr(a1, (size_t)a2); memcpy(&sa_mem[d] + o->len, &sa_mem[s1], (size_t)a2); } }");
+    try writer.writeAll(" o->ptr = ng; o->len = nl; return 0; } }\n");
 }
 
 pub fn emitBytesBufferAppendByte(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
@@ -283,11 +284,12 @@ pub fn emitBytesBufferAppendByte(writer: anytype, _name: []const u8, _uniform_ar
     try writer.writeAll(" { sa_owned_buf_t *o = sa_owned_find(a0);");
     try writer.writeAll(" if (o == 0 || o->kind != 8) return 2;");
     try writer.writeAll(" sa_u64 nl = o->len + 1;");
-    try writer.writeAll(" sa_u64 np = sa_alloc(nl);");
-    try writer.writeAll(" if (np == 0) return 5;");
-    try writer.writeAll(" if (o->len != 0) memcpy((void *)np, (void *)o->ptr, (size_t)o->len);");
-    try writer.writeAll(" ((unsigned char *)np)[o->len] = (unsigned char)a1;");
-    try writer.writeAll(" o->ptr = np; o->len = nl; return 0; } }\n");
+    try writer.writeAll(" sa_u64 ng = sa_alloc(nl);");
+    try writer.writeAll(" if (ng == 0) return 5;");
+    try writer.writeAll(" { uint32_t d = sa_checked_addr(ng, (size_t)nl);");
+    try writer.writeAll(" if (o->len != 0) { uint32_t s0 = sa_checked_addr(o->ptr, (size_t)o->len); memcpy(&sa_mem[d], &sa_mem[s0], (size_t)o->len); }");
+    try writer.writeAll(" sa_mem[d + o->len] = (uint8_t)a1; }");
+    try writer.writeAll(" o->ptr = ng; o->len = nl; return 0; } }\n");
 }
 
 pub fn emitBytesBufferData(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {

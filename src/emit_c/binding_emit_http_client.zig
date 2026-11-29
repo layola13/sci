@@ -175,14 +175,14 @@ pub fn emitHcRespHeaderCount(writer: anytype, _name: []const u8, _uniform_arity:
     _ = _gas;
     // The C resp model stores no header list: the count is 0,
     // matching the native count of a header-less response.
-    try writer.writeAll(" { return 0; } }\n");
+    try writer.writeAll(" { sa_http_obj_t *r = sa_http_find(sa_http_objs, a0); (void)r; return 0; } }\n");
 }
 
 pub fn emitHcRespHeaderAt(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
     _ = _name;
     _ = _uniform_arity;
     _ = _gas;
-    try writer.writeAll(" { sa_http_obj_t *r = sa_http_find(sa_http_objs, a0); if (r == 0) return 1; return 2; } }\n");
+    try writer.writeAll(" { sa_http_obj_t *r = sa_http_find(sa_http_objs, a0); (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; if (r == 0) return 1; return 2; } }\n");
 }
 
 
