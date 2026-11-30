@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 pub const sio = @import("sio");
 const module_locator = @import("../module_resolver/locator.zig");
 const module_spec = @import("../module_resolver/spec.zig");
+const tree_digest_cache = @import("tree_digest_cache.zig");
 const build_options = if (builtin.is_test) struct {
     pub const repo_root: []const u8 = ".";
 } else @import("build_options");
@@ -49,6 +50,32 @@ fn hashSourceBytes(source: []const u8) [32]u8 {
     var out: [32]u8 = undefined;
     hasher.final(&out);
     return out;
+}
+
+/// Stat-walk the file set a packageTreeHash covers, for the disk-cache
+/// fingerprint (Knife-2 option C). Paths are the walker's spellings
+/// (borrowed from `entry_paths`); mtime/size come from a fresh stat.
+/// Any stat failure makes the whole fingerprint unavailable (the caller
+/// then skips the disk cache and computes plainly) — the cache must
+/// never fail a build, and a partial fingerprint must never validate.
+fn collectPackageTreeFingerprint(
+    allocator: std.mem.Allocator,
+    root_dir: []const u8,
+    entry_paths: []const []u8,
+) ![]tree_digest_cache.TreeDigestFileStat {
+    const files = try allocator.alloc(tree_digest_cache.TreeDigestFileStat, entry_paths.len);
+    errdefer allocator.free(files);
+    for (entry_paths, 0..) |entry_path, i| {
+        const full_path = try std.fs.path.join(allocator, &.{ root_dir, entry_path });
+        defer allocator.free(full_path);
+        const stat = try sio.cwd().statFile(full_path);
+        files[i] = .{
+            .path = entry_path,
+            .mtime_ns = stat.mtime.toNanoseconds(),
+            .size = stat.size,
+        };
+    }
+    return files;
 }
 
 fn hashDelimiter(writer: anytype) !void {
@@ -110,6 +137,24 @@ pub fn packageTreeHash(allocator: std.mem.Allocator, root_dir: []const u8) Resol
         }
     }.lessThan);
 
+    // Knife-2 option C (tree 摘要落盘复用): the disk cache is keyed by
+    // the canonical root and validated against the exact file set this
+    // digest covers (sorted relative paths + mtime + size, stat-walked
+    // above). A hit skips every content read and hash below. The cache
+    // is best-effort: any failure here falls through to the plain
+    // compute, and a failed compute never stores (see the store below).
+    const root_real: ?[]u8 = sio.cwd().realpathAlloc(allocator, root_dir) catch null;
+    defer if (root_real) |r| allocator.free(r);
+    const fingerprint = collectPackageTreeFingerprint(allocator, root_dir, entries.items) catch null;
+    defer if (fingerprint) |files| allocator.free(files);
+    if (root_real) |real| {
+        if (fingerprint) |files| {
+            if (tree_digest_cache.treeDigestDiskLookup(allocator, tree_digest_cache.tree_digest_namespace_package, real, files)) |digest| {
+                return digest;
+            }
+        }
+    }
+
     var hasher = std.crypto.hash.sha2.Sha256.init(.{});
     for (entries.items) |entry_path| {
         const full_path = try std.fs.path.join(allocator, &.{ root_dir, entry_path });
@@ -130,6 +175,16 @@ pub fn packageTreeHash(allocator: std.mem.Allocator, root_dir: []const u8) Resol
 
     var out: [32]u8 = undefined;
     hasher.final(&out);
+    // Only a successfully computed digest is stored. A failed compute
+    // (PackageNotResolved, e.g. a file over the 16MB cap) returns early
+    // inside the loop above and never reaches this store: the fallback
+    // single-file hash is per-import, not per-root, and must not be
+    // recorded under the root.
+    if (root_real) |real| {
+        if (fingerprint) |files| {
+            tree_digest_cache.treeDigestDiskStore(allocator, tree_digest_cache.tree_digest_namespace_package, real, files, out);
+        }
+    }
     return out;
 }
 
