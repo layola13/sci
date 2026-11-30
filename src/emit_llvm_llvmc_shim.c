@@ -129,6 +129,7 @@ typedef struct {
     const SaFunction *functions;
     size_t function_count;
     const char *target_triple;
+    size_t uniform_param_count;
 } SaModule;
 
 typedef struct { const char *name; LLVMBasicBlockRef block; long inst_index; unsigned char is_header; long back_edge_max; unsigned char needs_rewind; LLVMValueRef sp_save_slot; LLVMBasicBlockRef rewind_block; } LabelEntry;
@@ -172,6 +173,8 @@ typedef struct {
     LLVMValueRef memcpy_fn;
     LLVMValueRef saasm_argc_global;
     LLVMValueRef saasm_argv_global;
+    LLVMValueRef missing_arg_zero_global;
+    size_t uniform_param_count;
     const SaFunction *functions;
     size_t function_count;
     unsigned char debug;
@@ -914,6 +917,52 @@ static LLVMValueRef build_fallible_ok(EmitCtx *e, SaType payload_ty, LLVMValueRe
 
 static LLVMValueRef default_value_of(EmitCtx *e, SaType ty) {
     return LLVMConstNull(type_of(e, ty));
+}
+
+/* DEF-BUILD-THRESHOLD-013 (tssla 013 RUNFAIL): zero-fill value for a
+ * missing call argument. The C backend papers over short calls with its
+ * uniform calling convention (every call passes uniform_arity args,
+ * missing ones zero); there a missing pointer argument is heap offset 0,
+ * which reads as 0. In the native backend pointers are raw, so a missing
+ * pointer argument gets the address of a module-private zeroed object
+ * instead: dereferencing it reads 0, exactly like the C backend's
+ * offset 0. Scalar arguments get LLVM null (0 / 0.0). The object is
+ * 64 bytes so the small args-descriptor reads of decorator wrappers
+ * (tag at +0, elements at +16..) all read 0. */
+static LLVMValueRef missing_arg_pad_value(EmitCtx *e, LLVMTypeRef param_ty) {
+    if (LLVMGetTypeKind(param_ty) == LLVMPointerTypeKind) {
+        if (e->missing_arg_zero_global == NULL) {
+            LLVMTypeRef arr_ty = LLVMArrayType(e->i8_ty, 64);
+            LLVMValueRef glob = LLVMAddGlobal(e->module, arr_ty, "sa_missing_arg_zero");
+            LLVMSetLinkage(glob, LLVMPrivateLinkage);
+            LLVMSetGlobalConstant(glob, 1);
+            LLVMSetInitializer(glob, LLVMConstNull(arr_ty));
+            e->missing_arg_zero_global = glob;
+        }
+        LLVMValueRef zero = LLVMConstInt(e->i32_ty, 0, 0);
+        LLVMValueRef idxs[2] = { zero, zero };
+        return LLVMConstGEP2(LLVMArrayType(e->i8_ty, 64), e->missing_arg_zero_global, idxs, 2);
+    }
+    return LLVMConstNull(param_ty);
+}
+
+/* Uniform arity for indirect calls, mirroring the C backend: the largest
+ * declared parameter count in the module. An indirect callee's real
+ * arity is not knowable at the call site (vtable/closure provenance is
+ * usually absent), so this is the sound bound to pad to. */
+static size_t module_uniform_param_count(EmitCtx *e) {
+    /* DEF-BUILD-THRESHOLD-013: the Zig side computes this over the full
+     * module's function list. A CGU shard's own function list is only a
+     * partition of the module, so a shard-local max can be smaller than a
+     * callee's real arity that lives in another shard (tssla 013:
+     * saasm_main's shard maxed at 3 while anon_0, in another shard,
+     * declares 4) -- and the pad would silently not fire. */
+    if (e->uniform_param_count != 0) return e->uniform_param_count;
+    size_t max = 0;
+    for (size_t i = 0; i < e->function_count; i++) {
+        if (e->functions[i].param_count > max) max = e->functions[i].param_count;
+    }
+    return max;
 }
 
 static LLVMValueRef build_fallible_err(EmitCtx *e, SaType payload_ty, LLVMValueRef status) {
@@ -1948,6 +1997,18 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                     if ((slot_index) < param_count) args[slot_index] = coerce(e, args[slot_index], aty, sa_type_from_llvm(param_types[slot_index]));
                     slot_index++;
                 }
+                /* DEF-BUILD-THRESHOLD-013: same short-call pad as the
+                 * indirect path, against the named callee's exact arity (a
+                 * direct call that supplies fewer arguments than the callee
+                 * declares leaves the surplus parameter registers unset).
+                 * No-op for arity-matched calls. */
+                if (!LLVMIsFunctionVarArg(fn_ty) && param_count > total_args) {
+                    LLVMValueRef *padded_args = (LLVMValueRef *)realloc(args, sizeof(LLVMValueRef) * param_count);
+                    if (padded_args == NULL) { free(param_types); free(args); free(regs); free(labels); return fail_body(e, f, in, i, "alloc padded call args failed"); }
+                    args = padded_args;
+                    for (size_t a = total_args; a < param_count; a++) args[a] = missing_arg_pad_value(e, param_types[a]);
+                    total_args = param_count;
+                }
                 free(param_types);
                 LLVMValueRef callv = LLVMBuildCall2(e->builder, fn_ty, callee, args, (unsigned)total_args, sret ? "" : (in->has_dst ? "call" : ""));
                 LLVMValueRef resultv = callv;
@@ -2043,9 +2104,41 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                     args[a] = coerce(e, args[a], arg_tys[a], param_ty);
                 }
                 free(arg_tys);
+                /* DEF-BUILD-THRESHOLD-013: pad a short indirect call to the
+                 * module's uniform arity (see missing_arg_pad_value). The
+                 * carried signature describes only the call site's declared
+                 * arity; a vtable/closure callee may declare more
+                 * parameters, and the surplus parameter registers would
+                 * otherwise be left unset (tssla 013: a 3-arg call to the
+                 * 4-param decorator wrapper anon_0 left rcx stale; the
+                 * wrapper dispatched on garbage and returned an
+                 * uninitialized slot). Variadic calls are exempt: extra
+                 * arguments would be read as variadic arguments. */
+                size_t call_arg_count = in->arg_count;
+                const int indirect_is_variadic = have_carried ? in->indirect_is_variadic : (target_sig != NULL && target_sig->is_variadic);
+                if (!indirect_is_variadic) {
+                    size_t want_params = eff_param_count;
+                    const size_t uniform = module_uniform_param_count(e);
+                    if (uniform > want_params) want_params = uniform;
+                    if (want_params > in->arg_count) {
+                        LLVMTypeRef *all_param_tys = (LLVMTypeRef *)malloc(sizeof(LLVMTypeRef) * want_params);
+                        if (all_param_tys == NULL) { free(args); free(regs); free(labels); return fail_body(e, f, in, i, "alloc padded indirect params failed"); }
+                        unsigned have_tys = LLVMCountParamTypes(fn_ty);
+                        if (have_tys != 0) LLVMGetParamTypes(fn_ty, all_param_tys);
+                        for (size_t a = have_tys; a < want_params; a++) all_param_tys[a] = e->ptr_ty;
+                        LLVMTypeRef padded_fn_ty = LLVMFunctionType(LLVMGetReturnType(fn_ty), all_param_tys, (unsigned)want_params, 0);
+                        LLVMValueRef *all_args = (LLVMValueRef *)realloc(args, sizeof(LLVMValueRef) * want_params);
+                        if (all_args == NULL) { free(all_param_tys); free(args); free(regs); free(labels); return fail_body(e, f, in, i, "alloc padded indirect args failed"); }
+                        args = all_args;
+                        for (size_t a = in->arg_count; a < want_params; a++) args[a] = missing_arg_pad_value(e, all_param_tys[a]);
+                        fn_ty = padded_fn_ty;
+                        call_arg_count = want_params;
+                        free(all_param_tys);
+                    }
+                }
                 LLVMValueRef callee = coerce(e, v0, t0, SA_T_PTR);
                 callee = LLVMBuildPointerCast(e->builder, callee, LLVMPointerType(fn_ty, 0), "indirect_fn");
-                LLVMValueRef callv = LLVMBuildCall2(e->builder, fn_ty, callee, args, (unsigned)in->arg_count, in->has_dst ? "call_indirect" : "");
+                LLVMValueRef callv = LLVMBuildCall2(e->builder, fn_ty, callee, args, (unsigned)call_arg_count, in->has_dst ? "call_indirect" : "");
                 if (in->has_dst) {
                     if (reg_store(e, regs, reg_count, in->dst, callv, eff_ret_ty, eff_fallible, UINT_MAX)) { free(args); free(regs); free(labels); return 1; }
                     regs[in->dst].is_malloc = (in->ty == SA_T_PTR) ? in->is_malloc : 0;
@@ -3792,6 +3885,7 @@ static int build_sa_llvm_module(const SaModule *m, EmitCtx *e, char **out_error)
     e->ptr_ty = LLVMPointerType(e->i8_ty, 0);
     e->functions     = m->functions;
     e->function_count = m->function_count;
+    e->uniform_param_count = m->uniform_param_count;
     if (apply_native_target_layout(e, out_error) != 0) {
         dispose_emit_ctx(e);
         return 1;

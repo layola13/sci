@@ -127,6 +127,7 @@ pub const CModule = extern struct {
     functions: [*]const CFunction,
     function_count: usize,
     target_triple: ?[*:0]const u8,
+    uniform_param_count: usize,
 };
 
 pub fn takeOwnedBitcode(allocator: std.mem.Allocator, bytes: *?[*]u8, len: *usize) ![]u8 {

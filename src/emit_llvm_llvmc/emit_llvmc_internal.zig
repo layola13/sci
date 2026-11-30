@@ -287,6 +287,14 @@ pub fn emitLlvmcInternal(allocator: std.mem.Allocator, verified: anytype, def_di
         try c_funcs.append(job.result orelse return error.Failed);
     }
 
+    // DEF-BUILD-THRESHOLD-013: module-wide uniform arity for the native
+    // backend's short-indirect-call pad. Must be computed over the FULL
+    // function list here: by the time the shim sees a CGU shard, its
+    // function list is only that shard's partition.
+    var uniform_param_count: usize = 0;
+    for (verified.function_sigs) |fsig| {
+        if (fsig.params.len > uniform_param_count) uniform_param_count = fsig.params.len;
+    }
     const target_triple_z: ?[*:0]const u8 = if (options.target_triple) |t| (try a.dupeSentinel(u8, t, 0)).ptr else null;
     defer if (target_triple_z) |z| a.free(std.mem.span(z));
 
@@ -306,6 +314,7 @@ pub fn emitLlvmcInternal(allocator: std.mem.Allocator, verified: anytype, def_di
         .functions = c_funcs.items.ptr,
         .function_count = c_funcs.items.len,
         .target_triple = target_triple_z,
+        .uniform_param_count = uniform_param_count,
     };
 
     if (obj_path) |path| {
@@ -568,6 +577,14 @@ pub fn emitLlvmcToArtifacts(allocator: std.mem.Allocator, verified: anytype, def
         try c_funcs.append(job.result orelse return error.Failed);
     }
 
+    // DEF-BUILD-THRESHOLD-013: module-wide uniform arity for the native
+    // backend's short-indirect-call pad. Must be computed over the FULL
+    // function list here: by the time the shim sees a CGU shard, its
+    // function list is only that shard's partition.
+    var uniform_param_count: usize = 0;
+    for (verified.function_sigs) |fsig| {
+        if (fsig.params.len > uniform_param_count) uniform_param_count = fsig.params.len;
+    }
     const target_triple_z: ?[*:0]const u8 = if (options.target_triple) |t| (try a.dupeSentinel(u8, t, 0)).ptr else null;
     defer if (target_triple_z) |z| a.free(std.mem.span(z));
 
@@ -587,6 +604,7 @@ pub fn emitLlvmcToArtifacts(allocator: std.mem.Allocator, verified: anytype, def
         .functions = c_funcs.items.ptr,
         .function_count = c_funcs.items.len,
         .target_triple = target_triple_z,
+        .uniform_param_count = uniform_param_count,
     };
 
     const bc_z = try a.dupeSentinel(u8, bitcode_path, 0);

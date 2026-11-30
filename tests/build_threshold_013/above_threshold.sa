@@ -1,0 +1,4377 @@
+@const TSC_INT64MIN_S = utf8:"-9223372036854775808"
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+@import "sa_std/math.sai"
+@import "sa_std/io/io.sai"
+
+@__ts_alloc(n: i64) -> ptr:
+L_ENTRY:
+    a = alloc n
+    !n
+    return a
+
+@const TSC_NAN_S = utf8:"NaN"
+@const TSC_INF_S = utf8:"Infinity"
+@const TSC_NINF_S = utf8:"-Infinity"
+@const TSC_TRUE_S = utf8:"true"
+@const TSC_FALSE_S = utf8:"false"
+@const TSC_NULL_S = utf8:"null"
+@const TSC_UNDEF_S = utf8:"undefined"
+@const TSC_EMPTY_S = utf8:""
+@const TSC_ZERO_S = utf8:"0"
+@const TSC_SP_S = utf8:" "
+@const TSC_DASH_S = utf8:"-"
+@const TSC_T_S = utf8:"T"
+@const TSC_COLON_S = utf8:":"
+@const TSC_DOT_S = utf8:"."
+@const TSC_Z_S = utf8:"Z"
+@const TSC_DIGITS_S = utf8:"0123456789abcdefghijklmnopqrstuvwxyz"
+
+@__ts_memcpy(dst: ptr, src: ptr, n: u64) -> void:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_B, L_E
+L_B:
+    !more
+    d = ptr_add dst, i
+    s = ptr_add src, i
+    b = load s+0 as u8
+    store d+0, b as u8
+    !d
+    !s
+    !b
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_E:
+    !more
+    !i
+    !dst
+    !src
+    !n
+    return
+
+@__ts_memzero(dst: ptr, n: u64) -> void:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_B, L_E
+L_B:
+    !more
+    d = ptr_add dst, i
+    store d+0, 0 as u8
+    !d
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_E:
+    !more
+    !i
+    !dst
+    !n
+    return
+
+@__ts_str_const(cptr: ptr, len: u64) -> ptr:
+L_ENTRY:
+    tot = add len, 8
+    s = alloc tot
+    !tot
+    store s+0, len as u64
+    body = ptr_add s, 8
+    call @__ts_memcpy(body, cptr, len)
+    !body
+    !cptr
+    !len
+    return s
+
+@__ts_print_str(s: ptr) -> void:
+L_ENTRY:
+    n = load s+0 as u64
+    body = ptr_add s, 8
+    call @sa_print_bytes(&body, n)
+    !body
+    !n
+    !s
+    return
+
+@__ts_print_const(cptr: ptr, len: u64) -> void:
+L_ENTRY:
+    call @sa_print_bytes(&cptr, len)
+    !cptr
+    !len
+    return
+
+@__ts_str_bytes(s: ptr) -> ptr:
+L_ENTRY:
+    body = ptr_add s, 8
+    !s
+    return body
+
+@__ts_str_len(s: ptr) -> u64:
+L_ENTRY:
+    n = load s+0 as u64
+    !s
+    return n
+
+@__ts_str_concat(a: ptr, b: ptr) -> ptr:
+L_ENTRY:
+    la = load a+0 as u64
+    lb = load b+0 as u64
+    tot = add la, lb
+    allocsz = add tot, 8
+    s = alloc allocsz
+    !allocsz
+    store s+0, tot as u64
+    !tot
+    ba = ptr_add a, 8
+    bs = ptr_add s, 8
+    call @__ts_memcpy(bs, ba, la)
+    !ba
+    !bs
+    bend = ptr_add s, 8
+    bend2 = ptr_add bend, la
+    !bend
+    bb = ptr_add b, 8
+    call @__ts_memcpy(bend2, bb, lb)
+    !bend2
+    !bb
+    !la
+    !lb
+    !a
+    !b
+    return s
+
+@__ts_str_empty() -> ptr:
+L_ENTRY:
+    s = alloc 8
+    store s+0, 0 as u64
+    return s
+
+@__ts_str_lower(s: ptr) -> ptr:
+L_ENTRY:
+    n = load s+0 as u64
+    nb = add n, 8
+    out = alloc nb
+    !nb
+    store out+0, n as u64
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    done = uge i, n
+    br done -> L_E, L_B
+L_B:
+    !done
+    src = ptr_add s, 8
+    src2 = ptr_add src, i
+    !src
+    b = load src2+0 as u8
+    !src2
+    lo = uge b, 65
+    br lo -> L_T1, L_W
+L_T1:
+    !lo
+    hi = ule b, 90
+    br hi -> L_UP, L_W2
+L_UP:
+    !hi
+    b2 = add b, 32
+    !b
+    jmp L_ST
+L_W:
+    !lo
+    b2 = add b, 0
+    !b
+    jmp L_ST
+L_W2:
+    !hi
+    b2 = add b, 0
+    !b
+    jmp L_ST
+L_ST:
+    dst = ptr_add out, 8
+    dst2 = ptr_add dst, i
+    !dst
+    store dst2+0, b2 as u8
+    !dst2
+    !b2
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_E:
+    !done
+    !i
+    !n
+    !s
+    return out
+
+@__ts_str_indexof_from(s: ptr, sub: ptr, from: i64) -> i64:
+L_ENTRY:
+    ls = load s+0 as u64
+    lsub = load sub+0 as u64
+    neg = slt from, 0
+    br neg -> L_Z, L_K
+L_Z:
+    !neg
+    !from
+    st = 0
+    jmp L_IN
+L_K:
+    !neg
+    st = zext from as u64
+    !from
+    jmp L_IN
+L_IN:
+    i_slot = stack_alloc 8
+    store i_slot+0, st as u64
+    !st
+    res_slot = stack_alloc 8
+    store res_slot+0, -1 as i64
+    empty = eq lsub, 0
+    br empty -> L_EM, L_C0
+L_C0:
+    !empty
+    jmp L_C
+L_EM:
+    !empty
+    i0 = load i_slot+0 as u64
+    big = ugt i0, ls
+    br big -> L_EMB, L_EMK
+L_EMB:
+    !big
+    r0 = sext ls as i64
+    store res_slot+0, r0 as i64
+    !r0
+    !i0
+    jmp L_DONE2
+L_EMK:
+    !big
+    r0b = sext i0 as i64
+    store res_slot+0, r0b as i64
+    !r0b
+    !i0
+    jmp L_DONE2
+L_C:
+    i = load i_slot+0 as u64
+    lim = add i, lsub
+    ok = ule lim, ls
+    !lim
+    br ok -> L_TRY, L_DONE0
+L_TRY:
+    !ok
+    off = ptr_add s, 8
+    win = ptr_add off, i
+    !off
+    eqr = call @__ts_mem_eq(win, sub, lsub)
+    !win
+    br eqr -> L_FOUND, L_NEXT
+L_FOUND:
+    !eqr
+    is = sext i as i64
+    store res_slot+0, is as i64
+    !is
+    jmp L_DONE
+L_NEXT:
+    !eqr
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_DONE0:
+    !ok
+    jmp L_DONE
+L_DONE:
+    !i
+    r = load res_slot+0 as i64
+    !ls
+    !lsub
+    !s
+    !sub
+    return r
+L_DONE2:
+    r9 = load res_slot+0 as i64
+    !ls
+    !lsub
+    !s
+    !sub
+    return r9
+
+@__ts_str_lastindexof(s: ptr, sub: ptr) -> i64:
+L_ENTRY:
+    ls = load s+0 as u64
+    lsub = load sub+0 as u64
+    i_slot = stack_alloc 8
+    st = sub ls, lsub
+    store i_slot+0, st as u64
+    !st
+    res_slot = stack_alloc 8
+    store res_slot+0, -1 as i64
+    empty = eq lsub, 0
+    br empty -> L_EM, L_C0
+L_C0:
+    !empty
+    jmp L_C
+L_EM:
+    !empty
+    r0 = sext ls as i64
+    store res_slot+0, r0 as i64
+    !r0
+    jmp L_DONE2
+L_C:
+    i = load i_slot+0 as u64
+    is = sext i as i64
+    neg = slt is, 0
+    !is
+    br neg -> L_DONE0, L_TRY
+L_TRY:
+    !neg
+    off = ptr_add s, 8
+    win = ptr_add off, i
+    !off
+    eqr = call @__ts_mem_eq(win, sub, lsub)
+    !win
+    br eqr -> L_FOUND, L_NEXT
+L_FOUND:
+    !eqr
+    is2 = sext i as i64
+    store res_slot+0, is2 as i64
+    !is2
+    jmp L_DONE
+L_NEXT:
+    !eqr
+    nx = sub i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_DONE0:
+    !neg
+    jmp L_DONE
+L_DONE:
+    !i
+    r = load res_slot+0 as i64
+    !ls
+    !lsub
+    !s
+    !sub
+    return r
+L_DONE2:
+    r2 = load res_slot+0 as i64
+    !ls
+    !lsub
+    !s
+    !sub
+    return r2
+
+@__ts_str_trim(s: ptr) -> ptr:
+L_ENTRY:
+    n = load s+0 as u64
+    lo_slot = stack_alloc 8
+    store lo_slot+0, 0 as u64
+    jmp L_C1
+L_C1:
+    lo = load lo_slot+0 as u64
+    ge = uge lo, n
+    br ge -> L_D1, L_B1
+L_B1:
+    !ge
+    p = ptr_add s, 8
+    p2 = ptr_add p, lo
+    !p
+    b = load p2+0 as u8
+    !p2
+    ws = ule b, 32
+    !b
+    br ws -> L_I1, L_D1B
+L_I1:
+    !ws
+    nx = add lo, 1
+    store lo_slot+0, nx as u64
+    !nx
+    !lo
+    jmp L_C1
+L_D1B:
+    !ws
+    jmp L_D1X
+L_D1:
+    !ge
+    jmp L_D1X
+L_D1X:
+    !lo
+    hi_slot = stack_alloc 8
+    st0 = add n, 0
+    store hi_slot+0, st0 as u64
+    !st0
+    jmp L_C2
+L_C2:
+    hi = load hi_slot+0 as u64
+    lo2 = load lo_slot+0 as u64
+    le = ule hi, lo2
+    !lo2
+    br le -> L_D2, L_B2
+L_B2:
+    !le
+    hm = sub hi, 1
+    p3 = ptr_add s, 8
+    p4 = ptr_add p3, hm
+    !p3
+    !hm
+    b2 = load p4+0 as u8
+    !p4
+    ws2 = ule b2, 32
+    !b2
+    br ws2 -> L_I2, L_D2B
+L_I2:
+    !ws2
+    nx2 = sub hi, 1
+    store hi_slot+0, nx2 as u64
+    !nx2
+    !hi
+    jmp L_C2
+L_D2B:
+    !ws2
+    jmp L_D2X
+L_D2:
+    !le
+    jmp L_D2X
+L_D2X:
+    !hi
+    lo3 = load lo_slot+0 as u64
+    hi3 = load hi_slot+0 as u64
+    lo4 = sext lo3 as i64
+    !lo3
+    hi4 = sext hi3 as i64
+    !hi3
+    r = call @__ts_str_slice(s, lo4, hi4)
+    !lo4
+    !hi4
+    !n
+    !s
+    return r
+
+@__ts_str_repeat(s: ptr, n: i64) -> ptr:
+L_ENTRY:
+    acc_slot = stack_alloc 8
+    e = call @__ts_str_empty()
+    store acc_slot+0, e as ptr
+    !e
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as i64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as i64
+    done = sge i, n
+    br done -> L_E, L_B
+L_B:
+    !done
+    acc = load acc_slot+0 as ptr
+    na = call @__ts_str_concat(acc, s)
+    !acc
+    store acc_slot+0, na as ptr
+    !na
+    nx = add i, 1
+    store i_slot+0, nx as i64
+    !nx
+    !i
+    jmp L_C
+L_E:
+    !done
+    !i
+    out = load acc_slot+0 as ptr
+    !n
+    !s
+    return out
+
+@__ts_str_codeat(s: ptr, i: i64) -> i64:
+L_ENTRY:
+    n = load s+0 as u64
+    neg = slt i, 0
+    br neg -> L_O, L_G
+L_G:
+    !neg
+    iu = zext i as u64
+    oob = uge iu, n
+    !iu
+    br oob -> L_O2, L_B
+L_B:
+    !oob
+    p = ptr_add s, 8
+    iu2 = zext i as u64
+    !i
+    p2 = ptr_add p, iu2
+    !p
+    !iu2
+    b = load p2+0 as u8
+    !p2
+    r = zext b as i64
+    !b
+    !n
+    !s
+    return r
+L_O:
+    !neg
+    !i
+    !n
+    !s
+    return -1
+L_O2:
+    !oob
+    !i
+    !n
+    !s
+    return -1
+
+@__ts_str_substring(s: ptr, a: i64, b: i64) -> ptr:
+L_ENTRY:
+    n = load s+0 as u64
+    a_slot = stack_alloc 8
+    store a_slot+0, a as i64
+    !a
+    b_slot = stack_alloc 8
+    store b_slot+0, b as i64
+    !b
+    av = load a_slot+0 as i64
+    neg1 = slt av, 0
+    br neg1 -> L_Z1, L_K1
+L_Z1:
+    !neg1
+    store a_slot+0, 0 as i64
+    !av
+    jmp L_K1X
+L_K1:
+    !neg1
+    au = zext av as u64
+    big1 = ugt au, n
+    !au
+    br big1 -> L_M1, L_K1X2
+L_M1:
+    !big1
+    mx = sext n as i64
+    store a_slot+0, mx as i64
+    !mx
+    !av
+    jmp L_K2
+L_K1X:
+    jmp L_K2
+L_K1X2:
+    !big1
+    !av
+    jmp L_K2
+L_K2:
+    bv = load b_slot+0 as i64
+    neg2 = slt bv, 0
+    br neg2 -> L_Z2, L_K3
+L_Z2:
+    !neg2
+    store b_slot+0, 0 as i64
+    !bv
+    jmp L_K3X
+L_K3:
+    !neg2
+    bu = zext bv as u64
+    big2 = ugt bu, n
+    !bu
+    br big2 -> L_M2, L_K3X2
+L_M2:
+    !big2
+    mx2 = sext n as i64
+    store b_slot+0, mx2 as i64
+    !mx2
+    !bv
+    jmp L_K4
+L_K3X:
+    jmp L_K4
+L_K3X2:
+    !big2
+    !bv
+    jmp L_K4
+L_K4:
+    fa = load a_slot+0 as i64
+    fb = load b_slot+0 as i64
+    swap = sgt fa, fb
+    br swap -> L_SW, L_GO
+L_SW:
+    !swap
+    store a_slot+0, fb as i64
+    store b_slot+0, fa as i64
+    !fa
+    !fb
+    jmp L_GO2
+L_GO:
+    !swap
+    !fa
+    !fb
+    jmp L_GO2
+L_GO2:
+    fa2 = load a_slot+0 as i64
+    fb2 = load b_slot+0 as i64
+    r = call @__ts_str_slice(s, fa2, fb2)
+    !fa2
+    !fb2
+    !n
+    !s
+    return r
+
+@__ts_str_eq(a: ptr, b: ptr) -> i64:
+L_ENTRY:
+    la = load a+0 as u64
+    lb = load b+0 as u64
+    same = eq la, lb
+    br same -> L_CMP, L_NE
+L_CMP:
+    !same
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    res_slot = stack_alloc 8
+    store res_slot+0, 1 as i64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, la
+    br more -> L_B, L_DONEM
+L_B:
+    !more
+    pa = ptr_add a, 8
+    pai = ptr_add pa, i
+    !pa
+    ca = load pai+0 as u8
+    !pai
+    pb = ptr_add b, 8
+    pbi = ptr_add pb, i
+    !pb
+    cb = load pbi+0 as u8
+    !pbi
+    ne = ne ca, cb
+    !ca
+    !cb
+    br ne -> L_SETNE, L_NEXT
+L_SETNE:
+    !ne
+    store res_slot+0, 0 as i64
+    jmp L_DONE
+L_NEXT:
+    !ne
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_DONEM:
+    !more
+    jmp L_DONE
+L_DONE:
+    !i
+    r = load res_slot+0 as i64
+    !la
+    !lb
+    !a
+    !b
+    return r
+L_NE:
+    !same
+    !la
+    !lb
+    !a
+    !b
+    return 0
+
+@__ts_fmtbuf_str(h: u64) -> ptr:
+L_ENTRY:
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    s = call @__ts_str_const(p, n)
+    !p
+    !n
+    fr = call @sa_fmt_buffer_free(^h)
+    !fr
+    return s
+
+@__ts_num_str(v: f64) -> ptr:
+L_ENTRY:
+    bits = bitcast v as u64
+    exp = lshr bits, 52
+    expm = and exp, 2047
+    !exp
+    isexp = eq expm, 2047
+    !expm
+    br isexp -> L_SPECIAL, L_FIN
+L_SPECIAL:
+    !isexp
+    mant = and bits, 4503599627370495
+    isnan = ne mant, 0
+    !mant
+    br isnan -> L_NAN, L_INF
+L_NAN:
+    !isnan
+    !bits
+    !v
+    s1 = call @__ts_str_const(&TSC_NAN_S, 3)
+    return s1
+L_INF:
+    !isnan
+    sign = lshr bits, 63
+    !bits
+    isneg = eq sign, 1
+    !sign
+    br isneg -> L_NINF, L_PINF
+L_NINF:
+    !isneg
+    !v
+    s2 = call @__ts_str_const(&TSC_NINF_S, 9)
+    return s2
+L_PINF:
+    !isneg
+    !v
+    s3 = call @__ts_str_const(&TSC_INF_S, 8)
+    return s3
+L_FIN:
+    !isexp
+    !bits
+    iszero = fcmp_eq v, 0.0
+    br iszero -> L_ZERO, L_NZ
+L_ZERO:
+    !iszero
+    !v
+    s4 = call @__ts_str_const(&TSC_ZERO_S, 1)
+    return s4
+L_NZ:
+    !iszero
+    tr = trunc v
+    isint = fcmp_eq tr, v
+    !tr
+    br isint -> L_INT, L_FRAC_NZ
+L_INT:
+    !isint
+    big = fcmp_ge v, 9007199254740992.0
+    br big -> L_FRAC_BIG, L_INT2
+L_INT2:
+    !big
+    small = fcmp_ge v, -9007199254740992.0
+    br small -> L_INT3, L_FRAC_SM
+L_INT3:
+    !small
+    iv = fptosi v as i64
+    !v
+    h = call @sa_fmt_i64(iv, 10)
+    !iv
+    s5 = call @__ts_fmtbuf_str(h)
+    !h
+    return s5
+L_FRAC_NZ:
+    !isint
+    jmp L_FRAC
+L_FRAC_BIG:
+    !big
+    jmp L_FRAC
+L_FRAC_SM:
+    !small
+    jmp L_FRAC
+L_FRAC:
+    p_slot = stack_alloc 8
+    store p_slot+0, 1 as u64
+    res_slot = stack_alloc 8
+    store res_slot+0, 0 as ptr
+    jmp L_PC
+L_PC:
+    p = load p_slot+0 as u64
+    more = ule p, 17
+    br more -> L_PB, L_PDONE_M
+L_PB:
+    !more
+    pu = trunc p as u32
+    h2 = call @sa_fmt_f64(v, pu)
+    !pu
+    dp = call @sa_fmt_buffer_data(h2)
+    dn = call @sa_fmt_buffer_len(h2)
+    back = call @__ts_parse_fixed(dp, dn)
+    !dp
+    !dn
+    eqv = fcmp_eq back, v
+    !back
+    br eqv -> L_PFOUND, L_PNEXT
+L_PFOUND:
+    !eqv
+    s6 = call @__ts_fmtbuf_str(h2)
+    !h2
+    store res_slot+0, s6 as ptr
+    !s6
+    jmp L_PDONE
+L_PNEXT:
+    !eqv
+    fr2 = call @sa_fmt_buffer_free(^h2)
+    !fr2
+    nx = add p, 1
+    store p_slot+0, nx as u64
+    !nx
+    !p
+    jmp L_PC
+L_PDONE_M:
+    !more
+    jmp L_PDONE
+L_PDONE:
+    !p
+    r = load res_slot+0 as ptr
+    has = ne r, 0
+    br has -> L_HAS, L_FB
+L_HAS:
+    !has
+    !v
+    return r
+L_FB:
+    !has
+    !r
+    h3 = call @sa_fmt_f64(v, 17)
+    !v
+    s7 = call @__ts_fmtbuf_str(h3)
+    !h3
+    return s7
+
+@__ts_parse_fixed(d: ptr, n: u64) -> f64:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    ip_slot = stack_alloc 8
+    store ip_slot+0, 0 as u64
+    fr_slot = stack_alloc 8
+    store fr_slot+0, 0 as u64
+    fc_slot = stack_alloc 8
+    store fc_slot+0, 0 as u64
+    neg_slot = stack_alloc 8
+    store neg_slot+0, 0 as i64
+    dot_slot = stack_alloc 8
+    store dot_slot+0, 0 as i64
+    c0 = load d+0 as u8
+    isneg = eq c0, 45
+    !c0
+    br isneg -> L_NEG, L_LOOPD
+L_NEG:
+    !isneg
+    store neg_slot+0, 1 as i64
+    store i_slot+0, 1 as u64
+    jmp L_LOOP
+L_LOOPD:
+    !isneg
+    jmp L_LOOP
+L_LOOP:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_CH, L_DONE
+L_CH:
+    !more
+    pi = ptr_add d, i
+    c = load pi+0 as u8
+    !pi
+    isdot = eq c, 46
+    br isdot -> L_DOT, L_DIG
+L_DOT:
+    !isdot
+    !c
+    store dot_slot+0, 1 as i64
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_LOOP
+L_DIG:
+    !isdot
+    dig = sub c, 48
+    !c
+    du = zext dig as u64
+    !dig
+    seen = load dot_slot+0 as i64
+    isfr = ne seen, 0
+    !seen
+    br isfr -> L_FR, L_IP
+L_IP:
+    !isfr
+    ipv = load ip_slot+0 as u64
+    t = mul ipv, 10
+    !ipv
+    nv = add t, du
+    !t
+    store ip_slot+0, nv as u64
+    !nv
+    !du
+    nx2 = add i, 1
+    store i_slot+0, nx2 as u64
+    !nx2
+    !i
+    jmp L_LOOP
+L_FR:
+    !isfr
+    frv = load fr_slot+0 as u64
+    t2 = mul frv, 10
+    !frv
+    nv2 = add t2, du
+    !t2
+    store fr_slot+0, nv2 as u64
+    !nv2
+    !du
+    fcv = load fc_slot+0 as u64
+    nf = add fcv, 1
+    !fcv
+    store fc_slot+0, nf as u64
+    !nf
+    nx3 = add i, 1
+    store i_slot+0, nx3 as u64
+    !nx3
+    !i
+    jmp L_LOOP
+L_DONE:
+    !more
+    !i
+    ipv2 = load ip_slot+0 as u64
+    res = sitofp ipv2 as f64
+    !ipv2
+    frv2 = load fr_slot+0 as u64
+    fcv2 = load fc_slot+0 as u64
+    pw = call @__ts_pow10(fcv2)
+    !fcv2
+    frf = sitofp frv2 as f64
+    !frv2
+    part = fdiv frf, pw
+    !frf
+    !pw
+    res2 = fadd res, part
+    !res
+    !part
+    ng = load neg_slot+0 as i64
+    isneg2 = ne ng, 0
+    !ng
+    br isneg2 -> L_NEGATE, L_RET
+L_NEGATE:
+    !isneg2
+    out = fsub 0.0, res2
+    !res2
+    !d
+    !n
+    return out
+L_RET:
+    !isneg2
+    !d
+    !n
+    return res2
+
+@__ts_pow10(k: u64) -> f64:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    r_slot = stack_alloc 8
+    store r_slot+0, 1.0 as f64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, k
+    br more -> L_B, L_E
+L_B:
+    !more
+    rv = load r_slot+0 as f64
+    nv = fmul rv, 10.0
+    !rv
+    store r_slot+0, nv as f64
+    !nv
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_E:
+    !more
+    !i
+    r = load r_slot+0 as f64
+    !k
+    return r
+
+@__ts_bool_str(b: i64) -> ptr:
+L_ENTRY:
+    t = ne b, 0
+    br t -> L_T, L_F
+L_T:
+    !t
+    !b
+    s = call @__ts_str_const(&TSC_TRUE_S, 4)
+    return s
+L_F:
+    !t
+    !b
+    s2 = call @__ts_str_const(&TSC_FALSE_S, 5)
+    return s2
+
+@__ts_to_fixed(v: f64, digits: u32) -> ptr:
+L_ENTRY:
+    h = call @sa_fmt_f64(v, digits)
+    !v
+    !digits
+    s = call @__ts_fmtbuf_str(h)
+    !h
+    return s
+
+@__ts_str_slice(s: ptr, a: i64, b: i64) -> ptr:
+L_ENTRY:
+    len = load s+0 as u64
+    lens = sext len as i64
+    !len
+    na = call @__ts_slice_bound(a, lens, 0)
+    !a
+    nb = call @__ts_slice_bound(b, lens, 1)
+    !b
+    cnt = sub nb, na
+    neg = slt cnt, 0
+    br neg -> L_EMPTY, L_DO
+L_EMPTY:
+    !neg
+    !cnt
+    !na
+    !nb
+    !lens
+    !s
+    e = alloc 8
+    store e+0, 0 as u64
+    return e
+L_DO:
+    !neg
+    cntu = trunc cnt as u64
+    !cnt
+    tot = add cntu, 8
+    out = alloc tot
+    !tot
+    store out+0, cntu as u64
+    src = ptr_add s, 8
+    srco = ptr_add src, na
+    !src
+    dst = ptr_add out, 8
+    call @__ts_memcpy(dst, srco, cntu)
+    !dst
+    !srco
+    !cntu
+    !na
+    !nb
+    !lens
+    !s
+    return out
+
+@__ts_slice_bound(x: i64, len: i64, isEnd: i32) -> i64:
+L_ENTRY:
+    isneg = slt x, 0
+    br isneg -> L_NEG, L_POS
+L_NEG:
+    !isneg
+    v = add len, x
+    small = slt v, 0
+    br small -> L_ZERO, L_OK
+L_ZERO:
+    !small
+    !v
+    !x
+    !len
+    !isEnd
+    return 0
+L_OK:
+    !small
+    !x
+    !len
+    !isEnd
+    return v
+L_POS:
+    !isneg
+    big = sgt x, len
+    br big -> L_CLAMP, L_OK2
+L_CLAMP:
+    !big
+    !x
+    !isEnd
+    return len
+L_OK2:
+    !big
+    !len
+    !isEnd
+    return x
+
+@__ts_str_indexof(s: ptr, sub: ptr) -> i64:
+L_ENTRY:
+    ls = load s+0 as u64
+    lsub = load sub+0 as u64
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    res_slot = stack_alloc 8
+    store res_slot+0, -1 as i64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    lim = add i, lsub
+    ok = ule lim, ls
+    !lim
+    br ok -> L_TRY, L_DONE0
+L_TRY:
+    !ok
+    off = ptr_add s, 8
+    win = ptr_add off, i
+    !off
+    eqr = call @__ts_mem_eq(win, sub, lsub)
+    !win
+    br eqr -> L_FOUND, L_NEXT
+L_FOUND:
+    !eqr
+    is = sext i as i64
+    store res_slot+0, is as i64
+    !is
+    jmp L_DONE
+L_NEXT:
+    !eqr
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_DONE0:
+    !ok
+    jmp L_DONE
+L_DONE:
+    !i
+    r = load res_slot+0 as i64
+    !ls
+    !lsub
+    !s
+    !sub
+    return r
+
+@__ts_mem_eq(a: ptr, b: ptr, n: u64) -> i64:
+L_ENTRY:
+    boff = ptr_add b, 8
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    res_slot = stack_alloc 8
+    store res_slot+0, 1 as i64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_B, L_DONEM
+L_B:
+    !more
+    pa = ptr_add a, i
+    ca = load pa+0 as u8
+    !pa
+    pb = ptr_add boff, i
+    cb = load pb+0 as u8
+    !pb
+    ne = ne ca, cb
+    !ca
+    !cb
+    br ne -> L_NE, L_NEXT
+L_NE:
+    !ne
+    store res_slot+0, 0 as i64
+    jmp L_DONE
+L_NEXT:
+    !ne
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_DONEM:
+    !more
+    jmp L_DONE
+L_DONE:
+    !i
+    r = load res_slot+0 as i64
+    !boff
+    !a
+    !b
+    !n
+    return r
+
+@__ts_str_upper(s: ptr) -> ptr:
+L_ENTRY:
+    len = load s+0 as u64
+    tot = add len, 8
+    out = alloc tot
+    !tot
+    store out+0, len as u64
+    sb = ptr_add s, 8
+    ob = ptr_add out, 8
+    call @__ts_memcpy(ob, sb, len)
+    !sb
+    !ob
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, len
+    br more -> L_B, L_E
+L_B:
+    !more
+    po = ptr_add out, 8
+    poi = ptr_add po, i
+    !po
+    c = load poi+0 as u8
+    lo = uge c, 97
+    br lo -> L_HI, L_NEXT
+L_HI:
+    !lo
+    hi = ule c, 122
+    br hi -> L_UP, L_NEXT2
+L_UP:
+    !hi
+    nc = sub c, 32
+    store poi+0, nc as u8
+    !nc
+    jmp L_NEXT3
+L_NEXT2:
+    !hi
+    jmp L_NEXT3
+L_NEXT:
+    !lo
+    jmp L_NEXT3
+L_NEXT3:
+    !c
+    !poi
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_C
+L_E:
+    !more
+    !i
+    !len
+    !s
+    return out
+
+@__ts_floor(v: f64) -> f64:
+L_ENTRY:
+    big = fcmp_ge v, 9007199254740992.0
+    br big -> L_ID, L_SM
+L_ID:
+    !big
+    return v
+L_SM:
+    !big
+    small = fcmp_le v, -9007199254740992.0
+    br small -> L_ID2, L_DO
+L_ID2:
+    !small
+    return v
+L_DO:
+    !small
+    iv = fptosi v as i64
+    fv = sitofp iv as f64
+    !iv
+    gt = fcmp_gt fv, v
+    br gt -> L_SUB, L_OK
+L_SUB:
+    !gt
+    out = fsub fv, 1.0
+    !fv
+    !v
+    return out
+L_OK:
+    !gt
+    !v
+    return fv
+
+@__ts_trunc(v: f64) -> f64:
+L_ENTRY:
+    big = fcmp_ge v, 9007199254740992.0
+    br big -> L_ID, L_SM
+L_ID:
+    !big
+    return v
+L_SM:
+    !big
+    small = fcmp_le v, -9007199254740992.0
+    br small -> L_ID2, L_DO
+L_ID2:
+    !small
+    return v
+L_DO:
+    !small
+    iv = fptosi v as i64
+    fv = sitofp iv as f64
+    !iv
+    !v
+    return fv
+
+@__ts_mod(a: f64, b: f64) -> f64:
+L_ENTRY:
+    q = fdiv a, b
+    t = call @__ts_trunc(q)
+    !q
+    m = fmul t, b
+    !t
+    r = fsub a, m
+    !m
+    !a
+    !b
+    return r
+
+@__ts_arr_grow(a: ptr) -> ptr:
+L_ENTRY:
+    len = load a+0 as u64
+    cap = load a+8 as u64
+    nc_slot = stack_alloc 8
+    dbl = mul cap, 2
+    store nc_slot+0, dbl as u64
+    !dbl
+    isz = eq cap, 0
+    br isz -> L_FOUR, L_ALLOC
+L_FOUR:
+    store nc_slot+0, 4 as u64
+    jmp L_ALLOC
+L_ALLOC:
+    !isz
+    nc2 = load nc_slot+0 as u64
+    esz = mul nc2, 8
+    tot = add esz, 16
+    !esz
+    na = alloc tot
+    !tot
+    used = mul len, 8
+    tot2 = add used, 16
+    !used
+    call @__ts_memcpy(na, a, tot2)
+    !tot2
+    store na+0, len as u64
+    store na+8, nc2 as u64
+    !nc2
+    !len
+    !cap
+    !a
+    return na
+
+@__ts_print_num(v: f64) -> void:
+L_ENTRY:
+    s = call @__ts_num_str(v)
+    !v
+    call @__ts_print_str(s)
+    !s
+    return
+
+@__ts_print_bool(b: i64) -> void:
+L_ENTRY:
+    t = ne b, 0
+    br t -> L_T, L_F
+L_T:
+    !t
+    !b
+    call @sa_print_bytes(&TSC_TRUE_S, 4)
+    return
+L_F:
+    !t
+    !b
+    call @sa_print_bytes(&TSC_FALSE_S, 5)
+    return
+
+@__ts_sign(v: f64) -> f64:
+L_ENTRY:
+    bits = bitcast v as u64
+    exp = lshr bits, 52
+    expm = and exp, 2047
+    !exp
+    isexp = eq expm, 2047
+    !expm
+    br isexp -> L_EXP, L_FIN
+L_EXP:
+    mant = and bits, 4503599627370495
+    isnan = ne mant, 0
+    !mant
+    br isnan -> L_NAN, L_SGNT1
+L_SGNT1:
+    !isnan
+    jmp L_SGN
+L_NAN:
+    !isnan
+    !isexp
+    !bits
+    return v
+L_FIN:
+    iszero = fcmp_eq v, 0.0
+    br iszero -> L_ZERO, L_SGNT2
+L_SGNT2:
+    !iszero
+    jmp L_SGN
+L_ZERO:
+    !iszero
+    !isexp
+    !bits
+    return v
+L_SGN:
+    !isexp
+    sign = lshr bits, 63
+    !bits
+    isneg = eq sign, 1
+    !sign
+    !v
+    br isneg -> L_NEG, L_POS
+L_NEG:
+    !isneg
+    out = fsub 0.0, 1.0
+    return out
+L_POS:
+    !isneg
+    out2 = fadd 1.0, 0.0
+    return out2
+
+@__ts_is_nan(v: f64) -> i64:
+L_ENTRY:
+    bits = bitcast v as u64
+    exp = lshr bits, 52
+    expm = and exp, 2047
+    !exp
+    isexp = eq expm, 2047
+    !expm
+    mant = and bits, 4503599627370495
+    !bits
+    hasm = ne mant, 0
+    !mant
+    both = and isexp, hasm
+    !isexp
+    !hasm
+    !v
+    r = zext both as i64
+    !both
+    return r
+
+@__ts_is_finite(v: f64) -> i64:
+L_ENTRY:
+    bits = bitcast v as u64
+    exp = lshr bits, 52
+    expm = and exp, 2047
+    !exp
+    !bits
+    isexp = eq expm, 2047
+    !expm
+    fin = eq isexp, 0
+    !isexp
+    !v
+    r = zext fin as i64
+    !fin
+    return r
+
+@__ts_is_int(v: f64) -> i64:
+L_ENTRY:
+    fin = call @__ts_is_finite(v)
+    t = call @__ts_trunc(v)
+    eqv = fcmp_eq t, v
+    !t
+    !v
+    e2 = zext eqv as i64
+    !eqv
+    r = and fin, e2
+    !fin
+    !e2
+    return r
+
+@__ts_json_num(v: f64) -> ptr:
+L_ENTRY:
+    fin = call @__ts_is_finite(v)
+    isf = ne fin, 0
+    !fin
+    br isf -> L_FIN, L_NULL
+L_FIN:
+    !isf
+    s = call @__ts_num_str(v)
+    !v
+    return s
+L_NULL:
+    !isf
+    !v
+    s2 = call @__ts_str_const(&TSC_NULL_S, 4)
+    return s2
+
+@__ts_json_esc_len(s: ptr) -> u64:
+L_ENTRY:
+    n = load s+0 as u64
+    body = ptr_add s, 8
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    acc_slot = stack_alloc 8
+    store acc_slot+0, 2 as u64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_B, L_E
+L_B:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    isq = eq ch, 34
+    br isq -> L_ADD2, L_NQ
+L_NQ:
+    isbs = eq ch, 92
+    !isq
+    br isbs -> L_ADD2B, L_NB
+L_ADD2B:
+    !isbs
+    jmp L_ADD2M
+L_NB:
+    !isbs
+    isctl = ult ch, 32
+    br isctl -> L_CTL, L_ADD1
+L_CTL:
+    !isctl
+    c1 = eq ch, 8
+    br c1 -> L_ADD2C, L_C2
+L_ADD2C:
+    !c1
+    jmp L_ADD2M
+L_C2:
+    c2 = eq ch, 9
+    !c1
+    br c2 -> L_ADD2D, L_C3
+L_ADD2D:
+    !c2
+    jmp L_ADD2M
+L_C3:
+    c3 = eq ch, 10
+    !c2
+    br c3 -> L_ADD2E, L_C4
+L_ADD2E:
+    !c3
+    jmp L_ADD2M
+L_C4:
+    c4 = eq ch, 12
+    !c3
+    br c4 -> L_ADD2F, L_C5
+L_ADD2F:
+    !c4
+    jmp L_ADD2M
+L_C5:
+    c5 = eq ch, 13
+    !c4
+    br c5 -> L_ADD2G, L_ADD6
+L_ADD2G:
+    !c5
+    jmp L_ADD2M
+L_ADD6:
+    !c5
+    acc6 = load acc_slot+0 as u64
+    na6 = add acc6, 6
+    !acc6
+    store acc_slot+0, na6 as u64
+    !na6
+    jmp L_NEXT
+L_ADD2:
+    !isq
+    jmp L_ADD2M
+L_ADD2M:
+    acc2 = load acc_slot+0 as u64
+    na2 = add acc2, 2
+    !acc2
+    store acc_slot+0, na2 as u64
+    !na2
+    jmp L_NEXT
+L_ADD1:
+    !isctl
+    acc1 = load acc_slot+0 as u64
+    na1 = add acc1, 1
+    !acc1
+    store acc_slot+0, na1 as u64
+    !na1
+    jmp L_NEXT
+L_NEXT:
+    !ch
+    ci = load i_slot+0 as u64
+    ni = add ci, 1
+    !ci
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_C
+L_E:
+    !more
+    !i
+    !body
+    !n
+    !s
+    r = load acc_slot+0 as u64
+    return r
+
+@__ts_json_quote(s: ptr) -> ptr:
+L_ENTRY:
+    n = load s+0 as u64
+    tot = call @__ts_json_esc_len(s)
+    allocsz = add tot, 8
+    out = alloc allocsz
+    !allocsz
+    store out+0, tot as u64
+    !tot
+    body = ptr_add s, 8
+    obody = ptr_add out, 8
+    store obody+0, 34 as u8
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    j_slot = stack_alloc 8
+    store j_slot+0, 1 as u64
+    let_slot = stack_alloc 8
+    store let_slot+0, 0 as i64
+    hc_slot = stack_alloc 8
+    store hc_slot+0, 0 as u64
+    hc2_slot = stack_alloc 8
+    store hc2_slot+0, 0 as u64
+    jmp L_C
+L_C:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_B, L_E
+L_B:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    isq = eq ch, 34
+    br isq -> L_WQ, L_NQ
+L_WQ:
+    !isq
+    j = load j_slot+0 as u64
+    dp = ptr_add obody, j
+    store dp+0, 92 as u8
+    !dp
+    nj = add j, 1
+    !j
+    dp2 = ptr_add obody, nj
+    store dp2+0, 34 as u8
+    !dp2
+    nj2 = add nj, 1
+    !nj
+    store j_slot+0, nj2 as u64
+    !nj2
+    jmp L_NEXT
+L_NQ:
+    isbs = eq ch, 92
+    !isq
+    br isbs -> L_WBS, L_NB
+L_WBS:
+    !isbs
+    j = load j_slot+0 as u64
+    dp = ptr_add obody, j
+    store dp+0, 92 as u8
+    !dp
+    nj = add j, 1
+    !j
+    dp2 = ptr_add obody, nj
+    store dp2+0, 92 as u8
+    !dp2
+    nj2 = add nj, 1
+    !nj
+    store j_slot+0, nj2 as u64
+    !nj2
+    jmp L_NEXT
+L_NB:
+    !isbs
+    isctl = ult ch, 32
+    br isctl -> L_CTL, L_WPLAIN
+L_WPLAIN:
+    !isctl
+    j = load j_slot+0 as u64
+    dp = ptr_add obody, j
+    store dp+0, ch as u8
+    !dp
+    nj = add j, 1
+    !j
+    store j_slot+0, nj as u64
+    !nj
+    jmp L_NEXT
+L_CTL:
+    !isctl
+    c1 = eq ch, 8
+    br c1 -> L_S1, L_C2
+L_S1:
+    !c1
+    store let_slot+0, 98 as i64
+    jmp L_WSHORT
+L_C2:
+    c2 = eq ch, 9
+    !c1
+    br c2 -> L_S2, L_C3
+L_S2:
+    !c2
+    store let_slot+0, 116 as i64
+    jmp L_WSHORT
+L_C3:
+    c3 = eq ch, 10
+    !c2
+    br c3 -> L_S3, L_C4
+L_S3:
+    !c3
+    store let_slot+0, 110 as i64
+    jmp L_WSHORT
+L_C4:
+    c4 = eq ch, 12
+    !c3
+    br c4 -> L_S4, L_C5
+L_S4:
+    !c4
+    store let_slot+0, 102 as i64
+    jmp L_WSHORT
+L_C5:
+    c5 = eq ch, 13
+    !c4
+    br c5 -> L_S5, L_UT
+L_S5:
+    !c5
+    store let_slot+0, 114 as i64
+    jmp L_WSHORT
+L_UT:
+    !c5
+    jmp L_WUNI
+L_WSHORT:
+    j = load j_slot+0 as u64
+    dp = ptr_add obody, j
+    store dp+0, 92 as u8
+    !dp
+    nj = add j, 1
+    !j
+    lt = load let_slot+0 as i64
+    ltc = trunc lt as u8
+    !lt
+    dp2 = ptr_add obody, nj
+    store dp2+0, ltc as u8
+    !dp2
+    !ltc
+    nj2 = add nj, 1
+    !nj
+    store j_slot+0, nj2 as u64
+    !nj2
+    jmp L_NEXT
+L_WUNI:
+    hi = lshr ch, 4
+    lo = and ch, 15
+    hiz = zext hi as u64
+    !hi
+    loz = zext lo as u64
+    !lo
+    hlt = ult hiz, 10
+    br hlt -> L_HA, L_HB
+L_HA:
+    !hlt
+    hc1 = add hiz, 48
+    store hc_slot+0, hc1 as u64
+    !hc1
+    jmp L_HC2
+L_HB:
+    !hlt
+    hc1b = add hiz, 87
+    store hc_slot+0, hc1b as u64
+    !hc1b
+    jmp L_HC2
+L_HC2:
+    !hiz
+    llt = ult loz, 10
+    br llt -> L_LA, L_LB
+L_LA:
+    !llt
+    hc2 = add loz, 48
+    store hc2_slot+0, hc2 as u64
+    !hc2
+    jmp L_WU2
+L_LB:
+    !llt
+    hc2b = add loz, 87
+    store hc2_slot+0, hc2b as u64
+    !hc2b
+    jmp L_WU2
+L_WU2:
+    !loz
+    j = load j_slot+0 as u64
+    dp = ptr_add obody, j
+    store dp+0, 92 as u8
+    !dp
+    j1 = add j, 1
+    !j
+    dp1 = ptr_add obody, j1
+    store dp1+0, 117 as u8
+    !dp1
+    j2 = add j1, 1
+    !j1
+    dp2 = ptr_add obody, j2
+    store dp2+0, 48 as u8
+    !dp2
+    j3 = add j2, 1
+    !j2
+    dp3 = ptr_add obody, j3
+    store dp3+0, 48 as u8
+    !dp3
+    j4 = add j3, 1
+    !j3
+    h1 = load hc_slot+0 as u64
+    h1c = trunc h1 as u8
+    !h1
+    dp4 = ptr_add obody, j4
+    store dp4+0, h1c as u8
+    !dp4
+    !h1c
+    j5 = add j4, 1
+    !j4
+    h2v = load hc2_slot+0 as u64
+    h2c = trunc h2v as u8
+    !h2v
+    dp5 = ptr_add obody, j5
+    store dp5+0, h2c as u8
+    !dp5
+    !h2c
+    j6 = add j5, 1
+    !j5
+    store j_slot+0, j6 as u64
+    !j6
+    jmp L_NEXT
+L_NEXT:
+    !ch
+    ci = load i_slot+0 as u64
+    ni = add ci, 1
+    !ci
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_C
+L_E:
+    !more
+    !i
+    j = load j_slot+0 as u64
+    ep = ptr_add obody, j
+    store ep+0, 34 as u8
+    !ep
+    !j
+    !obody
+    !body
+    !n
+    !s
+    return out
+
+@__ts_parse_float(s: ptr) -> f64:
+L_ENTRY:
+    n = load s+0 as u64
+    body = ptr_add s, 8
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    neg_slot = stack_alloc 8
+    store neg_slot+0, 0 as i64
+    val_slot = stack_alloc 8
+    store val_slot+0, 0.0 as f64
+    adj_slot = stack_alloc 8
+    store adj_slot+0, 0 as i64
+    any_slot = stack_alloc 8
+    store any_slot+0, 0 as i64
+    j_slot = stack_alloc 8
+    store j_slot+0, 0 as u64
+    esign_slot = stack_alloc 8
+    store esign_slot+0, 1 as i64
+    e10_slot = stack_alloc 8
+    store e10_slot+0, 0 as i64
+    m_slot = stack_alloc 8
+    store m_slot+0, 0 as i64
+    k_slot = stack_alloc 8
+    store k_slot+0, 0 as u64
+    jmp L_WS
+L_WS:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_WSC, L_SIGN0
+L_SIGN0:
+    !more
+    jmp L_SIGN
+L_WSC:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    w1 = eq ch, 32
+    w2 = eq ch, 9
+    o1 = or w1, w2
+    !w1
+    !w2
+    w3 = eq ch, 10
+    o2 = or o1, w3
+    !o1
+    !w3
+    w4 = eq ch, 11
+    o3 = or o2, w4
+    !o2
+    !w4
+    w5 = eq ch, 12
+    o4 = or o3, w5
+    !o3
+    !w5
+    w6 = eq ch, 13
+    o5 = or o4, w6
+    !o4
+    !w6
+    br o5 -> L_WSN, L_SIGN2
+L_WSN:
+    !o5
+    !ch
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_WS
+L_SIGN2:
+    !o5
+    !ch
+    !i
+    jmp L_SIGN
+L_SIGN:
+    i2 = load i_slot+0 as u64
+    more2 = ult i2, n
+    br more2 -> L_SGC, L_SIGNT
+L_SIGNT:
+    !more2
+    jmp L_INFCHK
+L_SGC:
+    !more2
+    p = ptr_add body, i2
+    ch = load p+0 as u8
+    !p
+    ismn = eq ch, 45
+    br ismn -> L_NEG, L_NM
+L_NEG:
+    !ismn
+    !ch
+    store neg_slot+0, 1 as i64
+    ni = add i2, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i2
+    jmp L_INFCHK
+L_NM:
+    ispl = eq ch, 43
+    !ismn
+    br ispl -> L_PLUS, L_NOP
+L_PLUS:
+    !ispl
+    !ch
+    ni2 = add i2, 1
+    store i_slot+0, ni2 as u64
+    !ni2
+    !i2
+    jmp L_INFCHK
+L_NOP:
+    !ispl
+    !ch
+    !i2
+    jmp L_INFCHK
+L_INFCHK:
+    i3 = load i_slot+0 as u64
+    rem = sub n, i3
+    en = sge rem, 8
+    !rem
+    br en -> L_INFC, L_INT0B
+L_INT0B:
+    !en
+    !i3
+    jmp L_INT
+L_INFC:
+    !en
+    ibp = &TSC_INF_S
+    store m_slot+0, 1 as i64
+    store k_slot+0, 0 as u64
+    jmp L_ILOOP
+L_ILOOP:
+    k = load k_slot+0 as u64
+    morek = ult k, 8
+    br morek -> L_ICHK, L_IDONE
+L_ICHK:
+    !morek
+    idx = add i3, k
+    p = ptr_add body, idx
+    !idx
+    a = load p+0 as u8
+    !p
+    q = ptr_add ibp, k
+    b = load q+0 as u8
+    !q
+    eqv = eq a, b
+    !a
+    !b
+    ez = zext eqv as i64
+    !eqv
+    m0 = load m_slot+0 as i64
+    m1 = and m0, ez
+    !m0
+    !ez
+    store m_slot+0, m1 as i64
+    !m1
+    nk = add k, 1
+    store k_slot+0, nk as u64
+    !nk
+    !k
+    jmp L_ILOOP
+L_IDONE:
+    !morek
+    !k
+    !ibp
+    m = load m_slot+0 as i64
+    ism = eq m, 1
+    !m
+    br ism -> L_INFRET, L_INT0
+L_INT0:
+    !ism
+    !i3
+    jmp L_INT
+L_INFRET:
+    !ism
+    !i3
+    !body
+    !n
+    !s
+    ng = load neg_slot+0 as i64
+    isn = ne ng, 0
+    !ng
+    inf = fdiv 1.0, 0.0
+    br isn -> L_INFN, L_INFP
+L_INFN:
+    !isn
+    out = fmul inf, -1.0
+    !inf
+    return out
+L_INFP:
+    !isn
+    return inf
+L_INT:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_ICH, L_EXPO0
+L_ICH:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    br isd -> L_IDIG, L_NOTD
+L_IDIG:
+    !isd
+    du = zext dig as u64
+    !dig
+    df = sitofp du as f64
+    !du
+    v0 = load val_slot+0 as f64
+    v1 = fmul v0, 10.0
+    !v0
+    v2 = fadd v1, df
+    !v1
+    !df
+    store val_slot+0, v2 as f64
+    !v2
+    store any_slot+0, 1 as i64
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !ch
+    !i
+    jmp L_INT
+L_NOTD:
+    !isd
+    !dig
+    isdot = eq ch, 46
+    br isdot -> L_DOT, L_EXPO
+L_DOT:
+    !isdot
+    !ch
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_FRAC
+L_EXPO0:
+    !more
+    !i
+    jmp L_EXP
+L_EXPO:
+    !isdot
+    !ch
+    !i
+    jmp L_EXP
+L_FRAC:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_FCH, L_EXPO0
+L_FCH:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    br isd -> L_FDIG, L_FNOTD
+L_FDIG:
+    !isd
+    du = zext dig as u64
+    !dig
+    df = sitofp du as f64
+    !du
+    v0 = load val_slot+0 as f64
+    v1 = fmul v0, 10.0
+    !v0
+    v2 = fadd v1, df
+    !v1
+    !df
+    store val_slot+0, v2 as f64
+    !v2
+    store any_slot+0, 1 as i64
+    a0 = load adj_slot+0 as i64
+    na = sub a0, 1
+    !a0
+    store adj_slot+0, na as i64
+    !na
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !ch
+    !i
+    jmp L_FRAC
+L_FNOTD:
+    !isd
+    !dig
+    !ch
+    !i
+    jmp L_EXP
+L_EXP:
+    any = load any_slot+0 as i64
+    isa = eq any, 0
+    !any
+    br isa -> L_NAN, L_EXPC
+L_NAN:
+    !isa
+    !body
+    !n
+    !s
+    nan = fdiv 0.0, 0.0
+    return nan
+L_EXPC:
+    !isa
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_ECH, L_SCALE0
+L_SCALE0:
+    !more
+    !i
+    jmp L_SCALE
+L_ECH:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    e1 = eq ch, 101
+    br e1 -> L_EOK, L_E2
+L_EOK:
+    !e1
+    jmp L_EDO
+L_E2:
+    e2 = eq ch, 69
+    !e1
+    br e2 -> L_EOK2, L_NOTEXP
+L_EOK2:
+    !e2
+    jmp L_EDO
+L_NOTEXP:
+    !e2
+    !ch
+    !i
+    jmp L_SCALE
+L_EDO:
+    !ch
+    j0 = add i, 1
+    !i
+    store j_slot+0, j0 as u64
+    !j0
+    store esign_slot+0, 1 as i64
+    j = load j_slot+0 as u64
+    morej = ult j, n
+    br morej -> L_ESG, L_SCALE1
+L_SCALE1:
+    !morej
+    !j
+    jmp L_SCALE
+L_ESG:
+    !morej
+    p = ptr_add body, j
+    ch = load p+0 as u8
+    !p
+    sm = eq ch, 45
+    br sm -> L_ESN, L_ESM
+L_ESN:
+    !sm
+    !ch
+    store esign_slot+0, -1 as i64
+    nj = add j, 1
+    store j_slot+0, nj as u64
+    !nj
+    !j
+    jmp L_EVAL
+L_ESM:
+    sp = eq ch, 43
+    !sm
+    br sp -> L_ESP, L_ENOS
+L_ESP:
+    !sp
+    !ch
+    nj2 = add j, 1
+    store j_slot+0, nj2 as u64
+    !nj2
+    !j
+    jmp L_EVAL
+L_ENOS:
+    !sp
+    !ch
+    !j
+    jmp L_EVAL
+L_EVAL:
+    j2 = load j_slot+0 as u64
+    more2 = ult j2, n
+    br more2 -> L_EVCH, L_SCALE2
+L_SCALE2:
+    !more2
+    !j2
+    jmp L_SCALE
+L_EVCH:
+    !more2
+    p = ptr_add body, j2
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    !dig
+    !ch
+    !j2
+    br isd -> L_EDIGITS, L_SCALE3
+L_SCALE3:
+    !isd
+    jmp L_SCALE
+L_EDIGITS:
+    !isd
+    store e10_slot+0, 0 as i64
+    jmp L_ELOOP
+L_ELOOP:
+    j3 = load j_slot+0 as u64
+    more3 = ult j3, n
+    br more3 -> L_ELCH, L_EAP1
+L_EAP1:
+    !more3
+    !j3
+    jmp L_EAPPLY
+L_ELCH:
+    !more3
+    p = ptr_add body, j3
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    br isd -> L_ELDIG, L_EAP2
+L_EAP2:
+    !isd
+    !dig
+    !ch
+    !j3
+    jmp L_EAPPLY
+L_ELDIG:
+    !isd
+    du = zext dig as u64
+    !dig
+    di = sext du as i64
+    !du
+    e0 = load e10_slot+0 as i64
+    big = sgt e0, 100000
+    br big -> L_ECAP, L_EADD
+L_EADD:
+    !big
+    t = mul e0, 10
+    !e0
+    nv = add t, di
+    !t
+    store e10_slot+0, nv as i64
+    !nv
+    jmp L_ENEXT
+L_ECAP:
+    !big
+    !e0
+    jmp L_ENEXT
+L_ENEXT:
+    !di
+    !ch
+    nj = add j3, 1
+    store j_slot+0, nj as u64
+    !nj
+    !j3
+    jmp L_ELOOP
+L_EAPPLY:
+    e10 = load e10_slot+0 as i64
+    es = load esign_slot+0 as i64
+    adj0 = load adj_slot+0 as i64
+    delta = mul e10, es
+    !e10
+    !es
+    nadj = add adj0, delta
+    !adj0
+    !delta
+    store adj_slot+0, nadj as i64
+    !nadj
+    jmp L_SCALE
+L_SCALE:
+    v = load val_slot+0 as f64
+    isz = fcmp_eq v, 0.0
+    br isz -> L_ZT, L_SC1
+L_ZT:
+    !isz
+    !v
+    jmp L_NEGATE
+L_SC1:
+    adj = load adj_slot+0 as i64
+    isz2 = eq adj, 0
+    !isz
+    br isz2 -> L_NEG2, L_SC2
+L_NEG2:
+    !isz2
+    !adj
+    !v
+    jmp L_NEGATE
+L_SC2:
+    !isz2
+    pos = sgt adj, 0
+    br pos -> L_SCP, L_SCN
+L_SCP:
+    !pos
+    big = sgt adj, 400
+    br big -> L_SCPB, L_SCDT
+L_SCDT:
+    !big
+    jmp L_SCD
+L_SCPB:
+    !big
+    store adj_slot+0, 400 as i64
+    jmp L_SCD
+L_SCD:
+    a2 = load adj_slot+0 as i64
+    au = bitcast a2 as u64
+    !a2
+    pw = call @__ts_pow10(au)
+    !au
+    nv = fmul v, pw
+    !pw
+    store val_slot+0, nv as f64
+    !nv
+    !adj
+    !v
+    jmp L_NEGATE
+L_SCN:
+    !pos
+    sm = slt adj, -400
+    br sm -> L_SCNB, L_SCDT2
+L_SCDT2:
+    !sm
+    jmp L_SCDD
+L_SCNB:
+    !sm
+    store adj_slot+0, -400 as i64
+    jmp L_SCDD
+L_SCDD:
+    a2 = load adj_slot+0 as i64
+    na = sub 0, a2
+    !a2
+    au = bitcast na as u64
+    !na
+    pw = call @__ts_pow10(au)
+    !au
+    nv = fdiv v, pw
+    !pw
+    store val_slot+0, nv as f64
+    !nv
+    !adj
+    !v
+    jmp L_NEGATE
+L_NEGATE:
+    ng = load neg_slot+0 as i64
+    isn = ne ng, 0
+    !ng
+    br isn -> L_NG, L_RT
+L_NG:
+    !isn
+    v2 = load val_slot+0 as f64
+    out = fmul v2, -1.0
+    !v2
+    !body
+    !n
+    !s
+    return out
+L_RT:
+    !isn
+    v3 = load val_slot+0 as f64
+    !body
+    !n
+    !s
+    return v3
+
+@__ts_parse_int(s: ptr, radix: i64) -> f64:
+L_ENTRY:
+    n = load s+0 as u64
+    body = ptr_add s, 8
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    neg_slot = stack_alloc 8
+    store neg_slot+0, 0 as i64
+    val_slot = stack_alloc 8
+    store val_slot+0, 0.0 as f64
+    any_slot = stack_alloc 8
+    store any_slot+0, 0 as i64
+    r_slot = stack_alloc 8
+    store r_slot+0, radix as i64
+    !radix
+    dv_slot = stack_alloc 8
+    store dv_slot+0, 0 as u64
+    jmp L_WS
+L_WS:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_WSC, L_SIGN0
+L_SIGN0:
+    !more
+    jmp L_SIGN
+L_WSC:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    w1 = eq ch, 32
+    w2 = eq ch, 9
+    o1 = or w1, w2
+    !w1
+    !w2
+    w3 = eq ch, 10
+    o2 = or o1, w3
+    !o1
+    !w3
+    w4 = eq ch, 11
+    o3 = or o2, w4
+    !o2
+    !w4
+    w5 = eq ch, 12
+    o4 = or o3, w5
+    !o3
+    !w5
+    w6 = eq ch, 13
+    o5 = or o4, w6
+    !o4
+    !w6
+    br o5 -> L_WSN, L_SIGN2
+L_WSN:
+    !o5
+    !ch
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_WS
+L_SIGN2:
+    !o5
+    !ch
+    !i
+    jmp L_SIGN
+L_SIGN:
+    i2 = load i_slot+0 as u64
+    more2 = ult i2, n
+    br more2 -> L_SGC, L_RAD0
+L_RAD0:
+    !more2
+    !i2
+    jmp L_RAD
+L_SGC:
+    !more2
+    p = ptr_add body, i2
+    ch = load p+0 as u8
+    !p
+    ismn = eq ch, 45
+    br ismn -> L_NEG, L_NM
+L_NEG:
+    !ismn
+    !ch
+    store neg_slot+0, 1 as i64
+    ni = add i2, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i2
+    jmp L_RAD
+L_NM:
+    ispl = eq ch, 43
+    !ismn
+    br ispl -> L_PLUS, L_NOP
+L_PLUS:
+    !ispl
+    !ch
+    ni2 = add i2, 1
+    store i_slot+0, ni2 as u64
+    !ni2
+    !i2
+    jmp L_RAD
+L_NOP:
+    !ispl
+    !ch
+    !i2
+    jmp L_RAD
+L_RAD:
+    r = load r_slot+0 as i64
+    isz = eq r, 0
+    br isz -> L_R0, L_R16Q
+L_R16Q:
+    !isz
+    is16 = eq r, 16
+    !r
+    br is16 -> L_R16P, L_RANGE0
+L_RANGE0:
+    !is16
+    jmp L_RANGE
+L_R0:
+    !isz
+    !r
+    i = load i_slot+0 as u64
+    i1 = add i, 1
+    ok = ult i1, n
+    br ok -> L_R0C, L_R10
+L_R10:
+    !ok
+    !i1
+    !i
+    store r_slot+0, 10 as i64
+    jmp L_RANGE
+L_R0C:
+    !ok
+    p = ptr_add body, i
+    c0 = load p+0 as u8
+    !p
+    is0 = eq c0, 48
+    br is0 -> L_R0D, L_R10B
+L_R10B:
+    !is0
+    !c0
+    !i1
+    !i
+    store r_slot+0, 10 as i64
+    jmp L_RANGE
+L_R0D:
+    !is0
+    !c0
+    p2 = ptr_add body, i1
+    c1 = load p2+0 as u8
+    !p2
+    isx = eq c1, 120
+    br isx -> L_R0X, L_R0E
+L_R0X:
+    !isx
+    !c1
+    !i1
+    jmp L_SET16
+L_R0E:
+    isx2 = eq c1, 88
+    !isx
+    br isx2 -> L_R0X2, L_R10D
+L_R0X2:
+    !isx2
+    !c1
+    !i1
+    jmp L_SET16
+L_R10D:
+    !isx2
+    !c1
+    !i1
+    !i
+    store r_slot+0, 10 as i64
+    jmp L_RANGE
+L_SET16:
+    store r_slot+0, 16 as i64
+    ni = add i, 2
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_RANGE
+L_R16P:
+    !is16
+    i = load i_slot+0 as u64
+    i1 = add i, 1
+    ok = ult i1, n
+    br ok -> L_P0C, L_RANGE1
+L_RANGE1:
+    !ok
+    !i1
+    !i
+    jmp L_RANGE
+L_P0C:
+    !ok
+    p = ptr_add body, i
+    c0 = load p+0 as u8
+    !p
+    is0 = eq c0, 48
+    br is0 -> L_P0D, L_RANGE2
+L_RANGE2:
+    !is0
+    !c0
+    !i1
+    !i
+    jmp L_RANGE
+L_P0D:
+    !is0
+    !c0
+    p2 = ptr_add body, i1
+    c1 = load p2+0 as u8
+    !p2
+    isx = eq c1, 120
+    br isx -> L_P0X, L_P0E
+L_P0X:
+    !isx
+    !c1
+    !i1
+    ni = add i, 2
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_RANGE
+L_P0E:
+    isx2 = eq c1, 88
+    !isx
+    br isx2 -> L_P0X2, L_RANGE3
+L_P0X2:
+    !isx2
+    !c1
+    !i1
+    ni = add i, 2
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_RANGE
+L_RANGE3:
+    !isx2
+    !c1
+    !i1
+    !i
+    jmp L_RANGE
+L_RANGE:
+    r2 = load r_slot+0 as i64
+    lo = slt r2, 2
+    br lo -> L_NANT, L_RG2
+L_NANT:
+    !lo
+    !r2
+    jmp L_NANF
+L_RG2:
+    hi = sgt r2, 36
+    !lo
+    br hi -> L_NANT2, L_LOOP0
+L_NANT2:
+    !hi
+    !r2
+    jmp L_NANF
+L_LOOP0:
+    !hi
+    !r2
+    jmp L_LOOP
+L_NANF:
+    !body
+    !n
+    !s
+    nan = fdiv 0.0, 0.0
+    return nan
+L_LOOP:
+    i = load i_slot+0 as u64
+    more = ult i, n
+    br more -> L_LCH, L_DONE0
+L_DONE0:
+    !more
+    !i
+    jmp L_DONE
+L_LCH:
+    !more
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    d0 = sub ch, 48
+    is09 = ule d0, 9
+    br is09 -> L_LD09, L_LA
+L_LD09:
+    !is09
+    dvv0 = zext d0 as u64
+    !d0
+    store dv_slot+0, dvv0 as u64
+    !dvv0
+    jmp L_LCHK
+L_LA:
+    da = sub ch, 97
+    isa = ule da, 25
+    !is09
+    !d0
+    br isa -> L_LDA, L_LB
+L_LDA:
+    !isa
+    dvv = zext da as u64
+    !da
+    dv = add dvv, 10
+    !dvv
+    store dv_slot+0, dv as u64
+    !dv
+    jmp L_LCHK
+L_LB:
+    dA = sub ch, 65
+    isA = ule dA, 25
+    !isa
+    !da
+    br isA -> L_LDB, L_DONE1
+L_LDB:
+    !isA
+    dvv2 = zext dA as u64
+    !dA
+    dv2 = add dvv2, 10
+    !dvv2
+    store dv_slot+0, dv2 as u64
+    !dv2
+    jmp L_LCHK
+L_DONE1:
+    !isA
+    !dA
+    !ch
+    !i
+    jmp L_DONE
+L_LCHK:
+    rv = load r_slot+0 as i64
+    dvv3 = load dv_slot+0 as u64
+    dvi = sext dvv3 as i64
+    !dvv3
+    bad = sge dvi, rv
+    !rv
+    br bad -> L_DONE2, L_LACC
+L_DONE2:
+    !bad
+    !dvi
+    !ch
+    !i
+    jmp L_DONE
+L_LACC:
+    !bad
+    df = sitofp dvi as f64
+    rv2 = load r_slot+0 as i64
+    rf = sitofp rv2 as f64
+    !rv2
+    v0 = load val_slot+0 as f64
+    v1 = fmul v0, rf
+    !v0
+    !rf
+    v2 = fadd v1, df
+    !v1
+    !df
+    !dvi
+    store val_slot+0, v2 as f64
+    !v2
+    store any_slot+0, 1 as i64
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !ch
+    !i
+    jmp L_LOOP
+L_DONE:
+    any = load any_slot+0 as i64
+    isa = eq any, 0
+    !any
+    br isa -> L_NANF2, L_NEGATE
+L_NANF2:
+    !isa
+    !body
+    !n
+    !s
+    nan2 = fdiv 0.0, 0.0
+    return nan2
+L_NEGATE:
+    !isa
+    ng = load neg_slot+0 as i64
+    isn = ne ng, 0
+    !ng
+    br isn -> L_NG, L_RT
+L_NG:
+    !isn
+    v2 = load val_slot+0 as f64
+    out = fmul v2, -1.0
+    !v2
+    !body
+    !n
+    !s
+    return out
+L_RT:
+    !isn
+    v3 = load val_slot+0 as f64
+    !body
+    !n
+    !s
+    return v3
+
+@__ts_num_radix_str(v: f64, radix: i64) -> ptr:
+L_ENTRY:
+    is10 = eq radix, 10
+    br is10 -> L_DEC, L_CHK
+L_DEC:
+    !is10
+    !radix
+    s = call @__ts_num_str(v)
+    !v
+    return s
+L_CHK:
+    !is10
+    lo = slt radix, 2
+    br lo -> L_BAD, L_CHK2
+L_BAD:
+    !lo
+    panic(66020)
+L_CHK2:
+    hi = sgt radix, 36
+    !lo
+    br hi -> L_BAD2, L_OK
+L_BAD2:
+    !hi
+    panic(66020)
+L_OK:
+    !hi
+    fin = call @__ts_is_finite(v)
+    isf = ne fin, 0
+    !fin
+    br isf -> L_FIN, L_NANQ
+L_NANQ:
+    nn = call @__ts_is_nan(v)
+    isn = ne nn, 0
+    !nn
+    br isn -> L_NAN, L_INF
+L_NAN:
+    !isn
+    !isf
+    !radix
+    !v
+    s1 = call @__ts_str_const(&TSC_NAN_S, 3)
+    return s1
+L_INF:
+    isneg = fcmp_lt v, 0.0
+    !isn
+    !isf
+    !radix
+    !v
+    br isneg -> L_NINF, L_PINF
+L_NINF:
+    !isneg
+    s2 = call @__ts_str_const(&TSC_NINF_S, 9)
+    return s2
+L_PINF:
+    !isneg
+    s3 = call @__ts_str_const(&TSC_INF_S, 8)
+    return s3
+L_FIN:
+    !isf
+    neg = fcmp_lt v, 0.0
+    av = call @__ts_fabs(v)
+    !v
+    isz = fcmp_eq av, 0.0
+    br isz -> L_ZERO, L_CONVERT
+L_ZERO:
+    !isz
+    !neg
+    !radix
+    !av
+    s4 = call @__ts_str_const(&TSC_ZERO_S, 1)
+    return s4
+L_CONVERT:
+    !isz
+    ip = call @__ts_trunc(av)
+    fr = fsub av, ip
+    !av
+    buf = stack_alloc 1200
+    pos_slot = stack_alloc 8
+    store pos_slot+0, 1200 as u64
+    ip_slot = stack_alloc 8
+    store ip_slot+0, ip as f64
+    !ip
+    fr_slot = stack_alloc 8
+    store fr_slot+0, fr as f64
+    !fr
+    acc_slot = stack_alloc 8
+    store acc_slot+0, 0 as ptr
+    cnt_slot = stack_alloc 8
+    store cnt_slot+0, 0 as i64
+    rf = sitofp radix as f64
+    dbp = &TSC_DIGITS_S
+    ip0 = load ip_slot+0 as f64
+    isz2 = fcmp_eq ip0, 0.0
+    br isz2 -> L_ZIP, L_IL0
+L_IL0:
+    !isz2
+    !ip0
+    jmp L_IL
+L_ZIP:
+    !isz2
+    !ip0
+    pos0 = load pos_slot+0 as u64
+    np0 = sub pos0, 1
+    !pos0
+    store pos_slot+0, np0 as u64
+    bp0 = ptr_add buf, np0
+    !np0
+    store bp0+0, 48 as u8
+    !bp0
+    jmp L_IDONE
+L_IL:
+    ipv = load ip_slot+0 as f64
+    done = fcmp_lt ipv, 1.0
+    br done -> L_IDONE0, L_IB
+L_IDONE0:
+    !done
+    !ipv
+    jmp L_IDONE
+L_IB:
+    !done
+    q = fdiv ipv, rf
+    qt = call @__ts_trunc(q)
+    !q
+    prod = fmul qt, rf
+    d = fsub ipv, prod
+    !prod
+    !ipv
+    di = fptosi d as i64
+    !d
+    dp = ptr_add dbp, di
+    !di
+    ch = load dp+0 as u8
+    !dp
+    pos = load pos_slot+0 as u64
+    np = sub pos, 1
+    !pos
+    store pos_slot+0, np as u64
+    bp = ptr_add buf, np
+    !np
+    store bp+0, ch as u8
+    !bp
+    !ch
+    store ip_slot+0, qt as f64
+    !qt
+    jmp L_IL
+L_IDONE:
+    pos = load pos_slot+0 as u64
+    cnt = sub 1200, pos
+    bp2 = ptr_add buf, pos
+    !pos
+    intS = call @__ts_str_const(bp2, cnt)
+    !bp2
+    !cnt
+    frv = load fr_slot+0 as f64
+    isfr = fcmp_gt frv, 0.0
+    !frv
+    br isfr -> L_FRAC, L_SIGN0
+L_SIGN0:
+    !isfr
+    store acc_slot+0, intS as ptr
+    !intS
+    jmp L_SIGN
+L_FRAC:
+    !isfr
+    dotS = call @__ts_str_const(&TSC_DOT_S, 1)
+    store acc_slot+0, dotS as ptr
+    !dotS
+    jmp L_FL
+L_FL:
+    frv2 = load fr_slot+0 as f64
+    done2 = fcmp_eq frv2, 0.0
+    br done2 -> L_FDONE0, L_FLC
+L_FDONE0:
+    !done2
+    !frv2
+    jmp L_FDONE
+L_FLC:
+    cntv = load cnt_slot+0 as i64
+    maxed = sge cntv, 64
+    !cntv
+    br maxed -> L_FDONE1, L_FB
+L_FDONE1:
+    !maxed
+    !done2
+    !frv2
+    jmp L_FDONE
+L_FB:
+    !maxed
+    !done2
+    prod = fmul frv2, rf
+    !frv2
+    d = call @__ts_trunc(prod)
+    nf = fsub prod, d
+    !prod
+    store fr_slot+0, nf as f64
+    !nf
+    di = fptosi d as i64
+    !d
+    dp = ptr_add dbp, di
+    !di
+    chs = call @__ts_str_const(dp, 1)
+    !dp
+    acc = load acc_slot+0 as ptr
+    na = call @__ts_str_concat(acc, chs)
+    !acc
+    !chs
+    store acc_slot+0, na as ptr
+    !na
+    c0 = load cnt_slot+0 as i64
+    nc = add c0, 1
+    !c0
+    store cnt_slot+0, nc as i64
+    !nc
+    jmp L_FL
+L_FDONE:
+    acc2 = load acc_slot+0 as ptr
+    full = call @__ts_str_concat(intS, acc2)
+    !intS
+    !acc2
+    store acc_slot+0, full as ptr
+    !full
+    jmp L_SIGN
+L_SIGN:
+    br neg -> L_NEGP, L_RET
+L_NEGP:
+    !neg
+    dash = call @__ts_str_const(&TSC_DASH_S, 1)
+    cur = load acc_slot+0 as ptr
+    out = call @__ts_str_concat(dash, cur)
+    !dash
+    !cur
+    !radix
+    !rf
+    !dbp
+    return out
+L_RET:
+    !neg
+    out2 = load acc_slot+0 as ptr
+    !radix
+    !rf
+    !dbp
+    return out2
+
+@__ts_json_too_deep() -> ptr:
+L_ENTRY:
+    panic(66015)
+
+@__ts_str_num_class(s: ptr) -> i64:
+L_ENTRY:
+    n = load s+0 as u64
+    body = ptr_add s, 8
+    lo_slot = stack_alloc 8
+    store lo_slot+0, 0 as u64
+    hi_slot = stack_alloc 8
+    store hi_slot+0, n as u64
+    !n
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    any_slot = stack_alloc 8
+    store any_slot+0, 0 as i64
+    m_slot = stack_alloc 8
+    store m_slot+0, 0 as i64
+    k_slot = stack_alloc 8
+    store k_slot+0, 0 as u64
+    dv_slot = stack_alloc 8
+    store dv_slot+0, 0 as u64
+    mode_slot = stack_alloc 8
+    store mode_slot+0, 0 as i64
+    jmp L_T1
+L_T1:
+    lo = load lo_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge lo, hi
+    br ge -> L_EMPTY, L_T1C
+L_EMPTY:
+    !ge
+    !lo
+    !hi
+    !body
+    !s
+    return 0
+L_T1C:
+    !ge
+    !hi
+    p = ptr_add body, lo
+    ch = load p+0 as u8
+    !p
+    w1 = eq ch, 32
+    w2 = eq ch, 9
+    o1 = or w1, w2
+    !w1
+    !w2
+    w3 = eq ch, 10
+    o2 = or o1, w3
+    !o1
+    !w3
+    w4 = eq ch, 11
+    o3 = or o2, w4
+    !o2
+    !w4
+    w5 = eq ch, 12
+    o4 = or o3, w5
+    !o3
+    !w5
+    w6 = eq ch, 13
+    o5 = or o4, w6
+    !o4
+    !w6
+    br o5 -> L_T1N, L_T2A
+L_T1N:
+    !o5
+    !ch
+    ni = add lo, 1
+    !lo
+    store lo_slot+0, ni as u64
+    !ni
+    jmp L_T1
+L_T2A:
+    !o5
+    !ch
+    !lo
+    jmp L_T2
+L_T2:
+    hi = load hi_slot+0 as u64
+    lo = load lo_slot+0 as u64
+    hm1 = sub hi, 1
+    eqv = eq hm1, lo
+    !lo
+    br eqv -> L_MAIN0, L_T2C
+L_MAIN0:
+    !eqv
+    !hm1
+    !hi
+    jmp L_MAIN
+L_T2C:
+    !eqv
+    p = ptr_add body, hm1
+    ch = load p+0 as u8
+    !p
+    w1 = eq ch, 32
+    w2 = eq ch, 9
+    o1 = or w1, w2
+    !w1
+    !w2
+    w3 = eq ch, 10
+    o2 = or o1, w3
+    !o1
+    !w3
+    w4 = eq ch, 11
+    o3 = or o2, w4
+    !o2
+    !w4
+    w5 = eq ch, 12
+    o4 = or o3, w5
+    !o3
+    !w5
+    w6 = eq ch, 13
+    o5 = or o4, w6
+    !o4
+    !w6
+    br o5 -> L_T2N, L_MAIN1
+L_T2N:
+    !o5
+    !ch
+    store hi_slot+0, hm1 as u64
+    !hm1
+    !hi
+    jmp L_T2
+L_MAIN1:
+    !o5
+    !ch
+    !hm1
+    !hi
+    jmp L_MAIN
+L_MAIN:
+    lo = load lo_slot+0 as u64
+    store i_slot+0, lo as u64
+    !lo
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_NAN1, L_SGC
+L_NAN1:
+    !ge
+    !i
+    !hi
+    !body
+    !s
+    return 1
+L_SGC:
+    !ge
+    !hi
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    ismn = eq ch, 45
+    br ismn -> L_SGN, L_SM2
+L_SGN:
+    !ismn
+    !ch
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_CHK1
+L_SM2:
+    ispl = eq ch, 43
+    !ismn
+    br ispl -> L_SGN2, L_CHK0
+L_SGN2:
+    !ispl
+    !ch
+    ni = add i, 1
+    store i_slot+0, ni as u64
+    !ni
+    !i
+    jmp L_CHK1
+L_CHK0:
+    !ispl
+    !ch
+    !i
+    jmp L_CHK1
+L_CHK1:
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_NAN1, L_INFCHK
+L_INFCHK:
+    !ge
+    rem = sub hi, i
+    !hi
+    is8 = eq rem, 8
+    !rem
+    br is8 -> L_INFC, L_PFXT
+L_PFXT:
+    !is8
+    jmp L_PFX
+L_INFC:
+    !is8
+    ibp = &TSC_INF_S
+    store m_slot+0, 1 as i64
+    store k_slot+0, 0 as u64
+    jmp L_ILOOP
+L_ILOOP:
+    k = load k_slot+0 as u64
+    morek = ult k, 8
+    br morek -> L_ICHK, L_IDONE
+L_ICHK:
+    !morek
+    idx = add i, k
+    p = ptr_add body, idx
+    !idx
+    a = load p+0 as u8
+    !p
+    q = ptr_add ibp, k
+    b = load q+0 as u8
+    !q
+    eqv = eq a, b
+    !a
+    !b
+    ez = zext eqv as i64
+    !eqv
+    m0 = load m_slot+0 as i64
+    m1 = and m0, ez
+    !m0
+    !ez
+    store m_slot+0, m1 as i64
+    !m1
+    nk = add k, 1
+    store k_slot+0, nk as u64
+    !nk
+    !k
+    jmp L_ILOOP
+L_IDONE:
+    !morek
+    !k
+    !ibp
+    m = load m_slot+0 as i64
+    ism = eq m, 1
+    !m
+    br ism -> L_ISNUM, L_PFX0
+L_ISNUM:
+    !ism
+    !i
+    !body
+    !s
+    return 2
+L_PFX0:
+    !ism
+    jmp L_PFX
+L_PFX:
+    !i
+    i2 = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    i1 = add i2, 1
+    ok = ult i1, hi
+    br ok -> L_PFXC, L_DEC0B
+L_DEC0B:
+    !ok
+    !hi
+    !i1
+    !i2
+    jmp L_DEC
+L_PFXC:
+    !ok
+    !hi
+    p = ptr_add body, i2
+    c0 = load p+0 as u8
+    !p
+    is0 = eq c0, 48
+    br is0 -> L_PFXD, L_DEC0
+L_DEC0:
+    !is0
+    !c0
+    !i2
+    !i1
+    jmp L_DEC
+L_PFXD:
+    !is0
+    !c0
+    p2 = ptr_add body, i1
+    c1 = load p2+0 as u8
+    !p2
+    cx = eq c1, 120
+    br cx -> L_M16, L_PX2
+L_M16:
+    !cx
+    !c1
+    !i1
+    !i2
+    store mode_slot+0, 16 as i64
+    jmp L_ADV2
+L_PX2:
+    cx2 = eq c1, 88
+    !cx
+    br cx2 -> L_M16B, L_PX3
+L_M16B:
+    !cx2
+    !c1
+    !i1
+    !i2
+    store mode_slot+0, 16 as i64
+    jmp L_ADV2
+L_PX3:
+    cb = eq c1, 98
+    !cx2
+    br cb -> L_M2, L_PX4
+L_M2:
+    !cb
+    !c1
+    !i1
+    !i2
+    store mode_slot+0, 2 as i64
+    jmp L_ADV2
+L_PX4:
+    cb2 = eq c1, 66
+    !cb
+    br cb2 -> L_M2B, L_PX5
+L_M2B:
+    !cb2
+    !c1
+    !i1
+    !i2
+    store mode_slot+0, 2 as i64
+    jmp L_ADV2
+L_PX5:
+    co = eq c1, 111
+    !cb2
+    br co -> L_M8, L_PX6
+L_M8:
+    !co
+    !c1
+    !i1
+    !i2
+    store mode_slot+0, 8 as i64
+    jmp L_ADV2
+L_PX6:
+    co2 = eq c1, 79
+    !co
+    br co2 -> L_M8B, L_DEC1
+L_M8B:
+    !co2
+    !c1
+    !i1
+    !i2
+    store mode_slot+0, 8 as i64
+    jmp L_ADV2
+L_DEC1:
+    !co2
+    !c1
+    !i1
+    !i2
+    jmp L_DEC
+L_ADV2:
+    i3 = load i_slot+0 as u64
+    ni = add i3, 2
+    !i3
+    store i_slot+0, ni as u64
+    !ni
+    i4 = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i4, hi
+    !i4
+    !hi
+    br ge -> L_NAN2, L_RLOOPT
+L_RLOOPT:
+    !ge
+    jmp L_RLOOP
+L_NAN2:
+    !ge
+    !body
+    !s
+    return 1
+L_RLOOP:
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_ISNUM2, L_RCH
+L_ISNUM2:
+    !ge
+    !i
+    !hi
+    !body
+    !s
+    return 0
+L_RCH:
+    !ge
+    !hi
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    d0 = sub ch, 48
+    is09 = ule d0, 9
+    br is09 -> L_RD09, L_RA
+L_RD09:
+    !is09
+    dvv0 = zext d0 as u64
+    !d0
+    store dv_slot+0, dvv0 as u64
+    !dvv0
+    jmp L_RCHK
+L_RA:
+    da = sub ch, 97
+    isa = ule da, 25
+    !is09
+    !d0
+    br isa -> L_RDA, L_RB
+L_RDA:
+    !isa
+    dvv = zext da as u64
+    !da
+    dv = add dvv, 10
+    !dvv
+    store dv_slot+0, dv as u64
+    !dv
+    jmp L_RCHK
+L_RB:
+    dA = sub ch, 65
+    isA = ule dA, 25
+    !isa
+    !da
+    br isA -> L_RDB, L_NAN3
+L_RDB:
+    !isA
+    dvv2 = zext dA as u64
+    !dA
+    dv2 = add dvv2, 10
+    !dvv2
+    store dv_slot+0, dv2 as u64
+    !dv2
+    jmp L_RCHK
+L_NAN3:
+    !isA
+    !dA
+    !ch
+    !i
+    !body
+    !s
+    return 1
+L_RCHK:
+    mode = load mode_slot+0 as i64
+    dvv3 = load dv_slot+0 as u64
+    dvi = sext dvv3 as i64
+    !dvv3
+    bad = sge dvi, mode
+    !mode
+    !dvi
+    br bad -> L_NAN4, L_RNEXT
+L_NAN4:
+    !bad
+    !ch
+    !i
+    !body
+    !s
+    return 1
+L_RNEXT:
+    !bad
+    !ch
+    ni = add i, 1
+    !i
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_RLOOP
+L_DEC:
+    store any_slot+0, 0 as i64
+    jmp L_DINT
+L_DINT:
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_DDOTT, L_DICH
+L_DDOTT:
+    !ge
+    !i
+    !hi
+    jmp L_DDOT
+L_DICH:
+    !ge
+    !hi
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    !dig
+    br isd -> L_DIDIG, L_DDOT2
+L_DIDIG:
+    !isd
+    !ch
+    store any_slot+0, 1 as i64
+    ni = add i, 1
+    !i
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_DINT
+L_DDOT2:
+    !isd
+    !ch
+    !i
+    jmp L_DDOT
+L_DDOT:
+    i2 = load i_slot+0 as u64
+    hi2 = load hi_slot+0 as u64
+    lt = ult i2, hi2
+    !hi2
+    br lt -> L_DDCH, L_DEXPT
+L_DEXPT:
+    !lt
+    !i2
+    jmp L_DEXP2
+L_DDCH:
+    !lt
+    p = ptr_add body, i2
+    ch = load p+0 as u8
+    !p
+    isdot = eq ch, 46
+    !ch
+    br isdot -> L_DFRAC0, L_DEXP1
+L_DFRAC0:
+    !isdot
+    ni = add i2, 1
+    !i2
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_DFRAC
+L_DEXP1:
+    !isdot
+    !i2
+    jmp L_DEXP2
+L_DFRAC:
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_DEXP3, L_DFCH
+L_DFCH:
+    !ge
+    !hi
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    !dig
+    br isd -> L_DFDIG, L_DEXP4
+L_DFDIG:
+    !isd
+    !ch
+    store any_slot+0, 1 as i64
+    ni = add i, 1
+    !i
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_DFRAC
+L_DEXP4:
+    !isd
+    !ch
+    !i
+    jmp L_DEXP2
+L_DEXP3:
+    !ge
+    !i
+    !hi
+    jmp L_DEXP2
+L_DEXP2:
+    any = load any_slot+0 as i64
+    isa = eq any, 0
+    !any
+    br isa -> L_NAN5, L_DEXPC
+L_NAN5:
+    !isa
+    !body
+    !s
+    return 1
+L_DEXPC:
+    !isa
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_ISNUM3, L_DECH
+L_ISNUM3:
+    !ge
+    !i
+    !hi
+    !body
+    !s
+    return 0
+L_DECH:
+    !ge
+    !hi
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    e1 = eq ch, 101
+    br e1 -> L_DEDO, L_DE2
+L_DE2:
+    e2 = eq ch, 69
+    !e1
+    br e2 -> L_DEDO2, L_NAN6
+L_DEDO:
+    !e1
+    jmp L_DEDO3
+L_DEDO2:
+    !e2
+    jmp L_DEDO3
+L_NAN6:
+    !e2
+    !ch
+    !i
+    !body
+    !s
+    return 1
+L_DEDO3:
+    !ch
+    ni = add i, 1
+    !i
+    store i_slot+0, ni as u64
+    !ni
+    store any_slot+0, 0 as i64
+    i2 = load i_slot+0 as u64
+    hi2 = load hi_slot+0 as u64
+    lt = ult i2, hi2
+    !hi2
+    br lt -> L_DESG, L_NAN7
+L_NAN7:
+    !lt
+    !i2
+    !body
+    !s
+    return 1
+L_DESG:
+    !lt
+    p = ptr_add body, i2
+    ch = load p+0 as u8
+    !p
+    sm = eq ch, 45
+    br sm -> L_DESN, L_DESM
+L_DESN:
+    !sm
+    !ch
+    ni = add i2, 1
+    !i2
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_DELOOP
+L_DESM:
+    sp = eq ch, 43
+    !sm
+    br sp -> L_DESP, L_DENO
+L_DESP:
+    !sp
+    !ch
+    ni = add i2, 1
+    !i2
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_DELOOP
+L_DENO:
+    !sp
+    !ch
+    !i2
+    jmp L_DELOOP
+L_DELOOP:
+    i = load i_slot+0 as u64
+    hi = load hi_slot+0 as u64
+    ge = uge i, hi
+    br ge -> L_DEF, L_DELCH
+L_DELCH:
+    !ge
+    !hi
+    p = ptr_add body, i
+    ch = load p+0 as u8
+    !p
+    dig = sub ch, 48
+    isd = ule dig, 9
+    !dig
+    br isd -> L_DELDIG, L_NAN8
+L_DELDIG:
+    !isd
+    !ch
+    store any_slot+0, 1 as i64
+    ni = add i, 1
+    !i
+    store i_slot+0, ni as u64
+    !ni
+    jmp L_DELOOP
+L_NAN8:
+    !isd
+    !ch
+    !i
+    !body
+    !s
+    return 1
+L_DEF:
+    !ge
+    !i
+    !hi
+    any = load any_slot+0 as i64
+    isa = eq any, 0
+    !any
+    br isa -> L_NAN9, L_ISNUM4
+L_NAN9:
+    !isa
+    !body
+    !s
+    return 1
+L_ISNUM4:
+    !isa
+    !body
+    !s
+    return 0
+
+@__ts_fabs(v: f64) -> f64:
+L_ENTRY:
+    neg = fcmp_lt v, 0.0
+    br neg -> L_N, L_P
+L_N:
+    !neg
+    nv = fsub 0.0, v
+    !v
+    return nv
+L_P:
+    !neg
+    return v
+
+@__ts_pad(v: i64, w: i64) -> ptr:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    !v
+    s = call @__ts_fmtbuf_str(h)
+    !h
+    n = load s+0 as u64
+    ge = sge n, w
+    br ge -> L_RET, L_PAD
+L_RET:
+    !ge
+    !n
+    !w
+    return s
+L_PAD:
+    !ge
+    tot = add w, 8
+    out = alloc tot
+    !tot
+    store out+0, w as u64
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as u64
+    jmp L_FC
+L_FC:
+    i = load i_slot+0 as u64
+    more = ult i, w
+    br more -> L_FB, L_FD
+L_FB:
+    !more
+    body = ptr_add out, 8
+    dst = ptr_add body, i
+    !body
+    store dst+0, 48 as u8
+    !dst
+    nx = add i, 1
+    store i_slot+0, nx as u64
+    !nx
+    !i
+    jmp L_FC
+L_FD:
+    !more
+    !i
+    off = sub w, n
+    body2 = ptr_add out, 8
+    dst2 = ptr_add body2, off
+    !body2
+    !off
+    src = ptr_add s, 8
+    call @__ts_memcpy(dst2, src, n)
+    !dst2
+    !src
+    !n
+    !w
+    !s
+    return out
+
+@__ts_date_iso(ms: f64) -> ptr:
+L_ENTRY:
+    rem_slot = stack_alloc 8
+    days_slot = stack_alloc 8
+    hh_slot = stack_alloc 8
+    mm_slot = stack_alloc 8
+    ss_slot = stack_alloc 8
+    ms_slot = stack_alloc 8
+    era_slot = stack_alloc 8
+    yoe_slot = stack_alloc 8
+    y_slot = stack_alloc 8
+    doy_slot = stack_alloc 8
+    mp_slot = stack_alloc 8
+    d_slot = stack_alloc 8
+    m_slot = stack_alloc 8
+    t = fptosi ms as i64
+    !ms
+    d0 = sdiv t, 86400000
+    r0 = srem t, 86400000
+    !t
+    neg = slt r0, 0
+    br neg -> L_ADJ, L_OK
+L_ADJ:
+    !neg
+    r1 = add r0, 86400000
+    store rem_slot+0, r1 as u64
+    !r1
+    d1 = sub d0, 1
+    store days_slot+0, d1 as u64
+    !d1
+    !r0
+    !d0
+    jmp L_CIV
+L_OK:
+    !neg
+    store rem_slot+0, r0 as u64
+    !r0
+    store days_slot+0, d0 as u64
+    !d0
+    jmp L_CIV
+L_CIV:
+    rem = load rem_slot+0 as u64
+    hh = sdiv rem, 3600000
+    store hh_slot+0, hh as u64
+    !hh
+    q1 = srem rem, 3600000
+    !rem
+    mm = sdiv q1, 60000
+    store mm_slot+0, mm as u64
+    !mm
+    q2 = srem q1, 60000
+    !q1
+    ss = sdiv q2, 1000
+    store ss_slot+0, ss as u64
+    !ss
+    ms3 = srem q2, 1000
+    store ms_slot+0, ms3 as u64
+    !ms3
+    !q2
+    days = load days_slot+0 as u64
+    z = add days, 719468
+    !days
+    era = sdiv z, 146097
+    store era_slot+0, era as u64
+    em = mul era, 146097
+    !era
+    doe = sub z, em
+    !em
+    !z
+    t1 = sdiv doe, 1460
+    t2 = sdiv doe, 36524
+    t3 = sdiv doe, 146096
+    yoe0 = sub doe, t1
+    !t1
+    yoe1 = add yoe0, t2
+    !yoe0
+    !t2
+    yoe2 = sub yoe1, t3
+    !yoe1
+    !t3
+    yoe = sdiv yoe2, 365
+    !yoe2
+    store yoe_slot+0, yoe as u64
+    era2 = load era_slot+0 as u64
+    y0 = mul era2, 400
+    !era2
+    y1 = add y0, yoe
+    !y0
+    !yoe
+    store y_slot+0, y1 as u64
+    !y1
+    yoe3 = load yoe_slot+0 as u64
+    a1 = mul yoe3, 365
+    a2 = sdiv yoe3, 4
+    a3 = sdiv yoe3, 100
+    !yoe3
+    doy0 = sub doe, a1
+    !a1
+    !doe
+    doy1 = sub doy0, a2
+    !doy0
+    !a2
+    doy = add doy1, a3
+    !doy1
+    !a3
+    store doy_slot+0, doy as u64
+    !doy
+    doy2 = load doy_slot+0 as u64
+    b1 = mul doy2, 5
+    b2 = add b1, 2
+    !b1
+    mp = sdiv b2, 153
+    !b2
+    !doy2
+    store mp_slot+0, mp as u64
+    mp2 = load mp_slot+0 as u64
+    !mp
+    c1 = mul mp2, 153
+    c2 = add c1, 2
+    !c1
+    c3 = sdiv c2, 5
+    !c2
+    !mp2
+    doy3 = load doy_slot+0 as u64
+    dd0 = sub doy3, c3
+    dd = add dd0, 1
+    !dd0
+    !doy3
+    !c3
+    store d_slot+0, dd as u64
+    !dd
+    mp3 = load mp_slot+0 as u64
+    lt10 = slt mp3, 10
+    br lt10 -> L_M1, L_M2
+L_M1:
+    !lt10
+    mv = add mp3, 3
+    !mp3
+    store m_slot+0, mv as u64
+    !mv
+    jmp L_Y
+L_M2:
+    !lt10
+    mv = sub mp3, 9
+    !mp3
+    store m_slot+0, mv as u64
+    !mv
+    jmp L_Y
+L_Y:
+    m2 = load m_slot+0 as u64
+    le2 = sle m2, 2
+    !m2
+    br le2 -> L_Y1, L_Y0
+L_Y1:
+    !le2
+    y2 = load y_slot+0 as u64
+    y3 = add y2, 1
+    !y2
+    store y_slot+0, y3 as u64
+    !y3
+    jmp L_FMT
+L_Y0:
+    !le2
+    jmp L_FMT
+L_FMT:
+    yv = load y_slot+0 as u64
+    sy = call @__ts_pad(yv, 4)
+    !yv
+    mov = load m_slot+0 as u64
+    sm = call @__ts_pad(mov, 2)
+    !mov
+    dyv = load d_slot+0 as u64
+    sd = call @__ts_pad(dyv, 2)
+    !dyv
+    hhv = load hh_slot+0 as u64
+    sh = call @__ts_pad(hhv, 2)
+    !hhv
+    miv = load mm_slot+0 as u64
+    smi = call @__ts_pad(miv, 2)
+    !miv
+    sev = load ss_slot+0 as u64
+    sse = call @__ts_pad(sev, 2)
+    !sev
+    msv = load ms_slot+0 as u64
+    sms = call @__ts_pad(msv, 3)
+    !msv
+    dash = call @__ts_str_const(&TSC_DASH_S, 1)
+    r1 = call @__ts_str_concat(sy, dash)
+    !sy
+    !dash
+    r2 = call @__ts_str_concat(r1, sm)
+    !r1
+    !sm
+    dash2 = call @__ts_str_const(&TSC_DASH_S, 1)
+    r3 = call @__ts_str_concat(r2, dash2)
+    !r2
+    !dash2
+    r4 = call @__ts_str_concat(r3, sd)
+    !r3
+    !sd
+    tt = call @__ts_str_const(&TSC_T_S, 1)
+    r5 = call @__ts_str_concat(r4, tt)
+    !r4
+    !tt
+    r6 = call @__ts_str_concat(r5, sh)
+    !r5
+    !sh
+    co1 = call @__ts_str_const(&TSC_COLON_S, 1)
+    r7 = call @__ts_str_concat(r6, co1)
+    !r6
+    !co1
+    r8 = call @__ts_str_concat(r7, smi)
+    !r7
+    !smi
+    co2 = call @__ts_str_const(&TSC_COLON_S, 1)
+    r9 = call @__ts_str_concat(r8, co2)
+    !r8
+    !co2
+    r10 = call @__ts_str_concat(r9, sse)
+    !r9
+    !sse
+    dot = call @__ts_str_const(&TSC_DOT_S, 1)
+    r11 = call @__ts_str_concat(r10, dot)
+    !r10
+    !dot
+    r12 = call @__ts_str_concat(r11, sms)
+    !r11
+    !sms
+    zz = call @__ts_str_const(&TSC_Z_S, 1)
+    r13 = call @__ts_str_concat(r12, zz)
+    !r12
+    !zz
+    return r13
+
+@const TS_C0 = utf8:"\n"
+
+@const TS_C1 = utf8:"deco:"
+
+@const TS_C2 = utf8:"hi-tc39"
+
+@const VT_m_Greeter_greet_method = vtable { call = @m_Greeter_greet_method }
+
+@const VT_f_main_logged__i8l4mzw = vtable { call = @f_main_logged__i8l4mzw }
+
+@const VT_anon_0 = vtable { call = @anon_0 }
+
+@const TS_C6 = utf8:"method"
+
+@const TS_C7 = utf8:"greet"
+
+@__ts_eprint_str(s: ptr) -> void:
+L_ENTRY:
+    n = load s+0 as u64
+    body = ptr_add s, 8
+    h = call @sa_io_stderr()
+    w = call @sa_io_write_all(h, &body, n)
+    !w
+    !h
+    !body
+    !n
+    !s
+    return
+
+@__ts_eprint_num(v: f64) -> void:
+L_ENTRY:
+    s = call @__ts_num_str(v)
+    !v
+    call @__ts_eprint_str(s)
+    !s
+    return
+
+@const TS_C0 = utf8:"\n"
+
+@const TS_C1 = utf8:"deco:"
+
+@const TS_C2 = utf8:"hi-tc39"
+
+@const VT_m_Greeter_greet_method = vtable { call = @m_Greeter_greet_method }
+
+@const VT_f_main_logged__i8l4mzw = vtable { call = @f_main_logged__i8l4mzw }
+
+@const VT_anon_0 = vtable { call = @anon_0 }
+
+@const TS_C6 = utf8:"method"
+
+@const TS_C7 = utf8:"greet"
+
+@ctor_Greeter(rt: ptr, env: ptr, self: ptr) -> void:
+L_ENTRY:
+    !rt
+    !env
+    !self
+    return
+
+@m_Greeter_greet_method(rt: ptr, env: ptr, self: ptr) -> ptr:
+L_ENTRY:
+    r0 = load rt+16 as ptr
+    !rt
+    !env
+    !self
+    return r0
+
+@f_main_logged__i8l4mzw(rt: ptr, env: ptr, self: ptr, a0: ptr, a1: ptr) -> ptr:
+L_ENTRY:
+    s0 = stack_alloc 8
+    store s0+0, a0 as ptr
+    !a0
+    s1 = stack_alloc 8
+    store s1+0, a1 as ptr
+    !a1
+    r2 = call @__ts_alloc(8)
+    r3 = load s0+0 as ptr
+    store r2+0, r3 as ptr
+    !r3
+    r4 = call @__ts_alloc(24)
+    store r4+0, r2 as ptr
+    r5 = &VT_anon_0
+    store r4+8, r5 as ptr
+    !r5
+    store r4+16, 1 as i64
+    !r2
+    !rt
+    !env
+    !self
+    return r4
+
+@anon_0(rt: ptr, env: ptr, self: ptr, a0: ptr) -> ptr:
+L_ENTRY:
+    s0 = stack_alloc 8
+    store s0+0, a0 as ptr
+    !a0
+    s1 = stack_alloc 8
+    r2 = load env+0 as ptr
+    r3 = load s0+0 as ptr
+    s4 = stack_alloc 8
+    r5 = load r3+0 as u64
+    r6 = eq r5, 0
+    br r6 -> L_APC_2, L_APN_3
+L_APC_2:
+    !r6
+    r7 = call @__ts_alloc(16)
+    store r7+0, 0 as u64
+    store r7+8, 0 as u64
+    r8 = load r2+0 as ptr
+    r9 = load r2+8 as ptr
+    r10 = load r9+0 as ptr
+    !r9
+    r11 = call_indirect r10(rt, r8, self, r7) : (ptr, ptr, ptr, ptr) -> ptr
+    !r7
+    !r10
+    !r8
+    store s4+0, r11 as ptr
+    !r11
+    jmp L_APE_0
+L_APN_3:
+    !r6
+    r12 = eq r5, 1
+    br r12 -> L_APC_4, L_APN_5
+L_APC_4:
+    !r12
+    r13 = load r3+16 as ptr
+    r14 = call @__ts_alloc(24)
+    store r14+0, 1 as u64
+    store r14+8, 1 as u64
+    store r14+16, r13 as ptr
+    !r13
+    r15 = load r2+0 as ptr
+    r16 = load r2+8 as ptr
+    r17 = load r16+0 as ptr
+    !r16
+    r18 = call_indirect r17(rt, r15, self, r14) : (ptr, ptr, ptr, ptr) -> ptr
+    !r14
+    !r17
+    !r15
+    store s4+0, r18 as ptr
+    !r18
+    jmp L_APE_0
+L_APN_5:
+    !r12
+    r19 = eq r5, 2
+    br r19 -> L_APC_6, L_APN_7
+L_APC_6:
+    !r19
+    r20 = load r3+16 as ptr
+    r21 = load r3+24 as ptr
+    r22 = call @__ts_alloc(32)
+    store r22+0, 2 as u64
+    store r22+8, 2 as u64
+    store r22+16, r20 as ptr
+    !r20
+    store r22+24, r21 as ptr
+    !r21
+    r23 = load r2+0 as ptr
+    r24 = load r2+8 as ptr
+    r25 = load r24+0 as ptr
+    !r24
+    r26 = call_indirect r25(rt, r23, self, r22) : (ptr, ptr, ptr, ptr) -> ptr
+    !r22
+    !r25
+    !r23
+    store s4+0, r26 as ptr
+    !r26
+    jmp L_APE_0
+L_APN_7:
+    !r19
+    r27 = eq r5, 3
+    br r27 -> L_APC_8, L_APET_1
+L_APC_8:
+    !r27
+    r28 = load r3+16 as ptr
+    r29 = load r3+24 as ptr
+    r30 = load r3+32 as ptr
+    r31 = call @__ts_alloc(40)
+    store r31+0, 3 as u64
+    store r31+8, 3 as u64
+    store r31+16, r28 as ptr
+    !r28
+    store r31+24, r29 as ptr
+    !r29
+    store r31+32, r30 as ptr
+    !r30
+    r32 = load r2+0 as ptr
+    r33 = load r2+8 as ptr
+    r34 = load r33+0 as ptr
+    !r33
+    r35 = call_indirect r34(rt, r32, self, r31) : (ptr, ptr, ptr, ptr) -> ptr
+    !r31
+    !r34
+    !r32
+    store s4+0, r35 as ptr
+    !r35
+    jmp L_APE_0
+L_APET_1:
+    !r27
+    jmp L_APE_0
+L_APE_0:
+    !r5
+    r36 = load s4+0 as ptr
+    !r3
+    !r2
+    store s1+0, r36 as ptr
+    !r36
+    r37 = load s1+0 as ptr
+    !rt
+    !env
+    !self
+    return r37
+
+@main() -> i32:
+L_ENTRY:
+    rt = call @__ts_alloc(48)
+    r0 = 48
+    call @__ts_memzero(rt, r0)
+    !r0
+    r1 = call @__ts_str_const(&TS_C1, 5)
+    store rt+0, r1 as ptr
+    !r1
+    r2 = call @__ts_str_const(&TS_C2, 7)
+    store rt+16, r2 as ptr
+    !r2
+    r3 = call @__ts_str_const(&TS_C6, 6)
+    store rt+32, r3 as ptr
+    !r3
+    r4 = call @__ts_str_const(&TS_C7, 5)
+    store rt+40, r4 as ptr
+    !r4
+    r5 = call @__ts_alloc(8)
+    store rt+8, r5 as ptr
+    !r5
+    r6 = call @__ts_alloc(24)
+    store r6+0, 0 as ptr
+    r7 = &VT_m_Greeter_greet_method
+    store r6+8, r7 as ptr
+    !r7
+    store r6+16, 0 as i64
+    r8 = call @__ts_alloc(24)
+    store r8+0, 0 as ptr
+    r9 = &VT_f_main_logged__i8l4mzw
+    store r8+8, r9 as ptr
+    !r9
+    store r8+16, 2 as i64
+    r10 = call @__ts_alloc(16)
+    r11 = load rt+32 as ptr
+    store r10+0, r11 as ptr
+    !r11
+    r12 = load rt+40 as ptr
+    store r10+8, r12 as ptr
+    !r12
+    r13 = call @__ts_alloc(16)
+    store r13+0, 6 as i64
+    store r13+8, r10 as ptr
+    !r10
+    r14 = load r8+0 as ptr
+    r15 = load r8+8 as ptr
+    r16 = load r15+0 as ptr
+    !r15
+    r17 = call_indirect r16(rt, r14, 0, r6, r13) : (ptr, ptr, ptr, ptr, ptr) -> ptr
+    !r6
+    !r13
+    !r16
+    !r14
+    !r8
+    store rt+24, r17 as ptr
+    !r17
+    r18 = load rt+8 as ptr
+    r19 = load rt+24 as ptr
+    store r18+0, r19 as ptr
+    !r19
+    !r18
+    r20 = load rt+0 as ptr
+    call @__ts_print_str(r20)
+    !r20
+    call @__ts_print_const(&TSC_SP_S, 1)
+    r21 = call @__ts_alloc(16)
+    r22 = load rt+8 as ptr
+    store r21+0, r22 as ptr
+    !r22
+    call @ctor_Greeter(rt, 0, r21)
+    r23 = load r21+0 as ptr
+    r24 = load r23+0 as ptr
+    !r23
+    r25 = load r24+0 as ptr
+    r26 = load r24+8 as ptr
+    r27 = load r26+0 as ptr
+    !r26
+    !r24
+    r28 = call_indirect r27(rt, r25, r21) : (ptr, ptr, ptr) -> ptr
+    !r27
+    !r25
+    !r21
+    call @__ts_print_str(r28)
+    !r28
+    call @__ts_print_const(&TS_C0, 1)
+    !rt
+    return 0
