@@ -43,3 +43,4 @@
 5. 无 verifier/stdlib 展开；真实 SA 程序要毫秒级需补 phi/宏/stdlib 与借用检查，或明确声明 unsafe 直出。
 
 诚实结论：直出 asm 的编译延迟可做到个位数毫秒，不是完整 SA 工具链的毫秒级。
+
