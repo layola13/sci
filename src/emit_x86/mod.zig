@@ -1,0 +1,364 @@
+const std = @import("std");
+const encoder = @import("encoder.zig");
+
+pub const Buffer = encoder.Buffer;
+
+const Operand = union(enum) {
+    imm: i64,
+    variable: []const u8,
+    slot: struct { name: []const u8, off: i64 },
+    addr: []const u8,
+};
+
+const Func = struct {
+    name: []const u8,
+    params: std.array_list.Managed([]const u8),
+    body: std.array_list.Managed([]const u8),
+    var_offsets: std.StringHashMap(i64),
+    next_offset: i64,
+
+    fn slotOffset(self: *Func, name: []const u8) i64 {
+        return self.var_offsets.get(name) orelse 0;
+    }
+
+    fn reserve(self: *Func, name: []const u8, size: i64) !i64 {
+        if (self.var_offsets.get(name)) |off| return off;
+        const off = self.next_offset - 8;
+        self.next_offset -= std.mem.alignForward(i64, size, 8);
+        try self.var_offsets.put(name, off);
+        return off;
+    }
+};
+
+fn isIdentChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '%' or c == '$';
+}
+
+fn stripComment(raw: []const u8) []const u8 {
+    var line = std.mem.trim(u8, raw, " \t\r");
+    if (std.mem.indexOf(u8, line, "//")) |i| line = std.mem.trimEnd(u8, line[0..i], " \t");
+    return line;
+}
+
+fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_list.Managed([]const u8) {
+    var list = std.array_list.Managed([]const u8).init(allocator);
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |part| {
+        const trimmed = std.mem.trim(u8, part, " \t");
+        if (trimmed.len != 0) try list.append(trimmed);
+    }
+    return list;
+}
+
+fn parseOperand(tok_in: []const u8) Operand {
+    const tok = std.mem.trim(u8, tok_in, " \t");
+    if (tok.len == 0) return .{ .imm = 0 };
+    if (tok[0] == '&') return .{ .addr = std.mem.trim(u8, tok[1..], " \t") };
+    if (std.mem.indexOfScalar(u8, tok, '+')) |plus| {
+        const name = std.mem.trim(u8, tok[0..plus], " \t");
+        const off = std.fmt.parseInt(i64, std.mem.trim(u8, tok[plus + 1 ..], " \t"), 10) catch 0;
+        return .{ .slot = .{ .name = name, .off = off } };
+    }
+    if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
+    return .{ .variable = tok };
+}
+
+fn collectVarNames(func: *Func, raw: []const u8) !void {
+    const line = stripComment(raw);
+    if (line.len == 0 or line[0] == '!' or std.mem.endsWith(u8, line, ":")) return;
+    if (std.mem.startsWith(u8, line, "store ")) {
+        const rest = line[6..];
+        if (std.mem.indexOfScalar(u8, rest, ',')) |comma| {
+            const target = parseOperand(rest[0..comma]);
+            if (target == .slot) _ = try func.reserve(target.slot.name, 8);
+        }
+        return;
+    }
+    if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+        const dest = std.mem.trim(u8, line[0..eq], " \t");
+        if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
+    }
+}
+
+fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
+    var funcs = std.array_list.Managed(Func).init(allocator);
+    var current: ?Func = null;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, "@") and std.mem.endsWith(u8, line, ":")) {
+            if (current) |f| try funcs.append(f);
+            const paren = std.mem.indexOfScalar(u8, line, '(') orelse return error.BadFunctionHeader;
+            const name = line[1..paren];
+            var params = std.array_list.Managed([]const u8).init(allocator);
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadFunctionHeader;
+            const args = try splitOperandList(line[paren + 1 .. close], allocator);
+            for (args.items) |arg| {
+                var p = std.mem.trimStart(u8, arg, "&^* ");
+                if (std.mem.indexOfScalar(u8, p, ':')) |colon| p = std.mem.trim(u8, p[0..colon], " \t");
+                try params.append(p);
+            }
+            current = .{
+                .name = name,
+                .params = params,
+                .body = std.array_list.Managed([]const u8).init(allocator),
+                .var_offsets = std.StringHashMap(i64).init(allocator),
+                .next_offset = 0,
+            };
+            for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
+            continue;
+        }
+        if (current) |*f| {
+            try f.body.append(raw);
+            try collectVarNames(f, raw);
+        }
+    }
+    if (current) |f| try funcs.append(f);
+    return funcs;
+}
+
+fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
+    switch (op) {
+        .imm => |v| try encoder.line(writer, "    movq ${d}, %{s}", .{ v, reg }),
+        .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
+        .addr => |name| try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ name, reg }),
+        .slot => |s| {
+            if (s.off == 0)
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(s.name), reg })
+            else
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(s.name) + s.off, reg });
+        },
+    }
+}
+
+fn storeReg(writer: *std.Io.Writer, off: i64, reg: []const u8, size: []const u8) !void {
+    if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8"))
+        try encoder.line(writer, "    movb %{s}, {d}(%rbp)", .{ reg, off })
+    else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32"))
+        try encoder.line(writer, "    movl %{s}, {d}(%rbp)", .{ reg[1..], off })
+    else
+        try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ reg, off });
+}
+
+fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
+    try evalOperand(writer, func, parseOperand(args[0]), "rax");
+    if (std.mem.eql(u8, op_name, "neg")) {
+        try writer.writeAll("    negq %rax\n");
+    } else if (std.mem.eql(u8, op_name, "not")) {
+        try writer.writeAll("    notq %rax\n");
+    } else if (args.len >= 2) {
+        try evalOperand(writer, func, parseOperand(args[1]), "rcx");
+        if (std.mem.eql(u8, op_name, "add"))
+            try writer.writeAll("    addq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "sub"))
+            try writer.writeAll("    subq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "mul"))
+            try writer.writeAll("    imulq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "and"))
+            try writer.writeAll("    andq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "or"))
+            try writer.writeAll("    orq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "xor"))
+            try writer.writeAll("    xorq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "sdiv") or std.mem.eql(u8, op_name, "div")) {
+            try writer.writeAll("    cqto\n    idivq %rcx\n");
+        } else if (std.mem.eql(u8, op_name, "srem") or std.mem.eql(u8, op_name, "rem")) {
+            try writer.writeAll("    cqto\n    idivq %rcx\n    movq %rdx, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "udiv")) {
+            try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n");
+        } else if (std.mem.eql(u8, op_name, "urem")) {
+            try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n    movq %rdx, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "shl")) {
+            try writer.writeAll("    shlq %cl, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "eq") or std.mem.eql(u8, op_name, "ne") or
+            std.mem.eql(u8, op_name, "slt") or std.mem.eql(u8, op_name, "sle") or
+            std.mem.eql(u8, op_name, "sgt") or std.mem.eql(u8, op_name, "sge") or
+            std.mem.eql(u8, op_name, "ult") or std.mem.eql(u8, op_name, "ule") or
+            std.mem.eql(u8, op_name, "ugt") or std.mem.eql(u8, op_name, "uge"))
+        {
+            const set = if (std.mem.eql(u8, op_name, "eq")) "sete" else if (std.mem.eql(u8, op_name, "ne")) "setne" else if (std.mem.eql(u8, op_name, "slt")) "setl" else if (std.mem.eql(u8, op_name, "sle")) "setle" else if (std.mem.eql(u8, op_name, "sgt")) "setg" else if (std.mem.eql(u8, op_name, "sge")) "setge" else if (std.mem.eql(u8, op_name, "ult")) "setb" else if (std.mem.eql(u8, op_name, "ule")) "setbe" else if (std.mem.eql(u8, op_name, "ugt")) "seta" else "setae";
+            try writer.writeAll("    cmpq %rcx, %rax\n");
+            try encoder.line(writer, "    {s} %al", .{set});
+            try writer.writeAll("    movzbq %al, %rax\n");
+        } else {
+            std.debug.print("unsupported op: {s}\n", .{op_name});
+            return error.UnsupportedOp;
+        }
+    } else {
+        std.debug.print("unary op unsupported: {s}\n", .{op_name});
+        return error.UnsupportedOp;
+    }
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
+fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
+    const open = std.mem.indexOfScalar(u8, text, '(') orelse return error.BadCall;
+    const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
+    const callee = std.mem.trim(u8, text[0..open], " \t@");
+    const args = try splitOperandList(text[open + 1 .. close], func.var_offsets.allocator);
+    if (std.mem.eql(u8, callee, "sa_print_bytes")) {
+        if (args.items.len == 0) return error.BadCall;
+        try evalOperand(writer, func, parseOperand(args.items[0]), "rsi");
+        if (args.items.len > 1) try evalOperand(writer, func, parseOperand(args.items[1]), "rdx") else try writer.writeAll("    movq $0, %rdx\n");
+        try writer.writeAll("    movq $1, %rdi\n    movq $1, %rax\n    syscall\n");
+        return;
+    }
+    const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
+    for (args.items, 0..) |arg, i| {
+        if (i >= argregs.len) return error.TooManyArgs;
+        try evalOperand(writer, func, parseOperand(arg), argregs[i]);
+    }
+    try encoder.line(writer, "    call {s}", .{callee});
+    if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+}
+
+fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
+    try encoder.label(writer, func.name);
+    try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
+    const frame = std.mem.alignForward(i64, -func.next_offset, 16);
+    try encoder.line(writer, "    subq ${d}, %rsp", .{frame});
+    const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
+    for (func.params.items, 0..) |p, i| {
+        if (i >= argregs.len) return error.TooManyArgs;
+        try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ argregs[i], func.slotOffset(p) });
+    }
+    for (func.body.items) |raw| {
+        const line = stripComment(raw);
+        if (line.len == 0 or line[0] == '!') continue;
+        if (std.mem.endsWith(u8, line, ":")) {
+            try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
+        if (std.mem.startsWith(u8, line, "return")) {
+            const rest = std.mem.trim(u8, line[6..], " \t");
+            if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
+            try writer.writeAll("    leave\n    ret\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "jmp")) {
+            const target = std.mem.trim(u8, line[3..], " \t");
+            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, target });
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "br")) {
+            const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
+            const cond = std.mem.trim(u8, line[2..arrow], " \t");
+            const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
+            if (targets.items.len < 2) return error.BadBranch;
+            try evalOperand(writer, func, parseOperand(cond), "rax");
+            try writer.writeAll("    cmpq $0, %rax\n");
+            try encoder.line(writer, "    jne {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[0], " \t") });
+            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "store ")) {
+            const rest = line[6..];
+            const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
+            const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
+            var value_text = std.mem.trim(u8, rest[comma + 1 ..], " \t");
+            var size: []const u8 = "i64";
+            if (std.mem.indexOf(u8, value_text, " as ")) |as_idx| {
+                size = std.mem.trim(u8, value_text[as_idx + 4 ..], " \t");
+                value_text = std.mem.trim(u8, value_text[0..as_idx], " \t");
+            }
+            const off = switch (target) {
+                .slot => |s| func.slotOffset(s.name) + s.off,
+                .variable => |name| func.slotOffset(name),
+                else => return error.BadStore,
+            };
+            try evalOperand(writer, func, parseOperand(value_text), "rax");
+            try storeReg(writer, off, "rax", size);
+            continue;
+        }
+        if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+            const dest = std.mem.trim(u8, line[0..eq], " \t");
+            const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+            if (std.mem.startsWith(u8, rhs, "stack_alloc")) continue;
+            if (std.mem.startsWith(u8, rhs, "call ")) {
+                try emitCall(writer, func, dest, rhs[5..]);
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "load ")) {
+                const load_text = rhs[5..];
+                var size: []const u8 = "i64";
+                var addr_text = load_text;
+                if (std.mem.indexOf(u8, load_text, " as ")) |as_idx| {
+                    size = std.mem.trim(u8, load_text[as_idx + 4 ..], " \t");
+                    addr_text = std.mem.trim(u8, load_text[0..as_idx], " \t");
+                }
+                const target = parseOperand(addr_text);
+                const off = switch (target) {
+                    .slot => |s| func.slotOffset(s.name) + s.off,
+                    .variable => |name| func.slotOffset(name),
+                    else => return error.BadLoad,
+                };
+                if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8"))
+                    try encoder.line(writer, "    movzbl {d}(%rbp), %eax", .{off})
+                else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32"))
+                    try encoder.line(writer, "    movl {d}(%rbp), %eax", .{off})
+                else
+                    try encoder.line(writer, "    movq {d}(%rbp), %rax", .{off});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
+            const op_name = rhs[0..space];
+            const args = try splitOperandList(rhs[space + 1 ..], func.var_offsets.allocator);
+            try emitBinary(writer, func, dest, op_name, args.items);
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "call ")) {
+            try emitCall(writer, func, null, line[5..]);
+            continue;
+        }
+        std.debug.print("unsupported line: {s}\n", .{line});
+        return error.UnsupportedLine;
+    }
+    if (func.body.items.len == 0 or !std.mem.startsWith(u8, stripComment(func.body.items[func.body.items.len - 1]), "return")) {
+        try writer.writeAll("    leave\n    ret\n");
+    }
+}
+
+/// Emit GNU as (AT&T syntax) x86-64 assembly for the supported SA subset.
+/// Mirrors src/emit_wasm/mod.zig: a small text emitter with no backend deps.
+pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
+    const funcs = try parseFuncs(allocator, source);
+    try writer.writeAll("    .text\n");
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (!std.mem.startsWith(u8, line, "@const")) continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadConst;
+        const name = std.mem.trim(u8, line[6..eq], " \t");
+        const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        const quote = std.mem.indexOfScalar(u8, value, '"') orelse return error.BadConst;
+        const last = std.mem.lastIndexOfScalar(u8, value, '"') orelse return error.BadConst;
+        try writer.writeAll("    .section .rodata\n");
+        try encoder.label(writer, name);
+        try encoder.asciiBytes(writer, value[quote + 1 .. last]);
+        try writer.writeAll("    .text\n");
+    }
+    try writer.writeAll("    .section .text\n");
+    try writer.writeAll(".global _start\n_start:\n    call main\n    movl %eax, %edi\n    movq $60, %rax\n    syscall\n");
+    for (funcs.items) |*func| try emitFunction(writer, func);
+}
+
+test "emits a minimal integer program" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = add 7, 5
+        \\    return a
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "addq %rcx, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "_start:") != null);
+}

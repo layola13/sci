@@ -1,0 +1,9 @@
+@main() -> i32:
+L_ENTRY:
+    x = add 2, 3
+    cond = slt x, 6
+    br cond -> L_TRUE, L_FALSE
+L_TRUE:
+    return 11
+L_FALSE:
+    return 22

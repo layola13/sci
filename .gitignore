@@ -122,3 +122,6 @@ cxu.code-workspace
 /965_tls_config_main_c
 /966_sockopt_loopback_main.c
 /966_sockopt_loopback_main_c
+
+# asm-exp benchmark outputs
+/experiments/asm_exp/out/
