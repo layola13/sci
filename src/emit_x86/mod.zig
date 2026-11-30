@@ -197,6 +197,12 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
     const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
     const callee = std.mem.trim(u8, text[0..open], " \t@");
     const args = try splitOperandList(text[open + 1 .. close], func.var_offsets.allocator);
+    if (std.mem.eql(u8, callee, "sa_print_i64")) {
+        if (args.items.len == 0) return error.BadCall;
+        try evalOperand(writer, func, parseOperand(args.items[0]), "rdi");
+        try writer.writeAll("    call __sa_print_i64\n");
+        return;
+    }
     if (std.mem.eql(u8, callee, "sa_print_bytes")) {
         if (args.items.len == 0) return error.BadCall;
         try evalOperand(writer, func, parseOperand(args.items[0]), "rsi");
@@ -342,7 +348,76 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
     }
     try writer.writeAll("    .section .text\n");
     try writer.writeAll(".global _start\n_start:\n    call main\n    movl %eax, %edi\n    movq $60, %rax\n    syscall\n");
-    for (funcs.items) |*func| try emitFunction(writer, func);
+    for (funcs.items) |*func| {
+        if (std.mem.eql(u8, func.name, "sa_print_i64")) continue;
+        try emitFunction(writer, func);
+    }
+    try writer.writeAll(
+        \\    .lcomm __pi_buf, 32
+        \\    .text
+        \\__sa_print_i64:
+        \\    pushq %rbp
+        \\    movq %rsp, %rbp
+        \\    subq $48, %rsp
+        \\    movq %rdi, -8(%rbp)
+        \\    movq $0, -16(%rbp)
+        \\    movq $0, -24(%rbp)
+        \\    testq %rdi, %rdi
+        \\    jns .Lpi_pos
+        \\    negq %rdi
+        \\    movq %rdi, -8(%rbp)
+        \\    movq $1, -24(%rbp)
+        \\.Lpi_pos:
+        \\    leaq -40(%rbp), %r9
+        \\.Lpi_digit:
+        \\    movq -8(%rbp), %rax
+        \\    testq %rax, %rax
+        \\    jz .Lpi_reverse
+        \\    xorq %rdx, %rdx
+        \\    movq $10, %r8
+        \\    divq %r8
+        \\    movq %rax, -8(%rbp)
+        \\    addq $48, %rdx
+        \\    movq -16(%rbp), %rcx
+        \\    movb %dl, (%r9,%rcx,1)
+        \\    addq $1, %rcx
+        \\    movq %rcx, -16(%rbp)
+        \\    jmp .Lpi_digit
+        \\.Lpi_reverse:
+        \\    cmpq $0, -16(%rbp)
+        \\    jne .Lpi_out
+        \\    movb $48, (%r9)
+        \\    movq $1, -16(%rbp)
+        \\.Lpi_out:
+        \\    leaq __pi_buf(%rip), %rdi
+        \\    movq $0, -32(%rbp)
+        \\    cmpq $0, -24(%rbp)
+        \\    je .Lpi_loop
+        \\    movb $45, (%rdi)
+        \\    addq $1, %rdi
+        \\    movq $1, -32(%rbp)
+        \\.Lpi_loop:
+        \\    movq -16(%rbp), %rcx
+        \\    testq %rcx, %rcx
+        \\    jz .Lpi_write
+        \\.Lpi_copy:
+        \\    subq $1, %rcx
+        \\    movb (%r9,%rcx,1), %dl
+        \\    movb %dl, (%rdi)
+        \\    addq $1, %rdi
+        \\    addq $1, -32(%rbp)
+        \\    testq %rcx, %rcx
+        \\    jnz .Lpi_copy
+        \\.Lpi_write:
+        \\    movq $1, %rax
+        \\    movq $1, %rdi
+        \\    leaq __pi_buf(%rip), %rsi
+        \\    movq -32(%rbp), %rdx
+        \\    syscall
+        \\    leave
+        \\    ret
+        \\
+    );
 }
 
 test "emits a minimal integer program" {
