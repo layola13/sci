@@ -407,7 +407,10 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
         else if (std.mem.eql(u8, op_name, "sdiv") or std.mem.eql(u8, op_name, "div")) {
             try writer.writeAll("    cqto\n    idivq %rcx\n");
         } else if (std.mem.eql(u8, op_name, "srem") or std.mem.eql(u8, op_name, "rem")) {
-            try writer.writeAll("    cqto\n    idivq %rcx\n    movq %rdx, %rax\n");
+            if (std.mem.eql(u8, op_name, "rem") and operandsUnsigned(func, args))
+                try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n    movq %rdx, %rax\n")
+            else
+                try writer.writeAll("    cqto\n    idivq %rcx\n    movq %rdx, %rax\n");
         } else if (std.mem.eql(u8, op_name, "udiv")) {
             try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n");
         } else if (std.mem.eql(u8, op_name, "urem")) {
