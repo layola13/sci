@@ -42,6 +42,7 @@ pub fn routeProjectVerb(
         .build_wasm => "build-wasm",
         .build_js => "build-js",
         .build_c => "build-c",
+        .build_asm => "build-asm",
         .check => "check",
         .test_cmd => "test",
         // run has no frontend counterpart: stage one compiles the

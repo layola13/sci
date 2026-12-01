@@ -40,6 +40,10 @@ pub fn buildCli(ctx: *BuildCtx) void {
     ctx.install_sa_exe = install_sa_exe;
     b.getInstallStep().dependOn(&install_sa_exe.step);
 
+    // Compile-only check: useful when the install prefix is not writable.
+    const cli_compile_step = b.step("sa-cli-compile", "Compile the sa CLI without installing");
+    cli_compile_step.dependOn(&exe.step);
+
     // -- Shippable runtime bundle -------------------------------------
     // 'zig build sa-runtime-bundle' assembles what a distribution needs
     // so that first use compiles nothing on the user's machine:

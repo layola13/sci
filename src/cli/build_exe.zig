@@ -23,6 +23,7 @@ const build_options = @import("build_options");
 const flattener = @import("../flattener.zig");
 const emit_js = @import("../emit_js.zig");
 const emit_c = @import("../emit_c.zig");
+const emit_x86 = @import("../emit_x86/mod.zig");
 const emit_llvm_llvmc = @import("../emit_llvm_llvmc.zig");
 const emit_options = @import("../emit_options.zig");
 const driver = @import("../driver/zigcc.zig");
@@ -537,6 +538,46 @@ pub fn executeBuildC(allocator: std.mem.Allocator, source_path: []const u8, out_
             return 0;
         },
     }
+}
+
+/// x86-64 asm backend entry point. This path deliberately does not call
+/// compileSource: emit_x86 consumes the .sa source text itself (macros,
+/// #def, @const) and emits GNU as AT&T assembly. No LLVM is involved.
+pub fn executeBuildAsm(
+    allocator: std.mem.Allocator,
+    source_path: []const u8,
+    out_path: []const u8,
+    lib_mode: bool,
+    stderr: anytype,
+    diagnostics_mode: DiagnosticsMode,
+) !u8 {
+    _ = diagnostics_mode;
+    // emit_x86 allocates arena-style (macros, defs, per-function tables).
+    // Keep those allocations in a local arena so the CLI's GPA stays clean.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const source = sio.cwd().readFileAlloc(a, source_path, 16 * 1024 * 1024) catch |err| {
+        try stderr.print("error: cannot read {s}: {s}\n", .{ source_path, @errorName(err) });
+        return 1;
+    };
+    var aw: std.Io.Writer.Allocating = .init(a);
+    defer aw.deinit();
+    emit_x86.emitSourceEx(a, source, &aw.writer, !lib_mode) catch |err| {
+        try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
+        return 1;
+    };
+    try ensureParentDir(out_path);
+    const file = sio.cwd().createFile(out_path, .{ .truncate = true }) catch |err| {
+        try stderr.print("error: cannot create {s}: {s}\n", .{ out_path, @errorName(err) });
+        return 1;
+    };
+    defer file.close();
+    file.writeAll(aw.writer.buffered()) catch |err| {
+        try stderr.print("error: cannot write {s}: {s}\n", .{ out_path, @errorName(err) });
+        return 1;
+    };
+    return 0;
 }
 
 pub fn makeExecutable(path: []const u8) !void {

@@ -14,6 +14,7 @@ const printCommandHelp = @import("help.zig").printCommandHelp;
 const explainCommand = @import("help.zig").explainCommand;
 const printHelpTopic = @import("help.zig").printHelpTopic;
 const executeBuildC = @import("build_exe.zig").executeBuildC;
+const executeBuildAsm = @import("build_exe.zig").executeBuildAsm;
 const executeBuildExe = @import("build_exe.zig").executeBuildExe;
 const executeBuildObj = @import("build_exe.zig").executeBuildObj;
 const executeBuildWasm = @import("build_exe.zig").executeBuildWasm;
@@ -581,6 +582,42 @@ pub fn executeWithWritersAndOptionsImpl(
             defer if (out_path == null) allocator.free(owned_out);
             configureCompileDiagnostics(&compile_options, json_mode);
             return try executeBuildC(allocator, final_source_path, if (out_path) |p| p else owned_out, debug, compile_options, stderr, if (json_mode) .json else .human);
+        },
+        .build_asm => {
+            var diag_forward = sio.ForwardWriter(@TypeOf(stderr)).init(stderr);
+            defer diag_forward.writer().flush() catch {};
+            var compile_options = newCompileOptions(exec_options, diag_forward.writer());
+            var source_path: ?[]const u8 = null;
+            var out_path: ?[]const u8 = null;
+            var lib_mode = false;
+            var i: usize = 2;
+            while (i < args.len) : (i += 1) {
+                if (try consumeCompileOption(args[i], args, &i, &compile_options)) continue;
+                if (std.mem.eql(u8, args[i], "--lib")) {
+                    lib_mode = true;
+                    continue;
+                }
+                if (std.mem.eql(u8, args[i], "-o")) {
+                    if (i + 1 >= args.len) return error.MissingOutputPath;
+                    out_path = args[i + 1];
+                    i += 1;
+                    continue;
+                }
+                if (source_path == null) {
+                    source_path = args[i];
+                    continue;
+                }
+                return error.UnexpectedArgument;
+            }
+            const project_root = try projectRootDir(allocator);
+            defer allocator.free(project_root);
+            const owned_source_path = if (source_path) |_| null else try projectSourcePath(allocator, project_root, compile_options.package_name);
+            defer if (owned_source_path) |path| allocator.free(path);
+            const final_source_path = source_path orelse owned_source_path.?;
+            const owned_out = if (out_path) |p| p else try deriveOutputPath(allocator, final_source_path, ".s");
+            defer if (out_path == null) allocator.free(owned_out);
+            configureCompileDiagnostics(&compile_options, json_mode);
+            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, stderr, if (json_mode) .json else .human);
         },
         .bc2sa => {
             if (args.len < 3) return error.MissingSourcePath;

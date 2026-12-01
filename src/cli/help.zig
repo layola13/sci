@@ -263,6 +263,14 @@ pub fn printCommandHelp(writer: anytype, cmd: Command, args: []const []const u8)
             try writeBuildOptionsHelp(writer, "the c file", false);
             try writer.writeAll("  -h, --help                     Show this help message\n");
         },
+        .build_asm => {
+            try writer.writeAll("usage: sa build-asm <file> [options]\n\n");
+            try writer.writeAll("Emit GNU as (AT&T) x86-64 assembly from a .sa source file (asm backend, no LLVM).\n\n");
+            try writer.writeAll("Options:\n");
+            try writer.writeAll("  -o <path>                      Output assembly path (default: <input>.s)\n");
+            try writer.writeAll("  --lib                          Omit the _start stub (module object for multi-file linking)\n");
+            try writer.writeAll("  -h, --help                     Show this help message\n");
+        },
         .run => {
             try writer.writeAll("usage: sa run <file> [compile-options] [args...]\n\n");
             try writer.writeAll("Compile and execute a .sa source file or .sab binary.\n\n");
@@ -515,6 +523,7 @@ pub fn printUsage(writer: anytype) !void {
     try writer.writeAll("  build-wasm   <file>            Build a WebAssembly module (.wasm)\n");
     try writer.writeAll("  build-js     <file>            Build a JavaScript module (.js, JS backend)\n");
     try writer.writeAll("  build-c      <file>            Build a portable C file (.c, C backend)\n");
+    try writer.writeAll("  build-asm    <file>            Emit x86-64 GNU as assembly (.s, asm backend)\n");
     try writer.writeAll("  test         <file>            Run @test blocks in a .sa/.sab file\n");
     try writer.writeAll("  check        <file>            Flatten and verify without codegen\n");
     try writer.writeAll("  encode-fragment <file>         Encode an SA surface fragment (contract header required) as a .safrag container\n");
@@ -638,6 +647,7 @@ pub fn commandName(cmd: Command) []const u8 {
         .build_wasm => "build-wasm",
         .build_js => "build-js",
         .build_c => "build-c",
+        .build_asm => "build-asm",
         .build_obj => "build-obj",
         .build_lib => "build-lib",
         .bc2sa => "bc2sa",
