@@ -913,6 +913,19 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    mfence\n");
             continue;
         }
+        if (std.mem.startsWith(u8, line, "panic_msg(")) {
+            // panic_msg(code, ptr, len): write the message, then exit(code).
+            // sa_std/core/panic/panic.sa:6, sa_core.sa:59.
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
+            const args = try splitOperandList(line[10..close], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadPanic;
+            try evalOperand(writer, func, parseOperand(args.items[0]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rsi");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rdx");
+            try writer.writeAll("    movq $1, %rax\n    movq $1, %rdi\n    syscall\n");
+            try writer.writeAll("    movq %r10, %rdi\n    movq $60, %rax\n    syscall\n");
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "panic(")) {
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
             const code = std.fmt.parseInt(i64, std.mem.trim(u8, line[6..close], " \t"), 10) catch 0;
