@@ -5,7 +5,7 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t2_panic | panic | 46.719 | OK | rc=77 (exp 77) out=b'P' (exp b'P') |
+| t2_br_null | br_null | 39.964 | OK | rc=0 (exp 0) out=b'BN\n' (exp b'BN\n') |
 
 本容器耗时基线（2026-12-01，本轮首测）：p1–p5 40.400–57.929 ms，
 q1–q3 42.731–50.053 ms，std_test 44.841 ms；分解测量 emit 4–7 ms、

@@ -44,6 +44,7 @@ CORPORA = {
                        b"-1,4294967295,-1,255,-2,65535,-7,4294967296,\n",
                        "i32-i64-unsigned"),
     "t2_panic": ("programs/t2_panic.sa", 77, b"P", "panic"),
+    "t2_br_null": ("programs/t2_br_null.sa", 0, b"BN\n", "br_null"),
 }
 
 

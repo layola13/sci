@@ -179,6 +179,22 @@ fn storeReg(writer: *std.Io.Writer, off: i64, size: []const u8) !void {
         try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{off});
 }
 
+fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: []const u8) !void {
+    try evalOperand(writer, func, parseOperand(value_text), "rax");
+    if (std.mem.eql(u8, size, "i8"))
+        try writer.writeAll("    movsbq %al, %rax\n")
+    else if (std.mem.eql(u8, size, "u8"))
+        try writer.writeAll("    movzbl %al, %eax\n")
+    else if (std.mem.eql(u8, size, "i16"))
+        try writer.writeAll("    movswq %ax, %rax\n")
+    else if (std.mem.eql(u8, size, "u16"))
+        try writer.writeAll("    movzwl %ax, %eax\n")
+    else if (std.mem.eql(u8, size, "i32"))
+        try writer.writeAll("    movslq %eax, %rax\n")
+    else if (std.mem.eql(u8, size, "u32"))
+        try writer.writeAll("    movl %eax, %eax\n");
+}
+
 /// Narrow signed loads sign-extend into the SA i64 register shape; narrow
 /// unsigned loads zero-extend. Both land in %rax.
 fn loadReg(writer: *std.Io.Writer, off: i64, size: []const u8) !void {
@@ -306,6 +322,17 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, target });
             continue;
         }
+        if (std.mem.startsWith(u8, line, "br_null")) {
+            const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
+            const cond = std.mem.trim(u8, line[7..arrow], " \t");
+            const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
+            if (targets.items.len < 2) return error.BadBranch;
+            try evalOperand(writer, func, parseOperand(cond), "rax");
+            try writer.writeAll("    cmpq $0, %rax\n");
+            try encoder.line(writer, "    je {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[0], " \t") });
+            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "br")) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
             const cond = std.mem.trim(u8, line[2..arrow], " \t");
@@ -359,6 +386,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                     else => return error.BadLoad,
                 };
                 try loadReg(writer, off, size);
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.indexOf(u8, rhs, " as ")) |as_idx| {
+                const value_text = std.mem.trim(u8, rhs[0..as_idx], " \t");
+                const size = std.mem.trim(u8, rhs[as_idx + 4 ..], " \t");
+                try emitCast(writer, func, value_text, size);
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -770,6 +804,28 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits br_null with null target first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = 0 as i64
+        \\    br_null p -> L_NULL, L_LIVE
+        \\L_NULL:
+        \\    return 1
+        \\L_LIVE:
+        \\    return 2
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $0, %rax\n    je main_L_NULL\n    jmp main_L_LIVE\n") != null);
 }
 
 test "emits panic(code) as a direct exit syscall" {
