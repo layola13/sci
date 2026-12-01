@@ -605,3 +605,30 @@ test "emits recursive self-call with function-scoped branch labels" {
     try std.testing.expect(std.mem.indexOf(u8, out, "jmp fact_L_REC\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "call fact\n") != null);
 }
+
+test "emits nested loops with distinct function-scoped label pairs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    jmp L_OUTER_COND
+        \\L_OUTER_COND:
+        \\    more = sle 1, 3
+        \\    br more -> L_INNER_COND, L_DONE
+        \\L_INNER_COND:
+        \\    jmp L_INNER_COND
+        \\L_DONE:
+        \\    return 60
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_L_OUTER_COND:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_L_INNER_COND:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_INNER_COND\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_DONE\n") != null);
+}

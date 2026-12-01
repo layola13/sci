@@ -34,6 +34,7 @@ CORPORA = {
     "q3_call_if":    ("programs/q3_call_if.sa", 11, b"42\n", "baseline"),
     "std_test":      ("std_test.sa", 3, b"3\n", "std_test"),
     "t2_recursion":  ("programs/t2_recursion.sa", 120, b"120\n", "recursion"),
+    "t2_nested_loop": ("programs/t2_nested_loop.sa", 60, b"60\n", "nested-loop"),
 }
 
 
