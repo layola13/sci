@@ -1,0 +1,29 @@
+// T4 form: InstKind.raw_cast — `x = *y` (raw pointer downgrade).
+// sci semantics: bit-preserving copy into the raw/u64 pointer domain
+// (interp/interpreter_execfunction.zig:298, emit_wasm/opcodes.zig:530).
+// No sa_std/rosetta instance exists; this corpus pins the sci-defined shape.
+// Expected stdout: 37,
+// Expected exit code: 0.
+
+@import "sa_std/io/print.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    a = stack_alloc 16
+    store a+0, 37 as i64
+    q = &a
+    p = *q
+    v = load p + 0 as i64
+    call @show(v)
+    call @sa_print_bytes(&NL, 1)
+    return 0

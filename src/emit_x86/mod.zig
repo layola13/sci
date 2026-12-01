@@ -871,9 +871,20 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try func.heap_vars.put(dest, {});
                 continue;
             }
+            // InstKind.raw_cast: `dest = *src` — bit-preserving copy into the
+            // raw pointer domain (interp/interpreter_execfunction.zig:298 and
+            // emit_wasm/opcodes.zig:530 treat it as a value copy). The result
+            // is a pointer, so later `name+off` accesses dereference it.
+            if (rhs.len > 0 and rhs[0] == '*') {
+                const name = std.mem.trim(u8, rhs[1..], " \t");
+                if (name.len == 0) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(name), "rax");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                try func.heap_vars.put(dest, {});
+                continue;
+            }
             // InstKind.assign: `dest = <single operand>` — immediate, variable,
-            // float literal or a ^move (a plain copy in this backend). The
-            // rawcast (*) prefix is a separate construct.
+            // float literal or a ^move (a plain copy in this backend).
             if (std.mem.indexOfScalar(u8, rhs, ' ') == null and rhs.len > 0 and
                 rhs[0] != '&' and rhs[0] != '*')
             {
