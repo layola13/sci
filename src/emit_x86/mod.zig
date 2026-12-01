@@ -646,6 +646,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
+            if (std.mem.startsWith(u8, rhs, "fpext ")) {
+                var operand = std.mem.trim(u8, rhs[6..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
             if (std.mem.startsWith(u8, rhs, "fptrunc ")) {
                 var operand = std.mem.trim(u8, rhs[8..], " \t");
                 if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
@@ -1129,6 +1136,25 @@ test "emits fptrunc rounding and all fcmp predicates" {
     const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits fpext as a float-domain widen" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    half = 0.5
+        \\    wide = fpext half as f64
+        \\    return 0
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq -16(%rbp), %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %xmm0, -24(%rbp)") != null);
 }
 
 test "emits logical and arithmetic right shifts" {
