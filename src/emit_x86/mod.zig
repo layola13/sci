@@ -312,6 +312,13 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
     if (std.mem.eql(u8, kind, "bitcast") and
         (std.mem.eql(u8, target, "i32") or std.mem.eql(u8, target, "u32")))
     {
+        const source_width = operandWidth(func, operand);
+        if (source_width.len == 0 or source_width[0] != 'f') {
+            try evalOperand(writer, func, parseOperand(operand), "rax");
+            try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+            return;
+        }
         try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
         try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    movd %xmm0, %eax\n");
         try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");

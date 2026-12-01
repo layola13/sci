@@ -6,11 +6,10 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t3_uitofp | rosetta-int | 47.036 | OK | rc=0 (exp 0) out=b'342\n' (exp b'342\n') |
-| t3_pow53_exact | rosetta-int | 41.810 | OK | rc=0 (exp 0) out=b'436\n' (exp b'436\n') |
-| t3_pow53_plus1 | rosetta-int | 54.738 | OK | rc=0 (exp 0) out=b'437\n' (exp b'437\n') |
-| t3_pow53_plus3 | rosetta-int | 64.799 | OK | rc=0 (exp 0) out=b'438\n' (exp b'438\n') |
-| t3_uitofp_max | rosetta-int | 43.190 | OK | rc=0 (exp 0) out=b'441\n' (exp b'441\n') |
+| t3_bitcast_int_widths | rosetta-int | 43.782 | OK | rc=0 (exp 0) out=b'343\n' (exp b'343\n') |
+| t3_bitcast_f32 | rosetta-int | 48.279 | OK | rc=0 (exp 0) out=b'402\n' (exp b'402\n') |
+| t3_sitofp_f32 | rosetta-int | 52.966 | OK | rc=0 (exp 0) out=b'400\n' (exp b'400\n') |
+| t3_u64_immediates | rosetta-int | 53.085 | OK | rc=0 (exp 0) out=b'344\n' (exp b'344\n') |
 
 本容器 T2 基线约 34–56 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 全量结果见 RESULT_T2.md。
