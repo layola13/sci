@@ -4,14 +4,14 @@
 
 | 程序 | asm 路 (ms) | LLVM 路 (ms) | 加速比 | 对拍 | 证据 |
 | --- | ---: | ---: | ---: | --- | --- |
-| q1_arith | 7.482 | 253.565 | 33.89x | MATCH | rc=32/32 out=b'32\n'/b'32\n' |
-| q2_while_sum | 7.176 | 237.079 | 33.04x | MATCH | rc=186/186 out=b'5050\n'/b'5050\n' |
-| q3_call_if | 7.254 | 270.047 | 37.23x | MATCH | rc=11/11 out=b'42\n'/b'42\n' |
-| p1_arith | 7.881 | 101.250 | 12.85x | MATCH | rc=32/32 out=b''/b'' |
-| p2_if | 7.236 | 99.063 | 13.69x | MATCH | rc=11/11 out=b''/b'' |
-| p3_while | 7.917 | 105.940 | 13.38x | MATCH | rc=15/15 out=b''/b'' |
-| p4_call | 7.982 | 104.213 | 13.06x | MATCH | rc=42/42 out=b''/b'' |
-| p5_print | 8.037 | 176.031 | 21.90x | MATCH | rc=42/42 out=b'OK=42\n'/b'OK=42\n' |
+| q1_arith | 21.206 | 15259.728 | 719.61x | MATCH | rc=32/32 out=b'32\n'/b'32\n' |
+| q2_while_sum | 11.649 | 307.455 | 26.39x | MATCH | rc=186/186 out=b'5050\n'/b'5050\n' |
+| q3_call_if | 11.741 | 235.842 | 20.09x | MATCH | rc=11/11 out=b'42\n'/b'42\n' |
+| p1_arith | 8.256 | 100.858 | 12.22x | MATCH | rc=32/32 out=b''/b'' |
+| p2_if | 9.329 | 120.101 | 12.87x | MATCH | rc=11/11 out=b''/b'' |
+| p3_while | 8.811 | 98.352 | 11.16x | MATCH | rc=15/15 out=b''/b'' |
+| p4_call | 7.736 | 96.861 | 12.52x | MATCH | rc=42/42 out=b''/b'' |
+| p5_print | 7.885 | 175.486 | 22.26x | MATCH | rc=42/42 out=b'OK=42\n'/b'OK=42\n' |
 
 ## 口径
 
@@ -43,4 +43,3 @@
 5. 无 verifier/stdlib 展开；真实 SA 程序要毫秒级需补 phi/宏/stdlib 与借用检查，或明确声明 unsafe 直出。
 
 诚实结论：直出 asm 的编译延迟可做到个位数毫秒，不是完整 SA 工具链的毫秒级。
-
