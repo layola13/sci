@@ -206,7 +206,14 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 }
             }
             var name = head;
-            if (name.len >= 2 and (name[0] == '"' or name[0] == '\''))
+            // Quoted test names may be preceded by modifiers (`should_panic`,
+            // `ignored`), so checking only name[0] for a quote misses them and
+            // leaks `should_panic "text"` straight into the GNU-as label slot.
+            var needs_label = false;
+            for (name) |c| {
+                if (!isIdentChar(c)) { needs_label = true; break; }
+            }
+            if (needs_label)
                 name = try declLabel(allocator, name, funcs.items.len);
             var params = std.array_list.Managed([]const u8).init(allocator);
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadFunctionHeader;
