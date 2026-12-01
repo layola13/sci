@@ -44,6 +44,15 @@ fn isOwnershipMarker(line: []const u8) bool {
     return line.len > 1 and (line[0] == '!' or line[0] == '^');
 }
 
+fn expandDest(line: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, "EXPAND")) return null;
+    const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+    if (rest.len == 0) return null;
+    const end = std.mem.indexOfScalar(u8, rest, ',') orelse rest.len;
+    const dest = std.mem.trim(u8, rest[0..end], " \t");
+    return if (dest.len > 0) dest else null;
+}
+
 fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_list.Managed([]const u8) {
     var list = std.array_list.Managed([]const u8).init(allocator);
     var it = std.mem.splitScalar(u8, text, ',');
@@ -70,6 +79,10 @@ fn parseOperand(tok_in: []const u8) Operand {
 fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or std.mem.endsWith(u8, line, ":")) return;
+    if (expandDest(line)) |dest| {
+        if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
+        return;
+    }
     if (std.mem.startsWith(u8, line, "store ")) {
         const rest = line[6..];
         if (std.mem.indexOfScalar(u8, rest, ',')) |comma| {
@@ -236,6 +249,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     for (func.body.items) |raw| {
         const line = stripComment(raw);
         if (line.len == 0 or isOwnershipMarker(line)) continue;
+        if (expandDest(line) != null) continue;
         if (std.mem.endsWith(u8, line, ":")) {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
             continue;
@@ -465,6 +479,28 @@ test "emits a minimal integer program" {
     try emitSource(allocator, src, &aw.writer);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "addq %rcx, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "_start:") != null);
+}
+
+test "ignores EXPAND macro-prefix calls but reserves their dest slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    EXPAND FAKE_ADD tmp_0, 7, 5
+        \\    tmp_1 = add tmp_0, 1
+        \\    !tmp_0
+        \\    return tmp_1
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "EXPAND") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "FAKE_ADD") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rcx, %rax") != null);
 }
 
 test "ignores !tmp release and bare ^tmp move markers" {

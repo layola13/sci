@@ -26,6 +26,8 @@ L_ENTRY:
 L_ENTRY:
     tmp_0 = add 1, 1
     tmp_1 = add tmp_0, 1
+    EXPAND ARC_GET tmp_2, barrier
+    !tmp_2
     !tmp_0
     !barrier
     return tmp_1
