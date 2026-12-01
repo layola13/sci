@@ -51,6 +51,7 @@ CORPORA = {
     "t2_atomics": ("programs/t2_atomics.sa", 99,
                    b"10,10,15,12,8,9,10,7,1,99,0,99,\n", "atomics"),
     "t2_fallible": ("programs/t2_fallible.sa", 7, b"7\n", "fallible-?"),
+    "t2_float": ("programs/t2_float.sa", 9, b"5,1,1,1,1,3,6,\n", "f64-ops"),
 }
 
 

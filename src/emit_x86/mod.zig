@@ -5,6 +5,7 @@ pub const Buffer = encoder.Buffer;
 
 const Operand = union(enum) {
     imm: i64,
+    float: f64,
     variable: []const u8,
     slot: struct { name: []const u8, off: i64 },
     addr: []const u8,
@@ -89,6 +90,9 @@ fn parseOperand(tok_in: []const u8) Operand {
         return .{ .slot = .{ .name = name, .off = off } };
     }
     if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
+    if (std.mem.indexOfAny(u8, tok, ".eE") != null) {
+        if (std.fmt.parseFloat(f64, tok)) |value| return .{ .float = value } else |_| {}
+    }
     return .{ .variable = tok };
 }
 
@@ -166,6 +170,11 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
 fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
     switch (op) {
         .imm => |v| try encoder.line(writer, "    movq ${d}, %{s}", .{ v, reg }),
+        .float => |v| {
+            const bits: u64 = @bitCast(v);
+            try encoder.line(writer, "    movabsq ${d}, %rax", .{bits});
+            if (!std.mem.eql(u8, reg, "rax")) try encoder.line(writer, "    movq %rax, %{s}", .{reg});
+        },
         .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
         .addr => |name| try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ plainName(name), reg }),
         .slot => |s| {
@@ -186,6 +195,40 @@ fn storeReg(writer: *std.Io.Writer, off: i64, size: []const u8) !void {
         try encoder.line(writer, "    movl %eax, {d}(%rbp)", .{off})
     else
         try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{off});
+}
+
+fn evalFloatOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
+    switch (op) {
+        .float => |value| {
+            const bits: u64 = @bitCast(value);
+            try encoder.line(writer, "    movabsq ${d}, %rax", .{bits});
+            try encoder.line(writer, "    movq %rax, %{s}", .{reg});
+        },
+        .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
+        else => return error.BadFloatOperand,
+    }
+}
+
+fn emitFloatBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
+    try evalFloatOperand(writer, func, parseOperand(args[0]), "xmm0");
+    try evalFloatOperand(writer, func, parseOperand(args[1]), "xmm1");
+    if (std.mem.eql(u8, op_name, "fadd"))
+        try writer.writeAll("    addsd %xmm1, %xmm0\n")
+    else if (std.mem.eql(u8, op_name, "fsub"))
+        try writer.writeAll("    subsd %xmm1, %xmm0\n")
+    else if (std.mem.eql(u8, op_name, "fmul"))
+        try writer.writeAll("    mulsd %xmm1, %xmm0\n")
+    else if (std.mem.eql(u8, op_name, "fdiv"))
+        try writer.writeAll("    divsd %xmm1, %xmm0\n")
+    else if (std.mem.startsWith(u8, op_name, "fcmp_")) {
+        try writer.writeAll("    ucomisd %xmm1, %xmm0\n");
+        const set = if (std.mem.eql(u8, op_name, "fcmp_eq")) "sete" else if (std.mem.eql(u8, op_name, "fcmp_lt")) "setb" else if (std.mem.eql(u8, op_name, "fcmp_gt")) "seta" else if (std.mem.eql(u8, op_name, "fcmp_le")) "setbe" else "setae";
+        try encoder.line(writer, "    {s} %al", .{set});
+        try writer.writeAll("    movzbq %al, %rax\n");
+        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+        return;
+    } else return error.UnsupportedOp;
+    try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
 }
 
 fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []const u8, operand: []const u8) !void {
@@ -544,6 +587,41 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 break;
             }
             if (handled_unary) continue;
+            const float_bins = [_][]const u8{ "fadd ", "fsub ", "fmul ", "fdiv ", "fcmp_" };
+            var handled_float = false;
+            for (float_bins) |kind| {
+                if (!std.mem.startsWith(u8, rhs, kind)) continue;
+                const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
+                const op_name = rhs[0..space];
+                const args = try splitOperandList(rhs[space + 1 ..], func.var_offsets.allocator);
+                if (args.items.len < 2) return error.BadOp;
+                try emitFloatBinary(writer, func, dest, op_name, args.items);
+                handled_float = true;
+                break;
+            }
+            if (handled_float) continue;
+            if (std.mem.startsWith(u8, rhs, "sitofp ")) {
+                var operand = std.mem.trim(u8, rhs[7..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalOperand(writer, func, parseOperand(operand), "rax");
+                try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fptosi ")) {
+                var operand = std.mem.trim(u8, rhs[7..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                try writer.writeAll("    cvttsd2si %xmm0, %rax\n");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fneg ")) {
+                try evalFloatOperand(writer, func, parseOperand(std.mem.trim(u8, rhs[5..], " \t")), "xmm0");
+                try writer.writeAll("    movabsq $-9223372036854775808, %rax\n    movq %rax, %xmm1\n    xorps %xmm1, %xmm0\n");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
             if (std.mem.indexOf(u8, rhs, " as ")) |as_idx| {
                 const value_text = std.mem.trim(u8, rhs[0..as_idx], " \t");
                 const size = std.mem.trim(u8, rhs[as_idx + 4 ..], " \t");
@@ -963,6 +1041,39 @@ test "emits the full integer op and comparison families" {
         "idivq %rcx", "divq %rcx", "shlq %cl, %rax", "negq %rax", "notq %rax",
         "sete %al", "setne %al", "setl %al", "setle %al", "setg %al", "setge %al",
         "setb %al", "setbe %al", "seta %al", "setae %al",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits f64 ops through xmm registers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = fadd 1.5, 2.25
+        \\    b = fsub 7.5, 2.0
+        \\    c = fmul a, b
+        \\    d = fdiv c, 2.0
+        \\    e = fneg a
+        \\    i = sitofp 3 as f64
+        \\    j = fptosi d
+        \\    eq = fcmp_eq a, d
+        \\    lt = fcmp_lt e, a
+        \\    gt = fcmp_gt c, b
+        \\    return j
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "addsd %xmm1, %xmm0", "subsd %xmm1, %xmm0", "mulsd %xmm1, %xmm0",
+        "divsd %xmm1, %xmm0", "xorps %xmm1, %xmm0", "cvtsi2sdq %rax, %xmm0",
+        "cvttsd2si %xmm0, %rax", "ucomisd %xmm1, %xmm0", "sete %al", "setb %al", "seta %al",
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
