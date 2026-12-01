@@ -1167,7 +1167,11 @@ fn replaceWord(allocator: std.mem.Allocator, line: []const u8, from: []const u8,
     var out = std.array_list.Managed(u8).init(allocator);
     var i: usize = 0;
     while (i < line.len) {
-        const before_ok = i == 0 or !std.ascii.isAlphanumeric(line[i - 1]) and line[i - 1] != '_';
+        // A macro parameter token starts with '%' and may directly follow an
+        // identifier underscore (e.g. `HEAD_%out_len`); the '%' is its own
+        // boundary, so do not require a preceding non-word character.
+        const before_ok = (from.len != 0 and from[0] == '%') or
+            i == 0 or (!std.ascii.isAlphanumeric(line[i - 1]) and line[i - 1] != '_');
         const end = i + from.len;
         if (end > line.len) {
             try out.append(line[i]);
@@ -1189,9 +1193,14 @@ fn replaceWord(allocator: std.mem.Allocator, line: []const u8, from: []const u8,
 fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.StringHashMap(MacroDef), seq: *usize) ![]const u8 {
     var out = std.array_list.Managed(u8).init(allocator);
     var lines = std.mem.splitScalar(u8, source, '\n');
+    var in_macro = false;
     while (lines.next()) |raw| {
         const line = stripComment(raw);
-        if (std.mem.startsWith(u8, line, "[MACRO]") or std.mem.startsWith(u8, line, "[END_MACRO]")) continue;
+        // The definition body lives in `macros` already; emitting it verbatim
+        // would leak its `%param` labels into GNU as (sa_std btree/hashmap/...).
+        if (std.mem.startsWith(u8, line, "[MACRO]")) { in_macro = true; continue; }
+        if (std.mem.startsWith(u8, line, "[END_MACRO]")) { in_macro = false; continue; }
+        if (in_macro) continue;
         if (std.mem.startsWith(u8, line, "EXPAND ")) {
             const rest = std.mem.trim(u8, line["EXPAND ".len..], " \t");
             const space = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
@@ -1212,7 +1221,15 @@ fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.S
                         const arg = if (i < args.items.len) args.items[i] else "";
                         text = try replaceWord(allocator, text, param, arg);
                     }
-                    for (labels.items) |label| {
+                    for (labels.items) |raw_label| {
+                        // The hygiene key must be the parameter-substituted
+                        // label, otherwise `%out_len` never matches the body
+                        // and the unique name itself leaks the '%' into GNU as.
+                        var label = raw_label;
+                        for (def.params.items, 0..) |param, i| {
+                            const arg = if (i < args.items.len) args.items[i] else "";
+                            label = try replaceWord(allocator, label, param, arg);
+                        }
                         const unique = try std.fmt.allocPrint(allocator, "{s}_{d}_{s}", .{ name, id, label });
                         text = try replaceWord(allocator, text, label, unique);
                     }
