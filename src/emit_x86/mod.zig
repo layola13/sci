@@ -23,10 +23,11 @@ const Func = struct {
 
     fn reserve(self: *Func, name: []const u8, size: i64) !i64 {
         if (self.var_offsets.get(name)) |off| return off;
-        const off = self.next_offset - 8;
+        // Return the low address of the allocation: positive slot+off offsets
+        // (stack arrays) must stay inside the frame, below %rbp.
         self.next_offset -= std.mem.alignForward(i64, size, 8);
-        try self.var_offsets.put(name, off);
-        return off;
+        try self.var_offsets.put(name, self.next_offset);
+        return self.next_offset;
     }
 };
 
@@ -102,7 +103,16 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
     }
     if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
         const dest = std.mem.trim(u8, line[0..eq], " \t");
-        if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
+        if (isIdentChar(dest[0])) {
+            const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+            var size: i64 = 8;
+            if (std.mem.startsWith(u8, rhs, "stack_alloc")) {
+                const amount = std.mem.trim(u8, rhs["stack_alloc".len..], " \t");
+                size = std.fmt.parseInt(i64, amount, 10) catch 8;
+                if (size < 8) size = 8;
+            }
+            _ = try func.reserve(dest, size);
+        }
     }
 }
 
@@ -666,4 +676,27 @@ test "emits a multi-function chain with independent frames" {
     try std.testing.expect(std.mem.indexOf(u8, out, "call leaf\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "call mid\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movl %edi, ") == null); // i64 params keep 64-bit stores
+}
+
+test "stack_alloc reserves the declared size and array offsets stay below rbp" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    arr = stack_alloc 32
+        \\    store arr+0, 3 as i64
+        \\    store arr+24, 11 as i64
+        \\    last = load arr+24 as i64
+        \\    return last
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq $48, %rsp") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $3, %rax\n    movq %rax, -32(%rbp)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $11, %rax\n    movq %rax, -8(%rbp)") != null);
 }

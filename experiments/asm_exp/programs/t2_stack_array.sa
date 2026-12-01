@@ -1,0 +1,37 @@
+// T2 form: stack array addressed by slot+offset store/load.
+// arr[0..3] = 3,5,7,11; sum = 26.
+// Expected: stdout "26\n", exit code 26.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@main() -> i32:
+L_ENTRY:
+    arr = stack_alloc 32
+    store arr+0, 3 as i64
+    store arr+8, 5 as i64
+    store arr+16, 7 as i64
+    store arr+24, 11 as i64
+    a0 = load arr+0 as i64
+    a1 = load arr+8 as i64
+    a2 = load arr+16 as i64
+    a3 = load arr+24 as i64
+    s01 = add a0, a1
+    s23 = add a2, a3
+    total = add s01, s23
+    call @sa_print_i64(total)
+    call @sa_print_bytes(&NL, 1)
+    return total

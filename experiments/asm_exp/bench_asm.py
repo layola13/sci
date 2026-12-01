@@ -36,6 +36,7 @@ CORPORA = {
     "t2_recursion":  ("programs/t2_recursion.sa", 120, b"120\n", "recursion"),
     "t2_nested_loop": ("programs/t2_nested_loop.sa", 60, b"60\n", "nested-loop"),
     "t2_multi_func": ("programs/t2_multi_func.sa", 17, b"17\n", "multi-function"),
+    "t2_stack_array": ("programs/t2_stack_array.sa", 26, b"26\n", "stack-array"),
 }
 
 
