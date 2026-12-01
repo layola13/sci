@@ -55,6 +55,7 @@ CORPORA = {
     "t2_shifts": ("programs/t2_shifts.sa", 36, b"25,-4,15,\n", "right-shifts"),
     "t2_float_edges": ("programs/t2_float_edges.sa", 0,
                        b"16777216,16777217,1,1,1,\n", "float-edges"),
+    "t2_atomic_minmax": ("programs/t2_atomic_minmax.sa", 9, b"10,3,7,2,9,\n", "atomic-minmax"),
 }
 
 

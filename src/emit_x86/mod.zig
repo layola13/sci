@@ -14,6 +14,7 @@ const Operand = union(enum) {
 const Func = struct {
     name: []const u8,
     fallible: bool = false,
+    rmw_seq: usize = 0,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -529,7 +530,32 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 if (std.mem.indexOf(u8, value_text, " as ")) |as_idx| value_text = std.mem.trim(u8, value_text[0..as_idx], " \t");
                 try loadReg(writer, off, "i64");
                 try evalOperand(writer, func, parseOperand(value_text), "rcx");
-                try encoder.line(writer, "    lock {s}q %rcx, {d}(%rbp)", .{ op, off });
+                const minmax = std.mem.eql(u8, op, "min") or std.mem.eql(u8, op, "max") or
+                    std.mem.eql(u8, op, "umin") or std.mem.eql(u8, op, "umax");
+                if (minmax) {
+                    const keep = if (std.mem.eql(u8, op, "min")) "jle" else if (std.mem.eql(u8, op, "max")) "jge" else if (std.mem.eql(u8, op, "umin")) "jbe" else "jae";
+                    const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_rmw_{d}", .{ func.name, func.rmw_seq });
+                    func.rmw_seq += 1;
+                    const loop_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_loop", .{suffix});
+                    const done_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_done", .{suffix});
+                    const retry_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_retry", .{suffix});
+                    // r8 holds the value observed at entry (the returned old value).
+                    try writer.writeAll("    movq %rax, %r8\n");
+                    try encoder.label(writer, loop_label);
+                    try writer.writeAll("    movq %r8, %rax\n");
+                    try writer.writeAll("    cmpq %rcx, %rax\n");
+                    try encoder.line(writer, "    {s} {s}", .{ keep, done_label });
+                    try encoder.line(writer, "    lock cmpxchgq %rcx, {d}(%rbp)", .{off});
+                    try encoder.line(writer, "    jne {s}", .{retry_label});
+                    try encoder.line(writer, "    jmp {s}", .{done_label});
+                    try encoder.label(writer, retry_label);
+                    try writer.writeAll("    movq %rax, %r8\n");
+                    try encoder.line(writer, "    jmp {s}", .{loop_label});
+                    try encoder.label(writer, done_label);
+                    try writer.writeAll("    movq %r8, %rax\n");
+                } else {
+                    try encoder.line(writer, "    lock {s}q %rcx, {d}(%rbp)", .{ op, off });
+                }
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -1056,6 +1082,28 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits atomic min/max as a locked cmpxchg retry loop" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    s = stack_alloc 8
+        \\    a = atomic_rmw_min s+0, 3 as i64 acq_rel
+        \\    b = atomic_rmw_umax s+0, 9 as i64 acq_rel
+        \\    return a
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.count(u8, out, "lock cmpxchgq %rcx, ") == 2);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_rmw_0_loop:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_rmw_1_retry:\n") != null);
 }
 
 test "emits fptrunc rounding and all fcmp predicates" {
