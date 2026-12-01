@@ -647,8 +647,17 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
             var rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
             if (std.mem.startsWith(u8, rhs, "atomic_load ")) rhs = rhs["atomic_".len..];
-            if (rhs.len > 0 and rhs[0] == '?') {
-                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, rhs[1..], " \t")), "rax");
+            // InstKind.try_ is rendered as `early_return` in SAB
+            // (flattener/renderwithtokenreplacements.zig:541). Accept both the
+            // `? r` source form and its flattened `early_return r` spelling;
+            // both unwrap the fallible wire payload (status@0, payload@8).
+            var try_src: ?[]const u8 = null;
+            if (rhs.len > 0 and rhs[0] == '?')
+                try_src = std.mem.trim(u8, rhs[1..], " \t")
+            else if (std.mem.startsWith(u8, rhs, "early_return "))
+                try_src = std.mem.trim(u8, rhs[13..], " \t");
+            if (try_src) |src| {
+                try evalOperand(writer, func, parseOperand(src), "rax");
                 try writer.writeAll("    movq 8(%rax), %rax\n");
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
