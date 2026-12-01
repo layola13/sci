@@ -825,7 +825,12 @@ fn replaceWord(allocator: std.mem.Allocator, line: []const u8, from: []const u8,
     while (i < line.len) {
         const before_ok = i == 0 or !std.ascii.isAlphanumeric(line[i - 1]) and line[i - 1] != '_';
         const end = i + from.len;
-        const after_ok = end >= line.len or !std.ascii.isAlphanumeric(line[end]) and line[end] != '_';
+        if (end > line.len) {
+            try out.append(line[i]);
+            i += 1;
+            continue;
+        }
+        const after_ok = end == line.len or !std.ascii.isAlphanumeric(line[end]) and line[end] != '_';
         if (before_ok and after_ok and std.mem.eql(u8, line[i..end], from)) {
             try out.appendSlice(to);
             i = end;
