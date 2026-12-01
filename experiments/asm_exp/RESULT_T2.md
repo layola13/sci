@@ -5,20 +5,21 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| p1_arith | baseline | 79.006 | OK | rc=32 (exp 32) out=b'' (exp b'') |
-| p2_if | baseline | 60.839 | OK | rc=11 (exp 11) out=b'' (exp b'') |
-| p3_while | baseline | 55.295 | OK | rc=15 (exp 15) out=b'' (exp b'') |
-| p4_call | baseline | 50.229 | OK | rc=42 (exp 42) out=b'' (exp b'') |
-| p5_print | baseline | 57.393 | OK | rc=42 (exp 42) out=b'OK=42\n' (exp b'OK=42\n') |
-| q1_arith | baseline | 70.103 | OK | rc=32 (exp 32) out=b'32\n' (exp b'32\n') |
-| q2_while_sum | baseline | 49.050 | OK | rc=186 (exp 186) out=b'5050\n' (exp b'5050\n') |
-| q3_call_if | baseline | 45.103 | OK | rc=11 (exp 11) out=b'42\n' (exp b'42\n') |
-| std_test | std_test | 38.672 | OK | rc=3 (exp 3) out=b'3\n' (exp b'3\n') |
-| t2_int_ops | integer-ops | 46.123 | OK | rc=27 (exp 27) out=b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n' (exp b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n') |
-| t2_multi_func | multi-function | 40.035 | OK | rc=17 (exp 17) out=b'17\n' (exp b'17\n') |
-| t2_nested_loop | nested-loop | 42.433 | OK | rc=60 (exp 60) out=b'60\n' (exp b'60\n') |
-| t2_recursion | recursion | 48.281 | OK | rc=120 (exp 120) out=b'120\n' (exp b'120\n') |
-| t2_stack_array | stack-array | 54.225 | OK | rc=26 (exp 26) out=b'26\n' (exp b'26\n') |
+| p1_arith | baseline | 57.203 | OK | rc=32 (exp 32) out=b'' (exp b'') |
+| p2_if | baseline | 56.253 | OK | rc=11 (exp 11) out=b'' (exp b'') |
+| p3_while | baseline | 54.770 | OK | rc=15 (exp 15) out=b'' (exp b'') |
+| p4_call | baseline | 59.001 | OK | rc=42 (exp 42) out=b'' (exp b'') |
+| p5_print | baseline | 59.961 | OK | rc=42 (exp 42) out=b'OK=42\n' (exp b'OK=42\n') |
+| q1_arith | baseline | 68.792 | OK | rc=32 (exp 32) out=b'32\n' (exp b'32\n') |
+| q2_while_sum | baseline | 72.588 | OK | rc=186 (exp 186) out=b'5050\n' (exp b'5050\n') |
+| q3_call_if | baseline | 54.497 | OK | rc=11 (exp 11) out=b'42\n' (exp b'42\n') |
+| std_test | std_test | 58.362 | OK | rc=3 (exp 3) out=b'3\n' (exp b'3\n') |
+| t2_int_ops | integer-ops | 68.193 | OK | rc=27 (exp 27) out=b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n' (exp b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n') |
+| t2_multi_func | multi-function | 77.070 | OK | rc=17 (exp 17) out=b'17\n' (exp b'17\n') |
+| t2_nested_loop | nested-loop | 64.902 | OK | rc=60 (exp 60) out=b'60\n' (exp b'60\n') |
+| t2_recursion | recursion | 53.161 | OK | rc=120 (exp 120) out=b'120\n' (exp b'120\n') |
+| t2_stack_array | stack-array | 39.738 | OK | rc=26 (exp 26) out=b'26\n' (exp b'26\n') |
+| t2_width_types | i32-i64-unsigned | 42.041 | OK | rc=7 (exp 7) out=b'-1,4294967295,-1,255,-2,65535,-7,4294967296,\n' (exp b'-1,4294967295,-1,255,-2,65535,-7,4294967296,\n') |
 
 本容器耗时基线（2026-12-01，本轮首测）：p1–p5 40.400–57.929 ms，
 q1–q3 42.731–50.053 ms，std_test 44.841 ms；分解测量 emit 4–7 ms、

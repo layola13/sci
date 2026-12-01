@@ -1,0 +1,60 @@
+// T2 form: i32/i64 and unsigned narrow types through stack store/load.
+// Narrow signed loads must sign-extend to the SA i64 register shape;
+// unsigned narrow loads must zero-extend. Narrow stores must not clobber
+// neighbouring slots.
+// Expected stdout: -1,4294967295,-1,255,-2,65535,-7,4294967296
+// Expected exit code: 7.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 32
+    store s+0, -1 as i32
+    v_i32 = load s+0 as i32
+    store s+4, 4294967295 as u32
+    v_u32 = load s+4 as u32
+    store s+8, -1 as i8
+    v_i8 = load s+8 as i8
+    store s+9, 255 as u8
+    v_u8 = load s+9 as u8
+    store s+12, -2 as i16
+    v_i16 = load s+12 as i16
+    store s+14, 65535 as u16
+    v_u16 = load s+14 as u16
+    store s+16, -7 as i64
+    v_i64 = load s+16 as i64
+    store s+24, 4294967296 as u64
+    v_u64 = load s+24 as u64
+    call @show(v_i32)
+    call @show(v_u32)
+    call @show(v_i8)
+    call @show(v_u8)
+    call @show(v_i16)
+    call @show(v_u16)
+    call @show(v_i64)
+    call @show(v_u64)
+    call @sa_print_bytes(&NL, 1)
+    return 7

@@ -168,13 +168,34 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
     }
 }
 
-fn storeReg(writer: *std.Io.Writer, off: i64, reg: []const u8, size: []const u8) !void {
+fn storeReg(writer: *std.Io.Writer, off: i64, size: []const u8) !void {
     if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8"))
-        try encoder.line(writer, "    movb %{s}, {d}(%rbp)", .{ reg, off })
+        try encoder.line(writer, "    movb %al, {d}(%rbp)", .{off})
+    else if (std.mem.eql(u8, size, "i16") or std.mem.eql(u8, size, "u16"))
+        try encoder.line(writer, "    movw %ax, {d}(%rbp)", .{off})
     else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32"))
-        try encoder.line(writer, "    movl %{s}, {d}(%rbp)", .{ reg[1..], off })
+        try encoder.line(writer, "    movl %eax, {d}(%rbp)", .{off})
     else
-        try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ reg, off });
+        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{off});
+}
+
+/// Narrow signed loads sign-extend into the SA i64 register shape; narrow
+/// unsigned loads zero-extend. Both land in %rax.
+fn loadReg(writer: *std.Io.Writer, off: i64, size: []const u8) !void {
+    if (std.mem.eql(u8, size, "i8"))
+        try encoder.line(writer, "    movsbq {d}(%rbp), %rax", .{off})
+    else if (std.mem.eql(u8, size, "u8"))
+        try encoder.line(writer, "    movzbl {d}(%rbp), %eax", .{off})
+    else if (std.mem.eql(u8, size, "i16"))
+        try encoder.line(writer, "    movswq {d}(%rbp), %rax", .{off})
+    else if (std.mem.eql(u8, size, "u16"))
+        try encoder.line(writer, "    movzwq {d}(%rbp), %rax", .{off})
+    else if (std.mem.eql(u8, size, "i32"))
+        try encoder.line(writer, "    movslq {d}(%rbp), %rax", .{off})
+    else if (std.mem.eql(u8, size, "u32"))
+        try encoder.line(writer, "    movl {d}(%rbp), %eax", .{off})
+    else
+        try encoder.line(writer, "    movq {d}(%rbp), %rax", .{off});
 }
 
 fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
@@ -312,7 +333,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 else => return error.BadStore,
             };
             try evalOperand(writer, func, parseOperand(value_text), "rax");
-            try storeReg(writer, off, "rax", size);
+            try storeReg(writer, off, size);
             continue;
         }
         if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
@@ -337,12 +358,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                     .variable => |name| func.slotOffset(name),
                     else => return error.BadLoad,
                 };
-                if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8"))
-                    try encoder.line(writer, "    movzbl {d}(%rbp), %eax", .{off})
-                else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32"))
-                    try encoder.line(writer, "    movl {d}(%rbp), %eax", .{off})
-                else
-                    try encoder.line(writer, "    movq {d}(%rbp), %rax", .{off});
+                try loadReg(writer, off, size);
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -420,7 +436,7 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         \\__sa_print_i64:
         \\    pushq %rbp
         \\    movq %rsp, %rbp
-        \\    subq $48, %rsp
+        \\    subq $96, %rsp
         \\    movq %rdi, -8(%rbp)
         \\    movq $0, -16(%rbp)
         \\    movq $0, -24(%rbp)
@@ -430,7 +446,7 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         \\    movq %rdi, -8(%rbp)
         \\    movq $1, -24(%rbp)
         \\.Lpi_pos:
-        \\    leaq -40(%rbp), %r9
+        \\    leaq -80(%rbp), %r9
         \\.Lpi_digit:
         \\    movq -8(%rbp), %rax
         \\    testq %rax, %rax
@@ -747,4 +763,49 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits width-correct narrow stores and signed/unsigned loads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    s = stack_alloc 32
+        \\    store s+0, -1 as i8
+        \\    a = load s+0 as i8
+        \\    store s+1, 255 as u8
+        \\    b = load s+1 as u8
+        \\    store s+2, -2 as i16
+        \\    c = load s+2 as i16
+        \\    store s+4, 65535 as u16
+        \\    d = load s+4 as u16
+        \\    store s+8, -1 as i32
+        \\    e = load s+8 as i32
+        \\    store s+12, 4294967295 as u32
+        \\    f = load s+12 as u32
+        \\    store s+16, -7 as i64
+        \\    g = load s+16 as i64
+        \\    return g
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "movb %al, -32(%rbp)", "movsbq -32(%rbp), %rax",
+        "movb %al, -31(%rbp)", "movzbl -31(%rbp), %eax",
+        "movw %ax, -30(%rbp)", "movswq -30(%rbp), %rax",
+        "movw %ax, -28(%rbp)", "movzwq -28(%rbp), %rax",
+        "movl %eax, -24(%rbp)", "movslq -24(%rbp), %rax",
+        "movl %eax, -20(%rbp)", "movl -20(%rbp), %eax",
+        "movq %rax, -16(%rbp)", "movq -16(%rbp), %rax",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+    // itoa digit buffer must not overlap its length/flag/value slots.
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq $96, %rsp") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq -80(%rbp), %r9") != null);
 }

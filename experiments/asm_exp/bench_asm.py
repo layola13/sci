@@ -40,6 +40,9 @@ CORPORA = {
     "t2_int_ops": ("programs/t2_int_ops.sa", 27,
                    b"23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n",
                    "integer-ops"),
+    "t2_width_types": ("programs/t2_width_types.sa", 7,
+                       b"-1,4294967295,-1,255,-2,65535,-7,4294967296,\n",
+                       "i32-i64-unsigned"),
 }
 
 
