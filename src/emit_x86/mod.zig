@@ -234,13 +234,15 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
 }
 
 fn storeReg(writer: *std.Io.Writer, mem: []const u8, size: []const u8) !void {
-    if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8"))
+    if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8") or std.mem.eql(u8, size, "i1"))
         try encoder.line(writer, "    movb %al, {s}", .{mem})
     else if (std.mem.eql(u8, size, "i16") or std.mem.eql(u8, size, "u16"))
         try encoder.line(writer, "    movw %ax, {s}", .{mem})
-    else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32"))
+    else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32") or std.mem.eql(u8, size, "f32"))
         try encoder.line(writer, "    movl %eax, {s}", .{mem})
     else
+        // i64/u64/f64/ptr/blob_handle are 8-byte slots; v128 belongs to the
+        // SIMD hard blocker (GAPS_T4.md E).
         try encoder.line(writer, "    movq %rax, {s}", .{mem});
 }
 
@@ -406,7 +408,7 @@ fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: [
 fn loadReg(writer: *std.Io.Writer, mem: []const u8, size: []const u8) !void {
     if (std.mem.eql(u8, size, "i8"))
         try encoder.line(writer, "    movsbq {s}, %rax", .{mem})
-    else if (std.mem.eql(u8, size, "u8"))
+    else if (std.mem.eql(u8, size, "u8") or std.mem.eql(u8, size, "i1"))
         try encoder.line(writer, "    movzbl {s}, %eax", .{mem})
     else if (std.mem.eql(u8, size, "i16"))
         try encoder.line(writer, "    movswq {s}, %rax", .{mem})
@@ -414,7 +416,7 @@ fn loadReg(writer: *std.Io.Writer, mem: []const u8, size: []const u8) !void {
         try encoder.line(writer, "    movzwq {s}, %rax", .{mem})
     else if (std.mem.eql(u8, size, "i32"))
         try encoder.line(writer, "    movslq {s}, %rax", .{mem})
-    else if (std.mem.eql(u8, size, "u32"))
+    else if (std.mem.eql(u8, size, "u32") or std.mem.eql(u8, size, "f32"))
         try encoder.line(writer, "    movl {s}, %eax", .{mem})
     else
         try encoder.line(writer, "    movq {s}, %rax", .{mem});
