@@ -678,6 +678,14 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
+            // Variadic batch: a real SysV register-save ABI needs a host/libc
+            // runtime (interp/interpreter_execfunction.zig returns
+            // UnsupportedVariadic; no sa_std/rosetta instance exists). Accept
+            // the assignment forms as an explicit zero stub — see GAPS_T4.md E.
+            if (std.mem.startsWith(u8, rhs, "va_start") or std.mem.startsWith(u8, rhs, "va_arg")) {
+                try encoder.line(writer, "    movq $0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
             if (std.mem.startsWith(u8, rhs, "stack_alloc")) continue;
             if (std.mem.startsWith(u8, rhs, "call ")) {
                 try emitCall(writer, func, dest, rhs[5..]);
@@ -932,6 +940,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         }
         if (std.mem.startsWith(u8, line, "call_indirect ")) {
             try emitIndirectCall(writer, func, null, line[14..]);
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "va_start") or
+            std.mem.startsWith(u8, line, "va_arg") or
+            std.mem.startsWith(u8, line, "va_end"))
+        {
+            // Statement-form variadic ops: no machine code (see stub note above).
             continue;
         }
         if (std.mem.startsWith(u8, line, "transfer ")) {
