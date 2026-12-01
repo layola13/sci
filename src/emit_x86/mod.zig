@@ -582,9 +582,33 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         if (i >= argregs.len) return error.TooManyArgs;
         try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ argregs[i], func.slotOffset(p) });
     }
+    // Macro-time conditionals (line_classifier.zig:525-542, docs/progress.md:107).
+    // `[IF 0]` suppresses its branch through the matching `[END_IF]`; `[ELSE]`
+    // flips the current level. Nested levels are ANDed.
+    var cond_stack = std.array_list.Managed(bool).init(func.var_offsets.allocator);
     for (func.body.items) |raw| {
         const line = stripComment(raw);
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
+        if (std.mem.startsWith(u8, line, "[IF ")) {
+            const close = std.mem.lastIndexOfScalar(u8, line, ']') orelse continue;
+            const cond = std.mem.trim(u8, line[4..close], " \t");
+            try cond_stack.append(cond.len != 0 and !std.mem.eql(u8, cond, "0"));
+            continue;
+        }
+        if (std.mem.eql(u8, line, "[ELSE]")) {
+            if (cond_stack.items.len != 0)
+                cond_stack.items[cond_stack.items.len - 1] = !cond_stack.items[cond_stack.items.len - 1];
+            continue;
+        }
+        if (std.mem.eql(u8, line, "[END_IF]")) {
+            if (cond_stack.items.len != 0) _ = cond_stack.pop();
+            continue;
+        }
+        var suppressed = false;
+        for (cond_stack.items) |active| {
+            if (!active) { suppressed = true; break; }
+        }
+        if (suppressed) continue;
         if (std.mem.startsWith(u8, line, "#loc ") or std.mem.startsWith(u8, line, "#")) {
             // Preprocessor location markers / leftover #def lines: metadata only.
             continue;
