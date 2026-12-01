@@ -60,6 +60,13 @@ fn isBranch(line: []const u8) bool {
     return line.len == 2 or line[2] == ' ' or line[2] == '\t';
 }
 
+/// `@const NAME = ...` is a declaration; `@const_foo(...)` is a plain function
+/// name (rosetta 250/475, sa_std/tree_sitter). Require a word boundary.
+fn isConstDecl(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, "@const")) return false;
+    return line.len == 6 or line[6] == ' ' or line[6] == '\t';
+}
+
 fn isOwnershipMarker(line: []const u8) bool {
     return line.len > 1 and (line[0] == '!' or line[0] == '^');
 }
@@ -1234,7 +1241,7 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
     var const_lines = std.mem.splitScalar(u8, expanded_source, '\n');
     while (const_lines.next()) |raw| {
         const l = stripComment(raw);
-        if (!std.mem.startsWith(u8, l, "@const")) continue;
+        if (!isConstDecl(l)) continue;
         const eq = std.mem.indexOfScalar(u8, l, '=') orelse continue;
         var name = std.mem.trim(u8, l[6..eq], " \t");
         if (std.mem.indexOfScalar(u8, name, ':')) |c| name = std.mem.trim(u8, name[0..c], " \t");
@@ -1247,7 +1254,7 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
     var lines = std.mem.splitScalar(u8, final_source, '\n');
     while (lines.next()) |raw| {
         const line = stripComment(raw);
-        if (!std.mem.startsWith(u8, line, "@const")) continue;
+        if (!isConstDecl(line)) continue;
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadConst;
         var name = std.mem.trim(u8, line[6..eq], " \t");
         if (std.mem.indexOfScalar(u8, name, ':')) |colon| name = std.mem.trim(u8, name[0..colon], " \t");
