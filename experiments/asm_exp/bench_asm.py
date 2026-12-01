@@ -43,6 +43,7 @@ CORPORA = {
     "t2_width_types": ("programs/t2_width_types.sa", 7,
                        b"-1,4294967295,-1,255,-2,65535,-7,4294967296,\n",
                        "i32-i64-unsigned"),
+    "t2_panic": ("programs/t2_panic.sa", 77, b"P", "panic"),
 }
 
 

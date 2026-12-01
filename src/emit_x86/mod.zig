@@ -372,6 +372,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try emitCall(writer, func, null, line[5..]);
             continue;
         }
+        if (std.mem.startsWith(u8, line, "panic(")) {
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
+            const code = std.fmt.parseInt(i64, std.mem.trim(u8, line[6..close], " \t"), 10) catch 0;
+            try encoder.line(writer, "    movq ${d}, %rdi", .{code});
+            try writer.writeAll("    movq $60, %rax\n    syscall\n");
+            continue;
+        }
         std.debug.print("unsupported line: {s}\n", .{line});
         return error.UnsupportedLine;
     }
@@ -763,6 +770,24 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits panic(code) as a direct exit syscall" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    panic(77)
+        \\    return 0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $77, %rdi\n    movq $60, %rax\n    syscall\n") != null);
 }
 
 test "emits width-correct narrow stores and signed/unsigned loads" {
