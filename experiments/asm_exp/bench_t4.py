@@ -97,6 +97,8 @@ def write_result(rows):
                 if len(cells) >= 2:
                     merged[cells[0]] = line
     for row in rows:
+        if not row[0].startswith("t4_"):
+            continue  # T2/T3 regressions are checked but not recorded here
         merged[row[0]] = row_line(row)
     lines = HEADER + [merged[k] for k in sorted(merged)] + FOOTER
     RESULT.write_text("\n".join(lines), encoding="utf-8")

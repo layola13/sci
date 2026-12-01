@@ -6,23 +6,23 @@
 
 | 语料 | 构造 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t4_assign | assign | 39.357 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
-| t4_borrow | borrow | 45.571 | OK | rc=0 (exp 0) out=b'42,7,42,\n' (exp b'42,7,42,\n') |
-| t4_cap_prefix | cap-prefix | 39.761 | OK | rc=0 (exp 0) out=b'5,5,5,5,\n' (exp b'5,5,5,5,\n') |
-| t4_const | const-literals | 59.002 | OK | rc=0 (exp 0) out=b'6,0,42,\n' (exp b'6,0,42,\n') |
-| t4_const_value | const-symbol | 50.877 | OK | rc=0 (exp 0) out=b'10,3,\n' (exp b'10,3,\n') |
-| t4_decl_heads | decl-heads | 63.807 | OK | rc=0 (exp 0) out=b'7,9,\n' (exp b'7,9,\n') |
-| t4_def | #def | 43.165 | OK | rc=0 (exp 0) out=b'7,35,10,\n' (exp b'7,35,10,\n') |
-| t4_early_return | early-return | 73.772 | OK | rc=0 (exp 0) out=b'9,6,\n' (exp b'9,6,\n') |
-| t4_loc | #loc | 78.626 | OK | rc=0 (exp 0) out=b'5,\n' (exp b'5,\n') |
-| t4_native | native-asm | 41.776 | OK | rc=0 (exp 0) out=b'1,42,\n' (exp b'1,42,\n') |
-| t4_panic_msg | panic-msg | 44.902 | OK | rc=73 (exp 73) out=b'T4PANIC\n' (exp b'T4PANIC\n') |
-| t4_rawcast | raw-cast | 48.011 | OK | rc=0 (exp 0) out=b'37,\n' (exp b'37,\n') |
-| t4_stack_size | stack-alloc-size | 45.154 | OK | rc=0 (exp 0) out=b'33,999,7,\n' (exp b'33,999,7,\n') |
-| t4_stmt_forms | stmt-forms | 42.316 | OK | rc=0 (exp 0) out=b'4,\n' (exp b'4,\n') |
-| t4_transfer | transfer | 61.481 | OK | rc=0 (exp 0) out=b'11,\n' (exp b'11,\n') |
-| t4_variadic | va-start/arg/end | 82.715 | OK | rc=0 (exp 0) out=b'0,0,\n' (exp b'0,0,\n') |
-| t4_widths | prim-widths | 57.086 | OK | rc=0 (exp 0) out=b'0,777,286331153,1,\n' (exp b'0,777,286331153,1,\n') |
+| t4_assign | assign | 38.340 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
+| t4_borrow | borrow | 44.202 | OK | rc=0 (exp 0) out=b'42,7,42,\n' (exp b'42,7,42,\n') |
+| t4_cap_prefix | cap-prefix | 40.576 | OK | rc=0 (exp 0) out=b'5,5,5,5,\n' (exp b'5,5,5,5,\n') |
+| t4_const | const-literals | 40.511 | OK | rc=0 (exp 0) out=b'6,0,42,\n' (exp b'6,0,42,\n') |
+| t4_const_value | const-symbol | 40.403 | OK | rc=0 (exp 0) out=b'10,3,\n' (exp b'10,3,\n') |
+| t4_decl_heads | decl-heads | 42.060 | OK | rc=0 (exp 0) out=b'7,9,\n' (exp b'7,9,\n') |
+| t4_def | #def | 42.934 | OK | rc=0 (exp 0) out=b'7,35,10,\n' (exp b'7,35,10,\n') |
+| t4_early_return | early-return | 38.609 | OK | rc=0 (exp 0) out=b'9,6,\n' (exp b'9,6,\n') |
+| t4_loc | #loc | 37.785 | OK | rc=0 (exp 0) out=b'5,\n' (exp b'5,\n') |
+| t4_native | native-asm | 39.899 | OK | rc=0 (exp 0) out=b'1,42,\n' (exp b'1,42,\n') |
+| t4_panic_msg | panic-msg | 36.108 | OK | rc=73 (exp 73) out=b'T4PANIC\n' (exp b'T4PANIC\n') |
+| t4_rawcast | raw-cast | 52.236 | OK | rc=0 (exp 0) out=b'37,\n' (exp b'37,\n') |
+| t4_stack_size | stack-alloc-size | 52.484 | OK | rc=0 (exp 0) out=b'33,999,7,\n' (exp b'33,999,7,\n') |
+| t4_stmt_forms | stmt-forms | 48.975 | OK | rc=0 (exp 0) out=b'4,\n' (exp b'4,\n') |
+| t4_transfer | transfer | 44.216 | OK | rc=0 (exp 0) out=b'11,\n' (exp b'11,\n') |
+| t4_variadic | va-start/arg/end | 37.583 | OK | rc=0 (exp 0) out=b'0,0,\n' (exp b'0,0,\n') |
+| t4_widths | prim-widths | 38.926 | OK | rc=0 (exp 0) out=b'0,777,286331153,1,\n' (exp b'0,777,286331153,1,\n') |
 
 本容器 T2/T3 基线约 34–100 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 见 RESULT_T2.md，T3 见 RESULT_T3.md。
