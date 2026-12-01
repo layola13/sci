@@ -40,6 +40,10 @@ fn stripComment(raw: []const u8) []const u8 {
     return line;
 }
 
+fn isOwnershipMarker(line: []const u8) bool {
+    return line.len > 1 and (line[0] == '!' or line[0] == '^');
+}
+
 fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_list.Managed([]const u8) {
     var list = std.array_list.Managed([]const u8).init(allocator);
     var it = std.mem.splitScalar(u8, text, ',');
@@ -65,7 +69,7 @@ fn parseOperand(tok_in: []const u8) Operand {
 
 fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
-    if (line.len == 0 or line[0] == '!' or std.mem.endsWith(u8, line, ":")) return;
+    if (line.len == 0 or isOwnershipMarker(line) or std.mem.endsWith(u8, line, ":")) return;
     if (std.mem.startsWith(u8, line, "store ")) {
         const rest = line[6..];
         if (std.mem.indexOfScalar(u8, rest, ',')) |comma| {
@@ -231,7 +235,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     }
     for (func.body.items) |raw| {
         const line = stripComment(raw);
-        if (line.len == 0 or line[0] == '!') continue;
+        if (line.len == 0 or isOwnershipMarker(line)) continue;
         if (std.mem.endsWith(u8, line, ":")) {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
             continue;
@@ -461,6 +465,28 @@ test "emits a minimal integer program" {
     try emitSource(allocator, src, &aw.writer);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "addq %rcx, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "_start:") != null);
+}
+
+test "ignores !tmp release and bare ^tmp move markers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    tmp_0 = add 7, 5
+        \\    !tmp_0
+        \\    ^tmp_0
+        \\    return tmp_0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "!tmp") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "^tmp") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rcx, %rax") != null);
 }
 
 test "emits vtable @const as a rodata function-pointer array" {

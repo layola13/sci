@@ -24,11 +24,11 @@ L_ENTRY:
 
 @sla__barrier_worker(^barrier: ptr) -> i32:
 L_ENTRY:
-    two = add 1, 1
-    three = add two, 1
-    !two
+    tmp_0 = add 1, 1
+    tmp_1 = add tmp_0, 1
+    !tmp_0
     !barrier
-    return three
+    return tmp_1
 
 @sla__barrier_release_count() -> i32:
 L_ENTRY:
