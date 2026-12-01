@@ -376,6 +376,14 @@ fn loadReg(writer: *std.Io.Writer, mem: []const u8, size: []const u8) !void {
         try encoder.line(writer, "    movq {s}, %rax", .{mem});
 }
 
+fn operandsUnsigned(func: *Func, args: []const []const u8) bool {
+    for (args) |arg| {
+        const width = operandWidth(func, arg);
+        if (width.len > 0 and width[0] == 'u') return true;
+    }
+    return false;
+}
+
 fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
     try evalOperand(writer, func, parseOperand(args[0]), "rax");
     if (std.mem.eql(u8, op_name, "neg")) {
@@ -414,9 +422,12 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
             std.mem.eql(u8, op_name, "slt") or std.mem.eql(u8, op_name, "sle") or
             std.mem.eql(u8, op_name, "sgt") or std.mem.eql(u8, op_name, "sge") or
             std.mem.eql(u8, op_name, "ult") or std.mem.eql(u8, op_name, "ule") or
-            std.mem.eql(u8, op_name, "ugt") or std.mem.eql(u8, op_name, "uge"))
+            std.mem.eql(u8, op_name, "ugt") or std.mem.eql(u8, op_name, "uge") or
+            std.mem.eql(u8, op_name, "gt") or std.mem.eql(u8, op_name, "lt") or
+            std.mem.eql(u8, op_name, "ge") or std.mem.eql(u8, op_name, "le"))
         {
-            const set = if (std.mem.eql(u8, op_name, "eq")) "sete" else if (std.mem.eql(u8, op_name, "ne")) "setne" else if (std.mem.eql(u8, op_name, "slt")) "setl" else if (std.mem.eql(u8, op_name, "sle")) "setle" else if (std.mem.eql(u8, op_name, "sgt")) "setg" else if (std.mem.eql(u8, op_name, "sge")) "setge" else if (std.mem.eql(u8, op_name, "ult")) "setb" else if (std.mem.eql(u8, op_name, "ule")) "setbe" else if (std.mem.eql(u8, op_name, "ugt")) "seta" else "setae";
+            const unsigned = operandsUnsigned(func, args);
+            const set = if (std.mem.eql(u8, op_name, "eq")) "sete" else if (std.mem.eql(u8, op_name, "ne")) "setne" else if (std.mem.eql(u8, op_name, "slt")) "setl" else if (std.mem.eql(u8, op_name, "sle")) "setle" else if (std.mem.eql(u8, op_name, "sgt")) "setg" else if (std.mem.eql(u8, op_name, "sge")) "setge" else if (std.mem.eql(u8, op_name, "ult")) "setb" else if (std.mem.eql(u8, op_name, "ule")) "setbe" else if (std.mem.eql(u8, op_name, "ugt")) "seta" else if (std.mem.eql(u8, op_name, "uge")) "setae" else if (std.mem.eql(u8, op_name, "gt")) (if (unsigned) "seta" else "setg") else if (std.mem.eql(u8, op_name, "lt")) (if (unsigned) "setb" else "setl") else if (std.mem.eql(u8, op_name, "ge")) (if (unsigned) "setae" else "setge") else (if (unsigned) "setbe" else "setle");
             try writer.writeAll("    cmpq %rcx, %rax\n");
             try encoder.line(writer, "    {s} %al", .{set});
             try writer.writeAll("    movzbq %al, %rax\n");

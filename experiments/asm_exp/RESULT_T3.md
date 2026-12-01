@@ -6,12 +6,9 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t3_zext_i8 | rosetta-int | 43.462 | OK | rc=0 (exp 0) out=b'383\n' (exp b'383\n') |
-| t3_zext_i16 | rosetta-int | 55.324 | OK | rc=0 (exp 0) out=b'384\n' (exp b'384\n') |
-| t2_pointer_casts | pointer-casts | 50.089 | OK | rc=14 (exp 14) out=b'8,5,0,-1,4294967295,1,1,\n' (exp b'8,5,0,-1,4294967295,1,1,\n') |
-| t3_trunc_widths | rosetta-int | 45.157 | OK | rc=0 (exp 0) out=b'396\n' (exp b'396\n') |
-| t3_trunc_64 | rosetta-int | 49.871 | OK | rc=0 (exp 0) out=b'397\n' (exp b'397\n') |
-| t3_mem_u32_i32 | rosetta-int | 43.058 | OK | rc=0 (exp 0) out=b'378\n' (exp b'378\n') |
+| t3_gt_u64 | rosetta-int | 42.442 | OK | rc=0 (exp 0) out=b'389\n' (exp b'389\n') |
+| t3_gt_i32 | rosetta-int | 39.244 | OK | rc=0 (exp 0) out=b'393\n' (exp b'393\n') |
+| t3_unsigned_cmp | rosetta-int | 41.136 | OK | rc=0 (exp 0) out=b'353\n' (exp b'353\n') |
 
 本容器 T2 基线约 34–56 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 全量结果见 RESULT_T2.md。
