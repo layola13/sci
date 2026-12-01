@@ -428,8 +428,14 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
         } else if (std.mem.eql(u8, op_name, "lshr") or std.mem.eql(u8, op_name, "shr")) {
             if (std.mem.eql(u8, op_name, "shr") and !operandsUnsigned(func, args))
                 try writer.writeAll("    sarq %cl, %rax\n")
-            else
+            else {
                 try writer.writeAll("    shrq %cl, %rax\n");
+                if (args.len > 0) {
+                    const w = operandWidth(func, args[0]);
+                    if (std.mem.eql(u8, w, "i32") or std.mem.eql(u8, w, "u32"))
+                        try writer.writeAll("    movl %eax, %eax\n");
+                }
+            }
         } else if (std.mem.eql(u8, op_name, "ashr")) {
             try writer.writeAll("    sarq %cl, %rax\n");
         } else if (std.mem.eql(u8, op_name, "eq") or std.mem.eql(u8, op_name, "ne") or

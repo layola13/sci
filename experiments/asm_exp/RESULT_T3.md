@@ -6,10 +6,9 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t3_bitcast_int_widths | rosetta-int | 43.782 | OK | rc=0 (exp 0) out=b'343\n' (exp b'343\n') |
-| t3_bitcast_f32 | rosetta-int | 48.279 | OK | rc=0 (exp 0) out=b'402\n' (exp b'402\n') |
-| t3_sitofp_f32 | rosetta-int | 52.966 | OK | rc=0 (exp 0) out=b'400\n' (exp b'400\n') |
-| t3_u64_immediates | rosetta-int | 53.085 | OK | rc=0 (exp 0) out=b'344\n' (exp b'344\n') |
+| t3_lshr_u32 | rosetta-int | 70.864 | OK | rc=0 (exp 0) out=b'347\n' (exp b'347\n') |
+| t2_shifts | right-shifts | 56.927 | OK | rc=36 (exp 36) out=b'25,-4,15,\n' (exp b'25,-4,15,\n') |
+| t3_shr_signedness | rosetta-int | 52.483 | OK | rc=0 (exp 0) out=b'390\n' (exp b'390\n') |
 
 本容器 T2 基线约 34–56 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 全量结果见 RESULT_T2.md。
