@@ -50,9 +50,43 @@ fn isIdentChar(c: u8) bool {
 }
 
 fn stripComment(raw: []const u8) []const u8 {
-    var line = std.mem.trim(u8, raw, " \t\r");
-    if (std.mem.indexOf(u8, line, "//")) |i| line = std.mem.trimEnd(u8, line[0..i], " \t");
+    const line = std.mem.trim(u8, raw, " \t\r");
+    // `//` inside a string literal is data, not a comment: real corpora use
+    // utf8:"http://host/path" and utf8:"foo//./bar" (rosetta 301, std_path).
+    var i: usize = 0;
+    var quoted = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (quoted) {
+            if (c == '\\' and i + 1 < line.len) {
+                i += 2;
+                continue;
+            }
+            if (c == '"') quoted = false;
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == '/' and i + 1 < line.len and line[i + 1] == '/') {
+            return std.mem.trimEnd(u8, line[0..i], " \t");
+        }
+        i += 1;
+    }
     return line;
+}
+
+test "stripComment keeps // inside string literals and strips real comments" {
+    try std.testing.expectEqualStrings(
+        "@const URL = utf8:\"http://host/path\"",
+        stripComment("  @const URL = utf8:\"http://host/path\"  "),
+    );
+    try std.testing.expectEqualStrings(
+        "@const P = utf8:\"foo//./bar\"",
+        stripComment("@const P = utf8:\"foo//./bar\" // trailing"),
+    );
+    try std.testing.expectEqualStrings("a = add 1, 2", stripComment("  a = add 1, 2 // note"));
+    try std.testing.expectEqualStrings(
+        "@const E = utf8:\"a\\\"//b\"",
+        stripComment("@const E = utf8:\"a\\\"//b\" // note"),
+    );
 }
 
 /// InstKind.br is the bare token `br`; a word boundary is required so names

@@ -5,5 +5,5 @@
 
 | 语料 | 构造 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t5_dyn_stack | e3-dynamic-stack | 87.497 | OK | rc=0 (exp 0) out=b'11\n22\n33\n' (exp b'11\n22\n33\n') |
-| t5_many_args | sysv-7plus-args | 70.720 | OK | rc=0 (exp 0) out=b'28\n36\n' (exp b'28\n36\n') |
+| t5_dyn_stack | e3-dynamic-stack | 63.144 | OK | rc=0 (exp 0) out=b'11\n22\n33\n' (exp b'11\n22\n33\n') |
+| t5_many_args | sysv-7plus-args | 78.462 | OK | rc=0 (exp 0) out=b'28\n36\n' (exp b'28\n36\n') |
