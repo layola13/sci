@@ -19,6 +19,7 @@
 | t4_panic_msg | panic-msg | 44.902 | OK | rc=73 (exp 73) out=b'T4PANIC\n' (exp b'T4PANIC\n') |
 | t4_rawcast | raw-cast | 48.011 | OK | rc=0 (exp 0) out=b'37,\n' (exp b'37,\n') |
 | t4_stack_size | stack-alloc-size | 45.154 | OK | rc=0 (exp 0) out=b'33,999,7,\n' (exp b'33,999,7,\n') |
+| t4_stmt_forms | stmt-forms | 42.316 | OK | rc=0 (exp 0) out=b'4,\n' (exp b'4,\n') |
 | t4_transfer | transfer | 61.481 | OK | rc=0 (exp 0) out=b'11,\n' (exp b'11,\n') |
 | t4_variadic | va-start/arg/end | 82.715 | OK | rc=0 (exp 0) out=b'0,0,\n' (exp b'0,0,\n') |
 | t4_widths | prim-widths | 57.086 | OK | rc=0 (exp 0) out=b'0,777,286331153,1,\n' (exp b'0,777,286331153,1,\n') |

@@ -995,9 +995,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         }
         if (std.mem.startsWith(u8, line, "va_start") or
             std.mem.startsWith(u8, line, "va_arg") or
-            std.mem.startsWith(u8, line, "va_end"))
+            std.mem.startsWith(u8, line, "va_end") or
+            std.mem.startsWith(u8, line, "early_return ") or
+            std.mem.startsWith(u8, line, "native "))
         {
-            // Statement-form variadic ops: no machine code (see stub note above).
+            // Statement forms of variadic / early_return / native InstKinds:
+            // flattened wire or annotation values with no standalone machine
+            // effect. Their assignment forms are handled above.
             continue;
         }
         if (std.mem.startsWith(u8, line, "transfer ")) {

@@ -1,0 +1,26 @@
+// T4 form: statement (no-dest) spellings of InstKind.early_return and native.
+// Flattened SA may carry these as standalone annotations; the emitter must
+// not reject them with UnsupportedLine. No standalone machine effect.
+// Expected stdout: 4,
+// Expected exit code: 0.
+
+@import "sa_std/io/print.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    x = 4
+    early_return 5
+    native x
+    call @show(x)
+    call @sa_print_bytes(&NL, 1)
+    return 0
