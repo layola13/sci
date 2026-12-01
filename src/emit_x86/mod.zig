@@ -318,7 +318,20 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
         return;
     }
     try evalOperand(writer, func, parseOperand(operand), "rax");
-    if (std.mem.eql(u8, kind, "inext") or std.mem.eql(u8, kind, "trunc"))
+    if (std.mem.eql(u8, kind, "trunc")) {
+        if (std.mem.eql(u8, target, "i8"))
+            try writer.writeAll("    movsbq %al, %rax\n")
+        else if (std.mem.eql(u8, target, "u8"))
+            try writer.writeAll("    movzbl %al, %eax\n")
+        else if (std.mem.eql(u8, target, "i16"))
+            try writer.writeAll("    movswq %ax, %rax\n")
+        else if (std.mem.eql(u8, target, "u16"))
+            try writer.writeAll("    movzwl %ax, %eax\n")
+        else if (std.mem.eql(u8, target, "i32"))
+            try writer.writeAll("    movslq %eax, %rax\n")
+        else if (std.mem.eql(u8, target, "u32"))
+            try writer.writeAll("    movl %eax, %eax\n");
+    } else if (std.mem.eql(u8, kind, "inext"))
         try writer.writeAll("    movslq %eax, %rax\n")
     else if (std.mem.eql(u8, kind, "zext"))
         try writer.writeAll("    movl %eax, %eax\n");
