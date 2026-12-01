@@ -232,7 +232,24 @@ fn emitFloatBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
     try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
 }
 
-fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []const u8, operand: []const u8) !void {
+fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []const u8, operand: []const u8, target: []const u8) !void {
+    // f32 bitcasts reinterpret the 32-bit pattern and keep the SA f64
+    // register shape by widening; the reverse narrows before extracting.
+    if (std.mem.eql(u8, kind, "bitcast") and std.mem.eql(u8, target, "f32")) {
+        try evalOperand(writer, func, parseOperand(operand), "rax");
+        try writer.writeAll("    movd %eax, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+        try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+        return;
+    }
+    if (std.mem.eql(u8, kind, "bitcast") and
+        (std.mem.eql(u8, target, "i32") or std.mem.eql(u8, target, "u32")))
+    {
+        try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+        try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    movd %xmm0, %eax\n");
+        try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");
+        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+        return;
+    }
     try evalOperand(writer, func, parseOperand(operand), "rax");
     if (std.mem.eql(u8, kind, "inext") or std.mem.eql(u8, kind, "trunc"))
         try writer.writeAll("    movslq %eax, %rax\n")
@@ -611,8 +628,12 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             for (unary_kinds) |kind| {
                 if (!std.mem.startsWith(u8, rhs, kind) or rhs.len <= kind.len or rhs[kind.len] != ' ') continue;
                 var operand = std.mem.trim(u8, rhs[kind.len..], " \t");
-                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
-                try emitUnaryKind(writer, func, dest, kind, operand);
+                var target: []const u8 = "";
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| {
+                    target = firstWord(std.mem.trim(u8, operand[as_idx + 4 ..], " \t"));
+                    operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                }
+                try emitUnaryKind(writer, func, dest, kind, operand, target);
                 handled_unary = true;
                 break;
             }
@@ -1136,6 +1157,26 @@ test "emits fptrunc rounding and all fcmp predicates" {
     const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits width-aware f32 bitcasts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    bits = 1065353216 as i32
+        \\    f = bitcast bits as f32
+        \\    back = bitcast f as i32
+        \\    return back
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movd %eax, %xmm0\n    cvtss2sd %xmm0, %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cvtsd2ss %xmm0, %xmm0\n    movd %xmm0, %eax") != null);
 }
 
 test "emits fpext as a float-domain widen" {
