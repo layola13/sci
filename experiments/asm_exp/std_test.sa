@@ -29,6 +29,8 @@ L_ENTRY:
     EXPAND ARC_GET tmp_2, barrier
     !tmp_2
     !tmp_0
+    %tmp_3 = add tmp_1, 0
+    !%tmp_3
     !barrier
     return tmp_1
 
@@ -41,5 +43,5 @@ L_ENTRY:
 L_ENTRY:
     result = call @sla__barrier_release_count()
     call @sa_print_i64(result)
-    call @sa_print_bytes(&NL, 1)
+    call @sa_print_bytes(&%NL, 1)
     return result

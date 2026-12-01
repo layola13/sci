@@ -53,6 +53,15 @@ fn expandDest(line: []const u8) ?[]const u8 {
     return if (dest.len > 0) dest else null;
 }
 
+fn isMacroDecl(line: []const u8) bool {
+    return std.mem.startsWith(u8, line, "[MACRO]") or std.mem.startsWith(u8, line, "[END_MACRO]");
+}
+
+fn plainName(name: []const u8) []const u8 {
+    if (name.len > 1 and name[0] == '%') return name[1..];
+    return name;
+}
+
 fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_list.Managed([]const u8) {
     var list = std.array_list.Managed([]const u8).init(allocator);
     var it = std.mem.splitScalar(u8, text, ',');
@@ -78,7 +87,7 @@ fn parseOperand(tok_in: []const u8) Operand {
 
 fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
-    if (line.len == 0 or isOwnershipMarker(line) or std.mem.endsWith(u8, line, ":")) return;
+    if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
     if (expandDest(line)) |dest| {
         if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
         return;
@@ -139,7 +148,7 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
     switch (op) {
         .imm => |v| try encoder.line(writer, "    movq ${d}, %{s}", .{ v, reg }),
         .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
-        .addr => |name| try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ name, reg }),
+        .addr => |name| try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ plainName(name), reg }),
         .slot => |s| {
             if (s.off == 0)
                 try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(s.name), reg })
@@ -232,7 +241,7 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         if (i >= argregs.len) return error.TooManyArgs;
         try evalOperand(writer, func, parseOperand(arg), argregs[i]);
     }
-    try encoder.line(writer, "    call {s}", .{callee});
+    try encoder.line(writer, "    call {s}", .{plainName(callee)});
     if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
 }
 
@@ -248,7 +257,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     }
     for (func.body.items) |raw| {
         const line = stripComment(raw);
-        if (line.len == 0 or isOwnershipMarker(line)) continue;
+        if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
         if (expandDest(line) != null) continue;
         if (std.mem.endsWith(u8, line, ":")) {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
@@ -479,6 +488,30 @@ test "emits a minimal integer program" {
     try emitSource(allocator, src, &aw.writer);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "addq %rcx, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "_start:") != null);
+}
+
+test "treats % registers as slots and strips % from symbol addresses" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@const NL = utf8:"\n"
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    [MACRO] FILL %dst, %val
+        \\    %tmp_0 = add 7, 5
+        \\    !%tmp_0
+        \\    call @sa_print_bytes(&%NL, 1)
+        \\    return %tmp_0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq NL(%rip), %rsi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "%tmp_0") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "[MACRO]") == null);
 }
 
 test "ignores EXPAND macro-prefix calls but reserves their dest slot" {
