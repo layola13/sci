@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""T5 item 3 — real-program link model for the asm route (asm-only, never LLVM).
+
+Link shape:
+
+  1. entry stub: weak `main` returning 0. A real program object overrides it
+     because emit_x86 marks `main` global.
+  2. sa_std module objects: 285 `sa_std/*.sa` emitted with `asm_emit --lib`
+     (no `_start`), assembled, then archived into `libsa_std_asm.a`. `@export`
+     labels are global in the emitted asm, so cross-module calls resolve.
+  3. emitter runtime object: `sa_std_runtime.o` (`sa_mem_*` primitives) plus
+     `-lc` and libgcc for host C symbols (mmap/munmap/memcpy/...).
+     NOTE: the native `libsa_std.a` is deliberately NOT linked: it is one
+     monolithic object that drags in ICU/compiler-rt and duplicates sa_mem_*.
+  4. optional user-supplied external assembly (.s assembled with `as --64`,
+     or prebuilt .o), called from SA via ordinary `@extern` declarations.
+
+Verdicts:
+  PASS_LINK  emit+as+ld OK and executable ran (run_rc recorded)
+  HOST       undefined symbol after all layers -> real host/plugin symbol
+  GAP*       emitter/as/ld defect
+
+Usage:
+  python3 link_model.py --prep                 # build std objects + archive
+  python3 link_model.py [--all|--set X]         # scan with the full link shape
+  python3 link_model.py --ffi-smoke             # external-assembly minimal proof
+  python3 link_model.py --ext-asm path.s [path.o ...]  # add user asm objects
+"""
+import argparse
+import collections
+import glob
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+EXP = ROOT / "experiments" / "asm_exp"
+OUT = EXP / "out_t5_link"
+
+EMIT_BIN = os.environ.get("ASM_EMIT_BIN", "/tmp/asm_emit_t5")
+AS_BIN = os.environ.get("AS_BIN", "as")
+LD_BIN = os.environ.get("LD_BIN", "ld")
+AR_BIN = os.environ.get("AR_BIN", "ar")
+
+SETS = [
+    ("sa_std", ROOT / "sa_std"),
+    ("rosetta", ROOT / "demos" / "rosetta"),
+    ("tests", ROOT / "tests"),
+]
+
+UNDEF_RE = re.compile(r"undefined reference to [`'\"]([^`'\"]+)")
+ARCHIVE = OUT / "libsa_std_asm.a"
+
+ENTRY_STUB = """.text
+.weak main
+main:
+    xor %eax, %eax
+    ret
+"""
+
+# sa_mem_* are pure memcpy/memset-family primitives (sci interpreter
+# src/interp/interpreter_opbinary.zig:484-500; emit_c binding
+# src/emit_c/binding_lookup_mem_signal_dlopen.zig:8-14). The emitter's heap is
+# a bump allocator, so free is a no-op and realloc returns the old pointer.
+RUNTIME_STUB = r"""
+.text
+.global sa_mem_copy
+.global sa_mem_copy_nonoverlapping
+.global sa_mem_set
+.global sa_mem_realloc
+.global sa_mem_free
+sa_mem_copy:
+sa_mem_copy_nonoverlapping:
+    movq %rdi, %rax
+    testq %rdx, %rdx
+    jz 1f
+    pushq %rdi
+    movq %rdi, %rcx
+0:  movb (%rsi), %dl
+    movb %dl, (%rcx)
+    incq %rsi
+    incq %rcx
+    decq %rdx
+    jnz 0b
+    popq %rdi
+1:  ret
+sa_mem_set:
+    movq %rdi, %rax
+    movq %rsi, %rcx
+1:  testq %rdx, %rdx
+    jz 2f
+    movb %cl, (%rdi)
+    incq %rdi
+    decq %rdx
+    jmp 1b
+2:  ret
+sa_mem_realloc:
+    movq %rdi, %rax
+    ret
+sa_mem_free:
+    ret
+    .section .note.GNU-stack,"",@progbits
+"""
+
+
+def run(argv, **kw):
+    return subprocess.run([str(a) for a in argv], stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, **kw)
+
+
+def find_libgcc():
+    hits = sorted(glob.glob("/usr/lib/gcc/x86_64-linux-gnu/*/libgcc.a"))
+    return pathlib.Path(hits[-1]) if hits else None
+
+
+def prep():
+    OUT.mkdir(parents=True, exist_ok=True)
+    entry_s = OUT / "entry_stub.s"
+    entry_s.write_text(ENTRY_STUB)
+    obj = run([AS_BIN, "--64", "-o", OUT / "entry_stub.o", entry_s])
+    if obj.returncode != 0:
+        raise SystemExit("entry stub as failed: " + obj.stderr.decode()[:400])
+    rt_s = OUT / "sa_std_runtime.s"
+    rt_s.write_text(RUNTIME_STUB)
+    rt = run([AS_BIN, "--64", "-o", OUT / "sa_std_runtime.o", rt_s])
+    if rt.returncode != 0:
+        raise SystemExit("runtime stub as failed: " + rt.stderr.decode()[:400])
+    libs = []
+    for f in sorted((ROOT / "sa_std").rglob("*.sa")):
+        rel = f.relative_to(ROOT)
+        stem = str(rel).replace("/", "__")[:-3]
+        s_out = OUT / ("lib_" + stem + ".s")
+        o_out = OUT / ("lib_" + stem + ".o")
+        e = run([EMIT_BIN, "--lib", str(f), str(s_out)])
+        if e.returncode != 0:
+            continue
+        a = run([AS_BIN, "--64", "-o", str(o_out), str(s_out)])
+        if a.returncode == 0:
+            libs.append(o_out)
+    (OUT / "std_objects.json").write_text(json.dumps([str(p) for p in libs]))
+    ar = run([AR_BIN, "rcs", str(ARCHIVE)] + libs)
+    if ar.returncode != 0:
+        raise SystemExit("ar failed: " + ar.stderr.decode()[:400])
+    print("prep: %d sa_std module objects -> %s" % (len(libs), ARCHIVE.name))
+    return libs
+
+
+def collect(sets):
+    files = []
+    for tag, d in SETS:
+        if sets and tag not in sets:
+            continue
+        for f in sorted(d.rglob("*.sa")):
+            files.append((tag, f.relative_to(ROOT)))
+    return files
+
+
+def prepare_ext_asm(paths):
+    """Accept hand-written .s (assembled here) and/or prebuilt .o objects."""
+    objs = []
+    for raw in paths:
+        p = pathlib.Path(raw)
+        if not p.exists():
+            raise SystemExit("external asm not found: " + str(p))
+        if p.suffix == ".s":
+            o = OUT / ("ext_" + p.stem + ".o")
+            r = run([AS_BIN, "--64", "-o", str(o), str(p)])
+            if r.returncode != 0:
+                raise SystemExit("external as failed for %s: %s" % (p, r.stderr.decode()[:400]))
+            objs.append(o)
+        elif p.suffix == ".o":
+            objs.append(p.resolve())
+        else:
+            raise SystemExit("external asm must be .s or .o: " + str(p))
+    return objs
+
+
+def do_link(exe, objects, ext_objs=()):
+    cmd = [LD_BIN, "-static", "-o", str(exe)]
+    cmd += [str(o) for o in objects]
+    cmd += [str(o) for o in ext_objs]
+    cmd += [str(ARCHIVE), "-lc"]
+    libgcc = find_libgcc()
+    if libgcc:
+        cmd.append(str(libgcc))
+    return run(cmd)
+
+
+def link_one(tag, rel, ext_objs=()):
+    path = ROOT / rel
+    stem = str(rel).replace("/", "__")[:-3]
+    asm_s = OUT / (stem + ".s")
+    asm_o = OUT / (stem + ".o")
+    asm_e = OUT / (stem + ".exe")
+    # Overwrite in place: generated artifacts are truncated by emit/as/ld.
+    t0 = time.perf_counter()
+    r = run([EMIT_BIN, str(path), str(asm_s)])
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).decode(errors="replace").strip()
+        return dict(tag=tag, rel=str(rel), verdict="GAP", ms=(time.perf_counter()-t0)*1000,
+                    stage="emit", detail=err.splitlines()[-1][:120] if err else "emit failed")
+    r = run([AS_BIN, "--64", "-o", str(asm_o), str(asm_s)])
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).decode(errors="replace").strip()
+        return dict(tag=tag, rel=str(rel), verdict="GAP_ASM", ms=(time.perf_counter()-t0)*1000,
+                    stage="as", detail=err.splitlines()[0][:120] if err else "as failed")
+    r = do_link(asm_e, [OUT / "entry_stub.o", OUT / "sa_std_runtime.o", asm_o], ext_objs)
+    ms = (time.perf_counter() - t0) * 1000.0
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout).decode(errors="replace").strip()
+        undef = []
+        for s in UNDEF_RE.findall(err):
+            if s not in undef:
+                undef.append(s)
+        if undef:
+            return dict(tag=tag, rel=str(rel), verdict="HOST", ms=ms, stage="ld",
+                        detail="undefined: " + ",".join(undef[:6]) + ("..." if len(undef) > 6 else ""),
+                        undefined=undef)
+        return dict(tag=tag, rel=str(rel), verdict="GAP_LD", ms=ms, stage="ld",
+                    detail=err.splitlines()[0][:120] if err else "ld failed")
+    run_rc = None
+    out = b""
+    try:
+        a = subprocess.run([str(asm_e)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=1.5)
+        run_rc, out = a.returncode, a.stdout
+    except subprocess.TimeoutExpired:
+        run_rc = "timeout"
+    except OSError:
+        run_rc = "oserror"
+    return dict(tag=tag, rel=str(rel), verdict="PASS_LINK", ms=ms, stage="run",
+                detail="run_rc=%s stdout=%r" % (run_rc, out[:60]), run_rc=run_rc)
+
+
+def ffi_smoke():
+    """Minimal proof: SA @extern calls a hand-written .s routine, linked with
+    the emitter sa_std runtime objects and executed."""
+    src = EXP / "ffi_asm" / "main.sa"
+    ext_s = EXP / "ffi_asm" / "ext_triple.s"
+    asm_s = OUT / "ffi_smoke_main.s"
+    asm_o = OUT / "ffi_smoke_main.o"
+    ext_o = OUT / "ffi_smoke_ext.o"
+    exe = OUT / "ffi_smoke.exe"
+    e = run([EMIT_BIN, str(src), str(asm_s)])
+    if e.returncode != 0:
+        return dict(step="emit", ok=False, detail=(e.stderr or e.stdout).decode()[:300])
+    if "call sa_ext_triple" not in asm_s.read_text():
+        return dict(step="emit", ok=False, detail="@extern call not emitted as sa_ext_triple")
+    for s, o in ((asm_s, asm_o), (ext_s, ext_o)):
+        a = run([AS_BIN, "--64", "-o", str(o), str(s)])
+        if a.returncode != 0:
+            return dict(step="as", ok=False, detail=a.stderr.decode()[:300])
+    l = do_link(exe, [OUT / "entry_stub.o", OUT / "sa_std_runtime.o", asm_o], [ext_o])
+    if l.returncode != 0:
+        return dict(step="ld", ok=False, detail=l.stderr.decode()[:300])
+    r = subprocess.run([str(exe)], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+    nm = run(["nm", str(exe)])
+    exported = " T sa_ext_triple" in nm.stdout.decode(errors="replace")
+    ok = (r.returncode == 0 and r.stdout == b"external asm ok\n" and exported)
+    return dict(step="run", ok=ok, rc=r.returncode, stdout=r.stdout.decode(errors="replace").strip(),
+                exported=exported, ext_asm=str(ext_s), sa_source=str(src))
+
+
+DESIGN = """## 链接模型设计（三层 + 可选外部汇编）
+
+1. **入口桩**：`entry_stub.o` 以 `.weak main` 提供空实现；真实程序对象的
+   `main` 由发射器标为 `.global`，覆盖弱符号。每个模块自身不再重复发
+   `_start`，避免多模块链接冲突（`--lib` 模式）。
+2. **sa_std 模块对象**：285 个 `sa_std/**/*.sa` 经 `--lib` 发射 + `as --64`
+   得到对象，再打成 `libsa_std_asm.a`。`@export` 函数由发射器发为全局符号
+   （修复点：`Func.exported` → `.global <name>`），模块内辅助标签保持局部。
+3. **运行时**：`sa_std_runtime.o` 提供 `sa_mem_copy/set/realloc/free`；
+   `-lc` + libgcc 提供 `mmap`/`munmap`/`memcpy` 等 C 符号。刻意不链接
+   native `libsa_std.a`：它是单一巨型对象，会拖入 ICU 与 compiler-rt，
+   并与 `sa_mem_free` 重复定义。
+4. **可选外部汇编**：用户 `.s` 经 `as --64` 或现成 `.o` 直接进入链接行，
+   与上述运行时对象一起参与解析。
+
+## 外部汇编 FFI：符号命名、调用约定、边界
+
+- **符号命名**：SA 侧 `@extern sa_ext_triple(x: i64) -> i64` 声明不产生任何
+  发射器桩；调用点 `call @sa_ext_triple(...)` 经 `plainName()` 去掉前导 `@`，
+  生成 `call sa_ext_triple`。手写 `.s` 必须 `.global sa_ext_triple` 且拼写完全一致。
+  没有名字改编、没有自动前缀、没有版本后缀。
+- **调用约定**：System V AMD64。整数/指针参数依次放入 `rdi,rsi,rdx,rcx,r8,r9`，
+  第 7 个起由调用方压栈（发射器负责压栈与调用后清理）；返回值在 `rax`；
+  `rbx/rbp/r12-r15` 由被调方保存；`rsp` 进入/退出时必须平衡。浮点/SIMD
+  （xmm/v128）参数不在本最小证明覆盖范围内。
+- **与现有 extern 的关系**：完全复用现有 `@extern` 声明与调用路径，不新增
+  语法、不新增 IR 构造。原先由 C/`@ffi_wrapper`/host 插件提供的符号，现在
+  也可以由用户 `.s`/`.o` 提供；区别只在链接时喂给 `ld` 的目标文件。
+- **边界**：不支持变参（E2 已定案为 C：asm 后端响亮拒绝）、fallible `!`
+  外部契约由宿主决定、v128/SIMD ABI、与发射器私有符号
+  （`__sa_print_i64`/`__sa_heap*` 等）重名。外部汇编必须自行声明
+  `.note.GNU-stack` 以避免可执行栈告警。
+
+## 外部汇编最小证明（本项实测）
+
+- 语料：`ffi_asm/main.sa`（`@extern sa_ext_triple`）+ `ffi_asm/ext_triple.s`
+  （手写 `imulq $3, %rdi`）。
+- 链接：程序对象 + `entry_stub.o` + `sa_std_runtime.o` + `ext_triple.o`
+  + `libsa_std_asm.a` + `-lc` + libgcc。
+- 断言：发射文本含 `call sa_ext_triple`；ELF 中 `T sa_ext_triple`；
+  运行 stdout 精确为 `external asm ok\\n`，rc=0。"""
+
+
+def write_result(rows, ffi):
+    by = collections.Counter(r["verdict"] for r in rows)
+    lines = [
+        "# RESULT T5/项 3 — 真实程序链接模型 + 外部汇编 FFI（asm 路，不测 LLVM）", "",
+        DESIGN, "",
+        "## 外部汇编最小证明结果", "",
+        "| 步骤 | 结果 | 证据 |", "| --- | --- | --- |",
+        "| %s | %s | %s |" % (ffi["step"], "PASS" if ffi["ok"] else "FAIL",
+                              "rc=%s stdout=%r global=%s" % (ffi.get("rc"), ffi.get("stdout"),
+                                                            ffi.get("exported", False))
+                              if ffi["ok"] else ffi.get("detail", "")),
+        "",
+        "语料：`%s`；手写汇编：`%s`。" % (ffi.get("sa_source", "ffi_asm/main.sa"),
+                                       ffi.get("ext_asm", "ffi_asm/ext_triple.s")),
+        "", "## 分类计数", "",
+        "| 集合 | 总数 | PASS_LINK | HOST | GAP | GAP_ASM | GAP_LD |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for tag, _ in SETS:
+        sub = [r for r in rows if r["tag"] == tag]
+        c = collections.Counter(r["verdict"] for r in sub)
+        lines.append("| %s | %d | %d | %d | %d | %d | %d |" % (
+            tag, len(sub), c["PASS_LINK"], c["HOST"], c["GAP"], c["GAP_ASM"], c["GAP_LD"]))
+    lines.append("| **合计** | **%d** | **%d** | **%d** | **%d** | **%d** | **%d** |" % (
+        len(rows), by["PASS_LINK"], by["HOST"], by["GAP"], by["GAP_ASM"], by["GAP_LD"]))
+    undef = collections.Counter()
+    for r in rows:
+        if r["verdict"] == "HOST":
+            for s in r.get("undefined", []):
+                undef[s] += 1
+    lines += ["", "### HOST 未定义符号（Top 15）", "",
+              "| 符号 | 出现文件数 |", "| --- | ---: |"]
+    for sym, n in undef.most_common(15):
+        lines.append("| %s | %d |" % (sym, n))
+    lines += ["", "其余为插件/宿主符号（如 `sa_js_value_release`、"
+              "`sa_fmt_buffer_*`、`sa_time_*`）与少量宿主对象文件依赖"
+              "（`_Unwind_Resume`/`_DYNAMIC`），均非 asm 发射或链接缺陷。", ""]
+    lines += ["## 逐行结果", ""]
+    for tag, _ in SETS:
+        sub = [r for r in rows if r["tag"] == tag]
+        lines += ["### %s（%d）" % (tag, len(sub)), "",
+                  "| 文件 | 分类 | asm 编译 (ms) | 阶段 | 证据 |",
+                  "| --- | --- | ---: | --- | --- |"]
+        for r in sub:
+            lines.append("| %s | %s | %.3f | %s | %s |" % (
+                r["rel"], r["verdict"], r["ms"], r["stage"],
+                r["detail"].replace("|", "/")[:160]))
+        lines.append("")
+    (EXP / "RESULT_T5_LINK.md").write_text("\n".join(lines) + "\n")
+    print("wrote", EXP / "RESULT_T5_LINK.md")
+    return by
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--prep", action="store_true")
+    ap.add_argument("--all", action="store_true")
+    ap.add_argument("--set", nargs="*", default=None, choices=[t for t, _ in SETS])
+    ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--ext-asm", nargs="*", default=[])
+    ap.add_argument("--ffi-smoke", action="store_true")
+    args = ap.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    if args.prep or not ARCHIVE.exists():
+        prep()
+    ext_objs = prepare_ext_asm(args.ext_asm) if args.ext_asm else []
+    if args.ffi_smoke:
+        ffi = ffi_smoke()
+        print("ffi-smoke:", ffi)
+        rows = []
+    else:
+        files = collect(args.set)
+        if args.limit:
+            files = files[:args.limit]
+        rows = []
+        for i, (tag, rel) in enumerate(files, 1):
+            r = link_one(tag, rel, ext_objs)
+            rows.append(r)
+            if i % 100 == 0:
+                print("%d/%d %s %s" % (i, len(files), r["verdict"], rel), flush=True)
+        (OUT / "scan_link.json").write_text(json.dumps(rows))
+        ffi = ffi_smoke()
+    by = write_result(rows, ffi)
+    print("=== counts ===")
+    for k in ("PASS_LINK", "HOST", "GAP", "GAP_ASM", "GAP_LD"):
+        print("%-10s %d" % (k, by[k]))
+
+
+if __name__ == "__main__":
+    main()

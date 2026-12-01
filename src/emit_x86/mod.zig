@@ -13,6 +13,8 @@ const Operand = union(enum) {
 
 const Func = struct {
     name: []const u8,
+    /// `@export <name>` — this label must be visible to other link units.
+    exported: bool = false,
     fallible: bool = false,
     rmw_seq: usize = 0,
     ui_seq: usize = 0,
@@ -250,8 +252,10 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             // Declaration-kind prefixes are not part of the symbol name
             // (ebnf_cn.md:20-24). @extern without a trailing ':' is ignored.
             const prefixes = [_][]const u8{ "export ", "ffi_wrapper ", "test ", "gpu ", "extern " };
+            var exported = false;
             for (prefixes) |p| {
                 if (std.mem.startsWith(u8, head, p)) {
+                    exported = std.mem.eql(u8, p, "export ");
                     head = std.mem.trim(u8, head[p.len..], " \t");
                     break;
                 }
@@ -276,6 +280,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             }
             current = .{
                 .name = name,
+                .exported = exported,
                 .fallible = std.mem.endsWith(u8, std.mem.trimEnd(u8, line, ":"), "!"),
                 .params = params,
                 .body = std.array_list.Managed([]const u8).init(allocator),
@@ -1389,7 +1394,17 @@ fn expandDefs(allocator: std.mem.Allocator, source: []const u8, defs: *std.Strin
     return out.items;
 }
 
+/// Default entry behavior: emit the `.global _start / call main` stub so a
+/// single module links as a standalone static executable (T2–T5 harness).
 pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
+    return emitSourceEx(allocator, source, writer, true);
+}
+
+/// Link-model variant. When `emit_start` is false the `_start` stub is omitted
+/// so several module objects can be linked together with a single entry stub
+/// (see experiments/asm_exp/link_model.py). Function labels and `@export`
+/// symbols keep their normal global visibility.
+pub fn emitSourceEx(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer, emit_start: bool) !void {
     var macros = try collectMacros(allocator, source);
     var seq: usize = 0;
     const expanded_source = if (macros.count() == 0) source else try expandMacros(allocator, source, &macros, &seq);
@@ -1461,7 +1476,15 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         try writer.writeAll("    .text\n");
     }
     try writer.writeAll("    .section .text\n");
-    try writer.writeAll(".global _start\n_start:\n    call main\n    movl %eax, %edi\n    movq $60, %rax\n    syscall\n");
+    if (emit_start)
+        try writer.writeAll(".global _start\n_start:\n    call main\n    movl %eax, %edi\n    movq $60, %rax\n    syscall\n");
+    // Cross-link-unit visibility: `@export` labels are the module ABI and
+    // `main` must override the weak entry stub in a multi-object link.
+    // All helper labels (including `main_L_*`) stay local on purpose.
+    for (funcs.items) |*func| {
+        if (func.exported or std.mem.eql(u8, func.name, "main"))
+            try writer.print("    .global {s}\n", .{func.name});
+    }
     for (funcs.items) |*func| {
         if (std.mem.eql(u8, func.name, "sa_print_i64")) continue;
         try emitFunction(writer, func);

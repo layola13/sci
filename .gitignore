@@ -127,4 +127,5 @@ cxu.code-workspace
 /experiments/asm_exp/out/
 /experiments/asm_exp/out_asm/
 /experiments/asm_exp/out_t5/
+/experiments/asm_exp/out_t5_link/
 /experiments/asm_exp/__pycache__/
