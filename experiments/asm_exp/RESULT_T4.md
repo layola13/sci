@@ -10,6 +10,7 @@
 | t4_borrow | borrow | 45.571 | OK | rc=0 (exp 0) out=b'42,7,42,\n' (exp b'42,7,42,\n') |
 | t4_def | #def | 63.111 | OK | rc=0 (exp 0) out=b'7,35,10,\n' (exp b'7,35,10,\n') |
 | t4_early_return | early-return | 73.772 | OK | rc=0 (exp 0) out=b'9,6,\n' (exp b'9,6,\n') |
+| t4_loc | #loc | 78.626 | OK | rc=0 (exp 0) out=b'5,\n' (exp b'5,\n') |
 | t4_native | native-asm | 41.776 | OK | rc=0 (exp 0) out=b'1,42,\n' (exp b'1,42,\n') |
 | t4_panic_msg | panic-msg | 44.902 | OK | rc=73 (exp 73) out=b'T4PANIC\n' (exp b'T4PANIC\n') |
 | t4_rawcast | raw-cast | 48.011 | OK | rc=0 (exp 0) out=b'37,\n' (exp b'37,\n') |

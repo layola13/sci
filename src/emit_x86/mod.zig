@@ -523,6 +523,10 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     for (func.body.items) |raw| {
         const line = stripComment(raw);
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
+        if (std.mem.startsWith(u8, line, "#loc ") or std.mem.startsWith(u8, line, "#")) {
+            // Preprocessor location markers / leftover #def lines: metadata only.
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "EXPAND STR_FROM_CONST ")) {
             const args = try splitOperandList(line["EXPAND STR_FROM_CONST ".len..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;

@@ -23,6 +23,7 @@ T4 = {
     "t4_native": ("programs/t4_native.sa", 0, b"1,42,\n", "native-asm"),
     "t4_variadic": ("programs/t4_variadic.sa", 0, b"0,0,\n", "va-start/arg/end"),
     "t4_def": ("programs/t4_def.sa", 0, b"7,35,10,\n", "#def"),
+    "t4_loc": ("programs/t4_loc.sa", 0, b"5,\n", "#loc"),
 }
 
 ALL = dict(CORPORA)
