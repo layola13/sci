@@ -19,6 +19,7 @@ T4 = {
     "t4_rawcast": ("programs/t4_rawcast.sa", 0, b"37,\n", "raw-cast"),
     "t4_panic_msg": ("programs/t4_panic_msg.sa", 73, b"T4PANIC\n", "panic-msg"),
     "t4_early_return": ("programs/t4_early_return.sa", 0, b"9,6,\n", "early-return"),
+    "t4_transfer": ("programs/t4_transfer.sa", 0, b"11,\n", "transfer"),
 }
 
 ALL = dict(CORPORA)

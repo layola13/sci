@@ -11,6 +11,7 @@
 | t4_early_return | early-return | 73.772 | OK | rc=0 (exp 0) out=b'9,6,\n' (exp b'9,6,\n') |
 | t4_panic_msg | panic-msg | 44.902 | OK | rc=73 (exp 73) out=b'T4PANIC\n' (exp b'T4PANIC\n') |
 | t4_rawcast | raw-cast | 48.011 | OK | rc=0 (exp 0) out=b'37,\n' (exp b'37,\n') |
+| t4_transfer | transfer | 61.481 | OK | rc=0 (exp 0) out=b'11,\n' (exp b'11,\n') |
 
 本容器 T2/T3 基线约 34–100 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 见 RESULT_T2.md，T3 见 RESULT_T3.md。

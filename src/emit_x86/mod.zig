@@ -918,6 +918,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try emitIndirectCall(writer, func, null, line[14..]);
             continue;
         }
+        if (std.mem.startsWith(u8, line, "transfer ")) {
+            // Ownership-transfer annotation: the preceding store already
+            // moved the bytes; the Referee consumed the semantic fact.
+            // Runtime no-op (interp/interpreter_execfunction.zig:328,
+            // emit_c/linear.zig:442).
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "fence ")) {
             try writer.writeAll("    mfence\n");
             continue;
