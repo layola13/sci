@@ -24,6 +24,7 @@ T4 = {
     "t4_variadic": ("programs/t4_variadic.sa", 0, b"0,0,\n", "va-start/arg/end"),
     "t4_def": ("programs/t4_def.sa", 0, b"7,35,10,\n", "#def"),
     "t4_loc": ("programs/t4_loc.sa", 0, b"5,\n", "#loc"),
+    "t4_decl_heads": ("programs/t4_decl_heads.sa", 0, b"7,9,\n", "decl-heads"),
 }
 
 ALL = dict(CORPORA)

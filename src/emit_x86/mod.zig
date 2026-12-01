@@ -137,6 +137,20 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
     }
 }
 
+/// `@test "quoted name"():` needs a stable GNU-as label. Keep identifier
+/// characters, map everything else to '_', and prefix a sequence number so
+/// several quoted test names cannot collide.
+fn declLabel(allocator: std.mem.Allocator, name: []const u8, seq: usize) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    for (name) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$')
+            try out.append(c)
+        else
+            try out.append('_');
+    }
+    return try std.fmt.allocPrint(allocator, "sa_test_{d}_{s}", .{ seq, out.items });
+}
+
 fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
     var funcs = std.array_list.Managed(Func).init(allocator);
     var current: ?Func = null;
@@ -147,7 +161,19 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         if (std.mem.startsWith(u8, line, "@") and std.mem.endsWith(u8, line, ":")) {
             if (current) |f| try funcs.append(f);
             const paren = std.mem.indexOfScalar(u8, line, '(') orelse return error.BadFunctionHeader;
-            const name = line[1..paren];
+            var head = std.mem.trim(u8, line[1..paren], " \t");
+            // Declaration-kind prefixes are not part of the symbol name
+            // (ebnf_cn.md:20-24). @extern without a trailing ':' is ignored.
+            const prefixes = [_][]const u8{ "export ", "ffi_wrapper ", "test ", "gpu ", "extern " };
+            for (prefixes) |p| {
+                if (std.mem.startsWith(u8, head, p)) {
+                    head = std.mem.trim(u8, head[p.len..], " \t");
+                    break;
+                }
+            }
+            var name = head;
+            if (name.len >= 2 and (name[0] == '"' or name[0] == '\''))
+                name = try declLabel(allocator, name, funcs.items.len);
             var params = std.array_list.Managed([]const u8).init(allocator);
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadFunctionHeader;
             const args = try splitOperandList(line[paren + 1 .. close], allocator);
