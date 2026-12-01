@@ -1144,7 +1144,7 @@ test "emits fpext as a float-domain widen" {
     const src =
         \\@main() -> i32:
         \\L_ENTRY:
-        \\    half = 0.5
+        \\    half = 0.5 as f64
         \\    wide = fpext half as f64
         \\    return 0
         \\
@@ -1153,8 +1153,7 @@ test "emits fpext as a float-domain widen" {
     defer aw.deinit();
     try emitSource(arena.allocator(), src, &aw.writer);
     const out = aw.writer.buffered();
-    try std.testing.expect(std.mem.indexOf(u8, out, "movq -16(%rbp), %xmm0") != null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "movq %xmm0, -24(%rbp)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq -8(%rbp), %xmm0\n    movq %xmm0, -16(%rbp)") != null);
 }
 
 test "emits logical and arithmetic right shifts" {
