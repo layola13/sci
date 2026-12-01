@@ -1,0 +1,34 @@
+// T4 form: InstKind.assign — `x = <single operand>` (immediate, variable,
+// float bit pattern, ^move). sa_std uses this shape 1109 times.
+// Expected stdout: 42,42,42,-7,-1,3,
+// Expected exit code: 0.
+
+@import "sa_std/io/print.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    a = 42
+    b = a
+    c = ^b
+    d = -7
+    e = 18446744073709551615
+    f = 3.5
+    g = fptosi f as i64
+    call @show(a)
+    call @show(b)
+    call @show(c)
+    call @show(d)
+    call @show(e)
+    call @show(g)
+    call @sa_print_bytes(&NL, 1)
+    return 0

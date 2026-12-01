@@ -849,6 +849,19 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
+            // InstKind.assign: `dest = <single operand>` — immediate, variable,
+            // float literal or a ^move (a plain copy in this backend). Borrow
+            // (&) and rawcast (*) prefixes are separate constructs.
+            if (std.mem.indexOfScalar(u8, rhs, ' ') == null and rhs.len > 0 and
+                rhs[0] != '&' and rhs[0] != '*')
+            {
+                var value_text = rhs;
+                if (value_text[0] == '^') value_text = std.mem.trim(u8, value_text[1..], " \t");
+                if (value_text.len == 0) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(value_text), "rax");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
             const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
             const op_name = rhs[0..space];
             const args = try splitOperandList(rhs[space + 1 ..], func.var_offsets.allocator);
@@ -1826,4 +1839,29 @@ test "emits width-correct narrow stores and signed/unsigned loads" {
     // itoa digit buffer must not overlap its length/flag/value slots.
     try std.testing.expect(std.mem.indexOf(u8, out, "subq $96, %rsp") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "leaq -80(%rbp), %r9") != null);
+}
+
+test "emits InstKind.assign single-operand copies" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = 42
+        \\    b = a
+        \\    c = ^b
+        \\    d = -7
+        \\    return c
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "movq $42, %rax", "movq -8(%rbp), %rax", "movq $-7, %rax",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
 }

@@ -1,0 +1,12 @@
+# RESULT T4 — asm 路独立验收（不测 LLVM）
+
+口径：`asm_emit`(zig 0.17.1, ReleaseFast) → `as --64` → `ld -static`，
+全流程单次墙钟计时；输出对预期 = 退出码 + stdout 字节逐项相等。
+清单与 sci 语法面出处见 GAPS_T4.md；一个构造一笔提交、一条语料一行。
+
+| 语料 | 构造 | asm 编译 (ms) | 输出对预期 | 证据 |
+| --- | --- | ---: | --- | --- |
+| t4_assign | assign | 47.426 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
+
+本容器 T2/T3 基线约 34–100 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
+明显回退视为缺陷。T2 见 RESULT_T2.md，T3 见 RESULT_T3.md。
