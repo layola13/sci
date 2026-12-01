@@ -6,7 +6,8 @@
 
 | 语料 | 构造 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t4_assign | assign | 47.426 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
+| t4_assign | assign | 39.357 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
+| t4_borrow | borrow | 45.571 | OK | rc=0 (exp 0) out=b'42,7,42,\n' (exp b'42,7,42,\n') |
 
 本容器 T2/T3 基线约 34–100 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 见 RESULT_T2.md，T3 见 RESULT_T3.md。

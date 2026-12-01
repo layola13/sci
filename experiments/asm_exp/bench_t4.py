@@ -15,6 +15,7 @@ from bench_t3 import T3  # noqa: E402
 
 T4 = {
     "t4_assign": ("programs/t4_assign.sa", 0, b"42,42,42,-7,-1,3,\n", "assign"),
+    "t4_borrow": ("programs/t4_borrow.sa", 0, b"42,7,42,\n", "borrow"),
 }
 
 ALL = dict(CORPORA)

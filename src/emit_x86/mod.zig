@@ -187,7 +187,13 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
             if (!std.mem.eql(u8, reg, "rax")) try encoder.line(writer, "    movq %rax, %{s}", .{reg});
         },
         .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
-        .addr => |name| try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ plainName(name), reg }),
+        .addr => |name| {
+            const n = plainName(name);
+            if (func.var_offsets.contains(n))
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg })
+            else
+                try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ n, reg });
+        },
         .slot => |s| {
             if (s.off == 0)
                 try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(s.name), reg })
@@ -849,9 +855,25 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
+            // InstKind.borrow: `dest = &name` / `&mut name`. A local slot
+            // resolves to its frame address; an unknown name is a top-level
+            // @const / vtable symbol (RIP-relative). The result is a pointer,
+            // so later `name+off` accesses dereference it.
+            if (rhs.len > 0 and rhs[0] == '&') {
+                var name = std.mem.trim(u8, rhs[1..], " \t");
+                if (std.mem.startsWith(u8, name, "mut ")) name = std.mem.trim(u8, name[4..], " \t");
+                name = plainName(name);
+                if (func.var_offsets.contains(name))
+                    try encoder.line(writer, "    leaq {d}(%rbp), %rax", .{func.slotOffset(name)})
+                else
+                    try encoder.line(writer, "    leaq {s}(%rip), %rax", .{name});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                try func.heap_vars.put(dest, {});
+                continue;
+            }
             // InstKind.assign: `dest = <single operand>` — immediate, variable,
-            // float literal or a ^move (a plain copy in this backend). Borrow
-            // (&) and rawcast (*) prefixes are separate constructs.
+            // float literal or a ^move (a plain copy in this backend). The
+            // rawcast (*) prefix is a separate construct.
             if (std.mem.indexOfScalar(u8, rhs, ' ') == null and rhs.len > 0 and
                 rhs[0] != '&' and rhs[0] != '*')
             {
@@ -1839,6 +1861,31 @@ test "emits width-correct narrow stores and signed/unsigned loads" {
     // itoa digit buffer must not overlap its length/flag/value slots.
     try std.testing.expect(std.mem.indexOf(u8, out, "subq $96, %rsp") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "leaq -80(%rbp), %r9") != null);
+}
+
+test "emits borrow of locals and global const symbols" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@const VT = vtable { f = @f }
+        \\@f() -> i64:
+        \\L_ENTRY:
+        \\    return 1
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    x = 0
+        \\    b = &x
+        \\    t = &VT
+        \\    return 0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq -8(%rbp), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq VT(%rip), %rax") != null);
 }
 
 test "emits InstKind.assign single-operand copies" {
