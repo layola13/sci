@@ -404,6 +404,29 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     for (func.body.items) |raw| {
         const line = stripComment(raw);
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
+        if (std.mem.startsWith(u8, line, "EXPAND STR_FROM_CONST ")) {
+            const args = try splitOperandList(line["EXPAND STR_FROM_CONST ".len..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            const dest_off = func.slotOffset(plainName(args.items[0]));
+            const label = plainName(args.items[1]);
+            const len = std.fmt.parseInt(i64, args.items[2], 10) catch 0;
+            // Slice layout: pointer @0, length @8 (sa_std/core/slice.sal).
+            try encoder.line(writer, "    movq {d}(%rbp), %r10", .{dest_off});
+            try encoder.line(writer, "    leaq {s}(%rip), %rax", .{label});
+            try writer.writeAll("    movq %rax, 0(%r10)\n");
+            try encoder.line(writer, "    movq ${d}, 8(%r10)", .{len});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND SLICE_GET_LEN ")) {
+            const args = try splitOperandList(line["EXPAND SLICE_GET_LEN ".len..], func.var_offsets.allocator);
+            if (args.items.len < 2) return error.BadOp;
+            const dest_off = func.slotOffset(plainName(args.items[0]));
+            const slice_off = func.slotOffset(plainName(args.items[1]));
+            try encoder.line(writer, "    movq {d}(%rbp), %r10", .{slice_off});
+            try writer.writeAll("    movq 8(%r10), %rax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{dest_off});
+            continue;
+        }
         if (expandDest(line) != null) continue;
         if (std.mem.endsWith(u8, line, ":")) {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
@@ -596,7 +619,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             }
             if (std.mem.startsWith(u8, rhs, "alloc ")) {
                 const amount = std.mem.trim(u8, rhs[6..], " \t");
-                const n = std.fmt.parseInt(i64, amount, 10) catch 8;
+                const n = std.fmt.parseInt(i64, amount, 10) catch if (std.mem.eql(u8, amount, "Slice_SIZE")) @as(i64, 16) else 8;
                 try writer.writeAll("    movq __sa_heap_off(%rip), %rax\n    leaq __sa_heap(%rip), %r10\n    addq %r10, %rax\n");
                 try encoder.line(writer, "    addq ${d}, __sa_heap_off(%rip)", .{n});
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
@@ -1163,6 +1186,28 @@ test "emits fptrunc rounding and all fcmp predicates" {
     const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits string Slice macros from rosetta 15" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@const WORD = utf8:"rust"
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    word = alloc Slice_SIZE
+        \\    EXPAND STR_FROM_CONST word, WORD, 4
+        \\    EXPAND SLICE_GET_LEN len, word
+        \\    return len
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq WORD(%rip), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $4, 8(%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq 8(%r10), %rax") != null);
 }
 
 test "emits sitofp f32 with float32 rounding" {

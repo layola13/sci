@@ -6,7 +6,7 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t3_sitofp_f32 | rosetta-int | 62.984 | OK | rc=0 (exp 0) out=b'400\n' (exp b'400\n') |
+| t3_string_bytes | rosetta-int | 45.443 | OK | rc=0 (exp 0) out=b'4\n' (exp b'4\n') |
 
 本容器 T2 基线约 34–56 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；
 明显回退视为缺陷。T2 全量结果见 RESULT_T2.md。
