@@ -106,6 +106,23 @@ fn parseOperand(tok_in: []const u8) Operand {
     return .{ .variable = tok };
 }
 
+/// Resolve `stack_alloc`/`alloc` size. Numeric literals arrive through #def
+/// expansion; this table covers sa_std .sal size constants that can still
+/// appear as bare symbols in a flattened .sa (slice.sal:1, hash.sal:1).
+/// A genuinely runtime-sized operand (e.g. `stack_alloc elem_size`) would
+/// need a dynamic frame, which the fixed-frame emitter cannot express
+/// (GAPS_T4.md E); it conservatively reserves one slot.
+fn stackAllocSize(text_in: []const u8) i64 {
+    const text = std.mem.trim(u8, text_in, " \t");
+    if (std.fmt.parseInt(i64, text, 10)) |n| return @max(n, 8) else |_| {}
+    const known = [_]struct { name: []const u8, size: i64 }{
+        .{ .name = "Slice_SIZE", .size = 16 },
+        .{ .name = "DefaultHasher_SIZE", .size = 8 },
+    };
+    for (known) |k| if (std.mem.eql(u8, text, k.name)) return k.size;
+    return 8;
+}
+
 fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
@@ -126,9 +143,7 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
         const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
         var size: i64 = 8;
         if (std.mem.startsWith(u8, rhs, "stack_alloc")) {
-            const amount = std.mem.trim(u8, rhs["stack_alloc".len..], " \t");
-            size = std.fmt.parseInt(i64, amount, 10) catch 8;
-            if (size < 8) size = 8;
+            size = stackAllocSize(rhs["stack_alloc".len..]);
         }
         var dest_it = std.mem.splitScalar(u8, dests, ',');
         while (dest_it.next()) |part| {
@@ -788,7 +803,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             }
             if (std.mem.startsWith(u8, rhs, "alloc ")) {
                 const amount = std.mem.trim(u8, rhs[6..], " \t");
-                const n = std.fmt.parseInt(i64, amount, 10) catch if (std.mem.eql(u8, amount, "Slice_SIZE")) @as(i64, 16) else 8;
+                const n = stackAllocSize(amount);
                 try writer.writeAll("    movq __sa_heap_off(%rip), %rax\n    leaq __sa_heap(%rip), %r10\n    addq %r10, %rax\n");
                 try encoder.line(writer, "    addq ${d}, __sa_heap_off(%rip)", .{n});
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});

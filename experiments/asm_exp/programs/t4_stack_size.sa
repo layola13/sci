@@ -1,0 +1,38 @@
+// T4 form: stack_alloc <symbolic size> (2087 occurrences in sa_std, e.g.
+// `stack_alloc Slice_SIZE` / `DefaultHasher_SIZE`). The sizes come from .sal
+// #def directives; the emitter falls back to a known table when a flattened
+// .sa still carries the bare symbol. `sentinel` must survive the a+8 store.
+// A runtime-sized operand (`stack_alloc elem_size`) is a dynamic-frame hard
+// blocker (GAPS_T4.md E).
+// Expected stdout: 33,999,7,
+// Expected exit code: 0.
+
+@import "sa_std/io/print.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    a = stack_alloc Slice_SIZE
+    sentinel = 999
+    store a+0, 11 as i64
+    store a+8, 22 as i64
+    x = load a+0 as i64
+    y = load a+8 as i64
+    z = add x, y
+    call @show(z)
+    call @show(sentinel)
+    b = stack_alloc DefaultHasher_SIZE
+    store b+0, 7 as i64
+    w = load b+0 as i64
+    call @show(w)
+    call @sa_print_bytes(&NL, 1)
+    return 0
