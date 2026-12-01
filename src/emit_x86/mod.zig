@@ -537,6 +537,24 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
     try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
 }
 
+/// SysV AMD64: integer arguments 7+ travel on the stack, pushed right-to-left
+/// so the 7th lands at (%rsp) at the call site. Keep 16-byte alignment with an
+/// extra slot when the count is odd. Returns the byte count to pop afterwards.
+fn emitStackArgs(writer: *std.Io.Writer, func: *Func, args: anytype) !usize {
+    const count = args.items.len;
+    if (count <= 6) return 0;
+    const n = count - 6;
+    const pad: usize = if (n % 2 == 1) 8 else 0;
+    if (pad != 0) try writer.writeAll("    subq $8, %rsp\n");
+    var i = count;
+    while (i > 6) {
+        i -= 1;
+        try evalOperand(writer, func, parseOperand(args.items[i]), "rax");
+        try writer.writeAll("    pushq %rax\n");
+    }
+    return n * 8 + pad;
+}
+
 fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
     const open = std.mem.indexOfScalar(u8, text, '(') orelse return error.BadCall;
     const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
@@ -556,11 +574,12 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         return;
     }
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
-    for (args.items, 0..) |arg, i| {
-        if (i >= argregs.len) return error.TooManyArgs;
+    const cleanup = try emitStackArgs(writer, func, args);
+    for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
         try evalOperand(writer, func, parseOperand(arg), argregs[i]);
     }
     try encoder.line(writer, "    call {s}", .{plainName(callee)});
+    if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
     if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
 }
 
@@ -569,24 +588,33 @@ fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text
     const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
     const callee = std.mem.trim(u8, text[0..open], " \t");
     const args = try splitOperandList(text[open + 1 .. close], func.var_offsets.allocator);
-    try evalOperand(writer, func, parseOperand(callee), "r10");
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
-    for (args.items, 0..) |arg, i| {
-        if (i >= argregs.len) return error.TooManyArgs;
+    const cleanup = try emitStackArgs(writer, func, args);
+    for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
         try evalOperand(writer, func, parseOperand(arg), argregs[i]);
     }
+    // Resolve the target last: stack-arg evaluation may use %r10 itself.
+    try evalOperand(writer, func, parseOperand(callee), "r10");
     try writer.writeAll("    call *%r10\n");
+    if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
     if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
 }
 
 fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     try encoder.label(writer, func.name);
     try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
+    // Callee side of the SysV 7+ argument rule: on entry the stack args are
+    // at 16(%rbp), 24(%rbp), ... (8(%rbp) holds the return address).
+    if (func.params.items.len > 6) {
+        for (func.params.items[6..], 0..) |p, j| {
+            try encoder.line(writer, "    movq {d}(%rbp), %rax", .{ 16 + 8 * j });
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(p)});
+        }
+    }
     const frame = std.mem.alignForward(i64, -func.next_offset, 16);
     try encoder.line(writer, "    subq ${d}, %rsp", .{frame});
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
-    for (func.params.items, 0..) |p, i| {
-        if (i >= argregs.len) return error.TooManyArgs;
+    for (func.params.items[0..@min(func.params.items.len, argregs.len)], 0..) |p, i| {
         try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ argregs[i], func.slotOffset(p) });
     }
     // Macro-time conditionals (line_classifier.zig:525-542, docs/progress.md:107).
