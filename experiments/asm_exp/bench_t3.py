@@ -107,6 +107,10 @@ def write_result(rows):
         "本容器 T2 基线约 34–56 ms/语料（emit 4–7 ms、as/ld 各约 19 ms）；",
         "明显回退视为缺陷。T2 全量结果见 RESULT_T2.md。",
         "",
+        "范围：rosetta 整数类 336–399、f64 340–380/400–446 全部通过；",
+        "字符串 15/311 已过。966/967 依赖 npm 宿主 extern（os_user_info、",
+        "ui_username、sa_js_value_release），不是 asm 发射形态缺口，未纳入。",
+        "",
     ]
     path = EXP / "RESULT_T3.md"
     path.write_text("\n".join(lines), encoding="utf-8")
