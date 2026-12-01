@@ -552,6 +552,22 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             continue;
         }
         if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
+        if (line.len >= 2 and line[0] == '$' and line[line.len - 1] == '$') {
+            // InstKind.native: `$...$` inline asm (flattener/line_classifier.zig:439).
+            // An empty `asm sideeffect ""` is a no-op (emit_c/linear.zig:464);
+            // otherwise splice the quoted asm text straight into GNU as output.
+            const body = line[1 .. line.len - 1];
+            if (std.mem.indexOf(u8, body, "asm sideeffect \"")) |q| {
+                const start = q + "asm sideeffect \"".len;
+                const rel = std.mem.indexOfScalar(u8, body[start..], '"') orelse return error.BadNative;
+                var it = std.mem.splitSequence(u8, body[start .. start + rel], "\\0A");
+                while (it.next()) |ins| {
+                    const t = std.mem.trim(u8, ins, " \t");
+                    if (t.len != 0) try encoder.line(writer, "    {s}", .{t});
+                }
+            }
+            continue;
+        }
         try recordWidth(func, line);
         if (std.mem.startsWith(u8, line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");

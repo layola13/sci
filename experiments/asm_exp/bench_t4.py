@@ -20,6 +20,7 @@ T4 = {
     "t4_panic_msg": ("programs/t4_panic_msg.sa", 73, b"T4PANIC\n", "panic-msg"),
     "t4_early_return": ("programs/t4_early_return.sa", 0, b"9,6,\n", "early-return"),
     "t4_transfer": ("programs/t4_transfer.sa", 0, b"11,\n", "transfer"),
+    "t4_native": ("programs/t4_native.sa", 0, b"1,42,\n", "native-asm"),
 }
 
 ALL = dict(CORPORA)
