@@ -179,6 +179,16 @@ fn storeReg(writer: *std.Io.Writer, off: i64, size: []const u8) !void {
         try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{off});
 }
 
+fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []const u8, operand: []const u8) !void {
+    try evalOperand(writer, func, parseOperand(operand), "rax");
+    if (std.mem.eql(u8, kind, "inext") or std.mem.eql(u8, kind, "trunc"))
+        try writer.writeAll("    movslq %eax, %rax\n")
+    else if (std.mem.eql(u8, kind, "zext"))
+        try writer.writeAll("    movl %eax, %eax\n");
+    // bitcast / assume_borrow / assume_safe are bit-preserving annotations.
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
 fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: []const u8) !void {
     try evalOperand(writer, func, parseOperand(value_text), "rax");
     if (std.mem.eql(u8, size, "i8"))
@@ -389,6 +399,46 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
+            if (std.mem.startsWith(u8, rhs, "alloc ")) {
+                const amount = std.mem.trim(u8, rhs[6..], " \t");
+                const n = std.fmt.parseInt(i64, amount, 10) catch 8;
+                try writer.writeAll("    movq __sa_heap_off(%rip), %rax\n    leaq __sa_heap(%rip), %r10\n    addq %r10, %rax\n");
+                try encoder.line(writer, "    addq ${d}, __sa_heap_off(%rip)", .{n});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "ptr_add ")) {
+                const args = try splitOperandList(rhs[8..], func.var_offsets.allocator);
+                if (args.items.len < 2) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(args.items[0]), "rax");
+                try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
+                try writer.writeAll("    addq %rcx, %rax\n");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "take ")) {
+                const target = parseOperand(std.mem.trim(u8, rhs[5..], " \t"));
+                const off = switch (target) {
+                    .slot => |s| func.slotOffset(s.name) + s.off,
+                    .variable => |name| func.slotOffset(name),
+                    else => return error.BadLoad,
+                };
+                try loadReg(writer, off, "i64");
+                try encoder.line(writer, "    movq $0, {d}(%rbp)", .{off});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            const unary_kinds = [_][]const u8{ "bitcast", "assume_borrow", "assume_safe", "inext", "zext", "trunc" };
+            var handled_unary = false;
+            for (unary_kinds) |kind| {
+                if (!std.mem.startsWith(u8, rhs, kind) or rhs.len <= kind.len or rhs[kind.len] != ' ') continue;
+                var operand = std.mem.trim(u8, rhs[kind.len..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try emitUnaryKind(writer, func, dest, kind, operand);
+                handled_unary = true;
+                break;
+            }
+            if (handled_unary) continue;
             if (std.mem.indexOf(u8, rhs, " as ")) |as_idx| {
                 const value_text = std.mem.trim(u8, rhs[0..as_idx], " \t");
                 const size = std.mem.trim(u8, rhs[as_idx + 4 ..], " \t");
@@ -473,6 +523,8 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
     }
     try writer.writeAll(
         \\    .lcomm __pi_buf, 32
+        \\    .lcomm __sa_heap, 65536
+        \\    .lcomm __sa_heap_off, 8
         \\    .text
         \\__sa_print_i64:
         \\    pushq %rbp
@@ -801,6 +853,41 @@ test "emits the full integer op and comparison families" {
         "idivq %rcx", "divq %rcx", "shlq %cl, %rax", "negq %rax", "notq %rax",
         "sete %al", "setne %al", "setl %al", "setle %al", "setg %al", "setge %al",
         "setb %al", "setbe %al", "seta %al", "setae %al",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits pointer, take and cast forms" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p0 = alloc 16
+        \\    p1 = ptr_add p0, 8
+        \\    b = bitcast p0 as u64
+        \\    s = stack_alloc 8
+        \\    store s+0, 5 as i64
+        \\    v = take s+0
+        \\    safe = assume_safe p0
+        \\    view = assume_borrow p1
+        \\    u = 4294967295 as u32
+        \\    sx = inext u
+        \\    zx = zext u
+        \\    t = trunc 4294967297
+        \\    return t
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        ".lcomm __sa_heap, 65536", "movq __sa_heap_off(%rip), %rax",
+        "addq $16, __sa_heap_off(%rip)", "addq %rcx, %rax",
+        "movq $0, ", "movslq %eax, %rax", "movl %eax, %eax",
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);

@@ -45,6 +45,8 @@ CORPORA = {
                        "i32-i64-unsigned"),
     "t2_panic": ("programs/t2_panic.sa", 77, b"P", "panic"),
     "t2_br_null": ("programs/t2_br_null.sa", 0, b"BN\n", "br_null"),
+    "t2_pointer_casts": ("programs/t2_pointer_casts.sa", 14,
+                         b"8,5,0,-1,4294967295,1,1,\n", "pointer-casts"),
 }
 
 
