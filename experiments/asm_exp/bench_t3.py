@@ -44,6 +44,15 @@ T3 = {
     "t3_gt_u64": rose(389, "389\n"),
     "t3_gt_i32": rose(393, "393\n"),
     "t3_shr_signedness": rose(390, "390\n"),
+    "t3_uitofp": rose(342, "342\n"),
+    "t3_bitcast_int_widths": rose(343, "343\n"),
+    "t3_lshr_u32": rose(347, "347\n"),
+    "t3_take_field": rose(362, "362\n"),
+    "t3_fence": rose(363, "363\n"),
+    "t3_pow53_exact": rose(436, "436\n"),
+    "t3_pow53_plus1": rose(437, "437\n"),
+    "t3_pow53_plus3": rose(438, "438\n"),
+    "t3_uitofp_max": rose(441, "441\n"),
 }
 
 ALL = dict(CORPORA)

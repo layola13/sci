@@ -15,6 +15,7 @@ const Func = struct {
     name: []const u8,
     fallible: bool = false,
     rmw_seq: usize = 0,
+    ui_seq: usize = 0,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -763,6 +764,26 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 break;
             }
             if (handled_float) continue;
+            if (std.mem.startsWith(u8, rhs, "uitofp ")) {
+                var operand = std.mem.trim(u8, rhs[7..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalOperand(writer, func, parseOperand(operand), "rax");
+                const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_uitofp_{d}", .{ func.name, func.ui_seq });
+                func.ui_seq += 1;
+                const pos = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_pos", .{suffix});
+                const done = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_done", .{suffix});
+                try writer.writeAll("    testq %rax, %rax\n");
+                try encoder.line(writer, "    jns {s}", .{pos});
+                try writer.writeAll("    movq %rax, %rcx\n    shrq $1, %rcx\n    andq $1, %rax\n");
+                try writer.writeAll("    cvtsi2sdq %rcx, %xmm0\n    addsd %xmm0, %xmm0\n");
+                try writer.writeAll("    cvtsi2sdq %rax, %xmm1\n    addsd %xmm1, %xmm0\n");
+                try encoder.line(writer, "    jmp {s}", .{done});
+                try encoder.label(writer, pos);
+                try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+                try encoder.label(writer, done);
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
             if (std.mem.startsWith(u8, rhs, "sitofp ")) {
                 var operand = std.mem.trim(u8, rhs[7..], " \t");
                 var target: []const u8 = "";
@@ -1387,6 +1408,25 @@ test "emits fptrunc rounding and all fcmp predicates" {
     const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits uitofp with high-bit handling" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    big = 18446744073709551615 as u64
+        \\    f = uitofp big as f64
+        \\    return 0
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "shrq $1, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addsd %xmm0, %xmm0") != null);
 }
 
 test "parses full-width u64 immediates" {
