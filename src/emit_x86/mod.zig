@@ -19,6 +19,7 @@ const Func = struct {
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
     heap_vars: std.StringHashMap(void),
+    var_width: std.StringHashMap([]const u8),
     next_offset: i64,
 
     fn slotOffset(self: *Func, name: []const u8) i64 {
@@ -161,6 +162,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .body = std.array_list.Managed([]const u8).init(allocator),
                 .var_offsets = std.StringHashMap(i64).init(allocator),
                 .heap_vars = std.StringHashMap(void).init(allocator),
+                .var_width = std.StringHashMap([]const u8).init(allocator),
                 .next_offset = 0,
             };
             for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
@@ -225,6 +227,42 @@ fn targetMem(writer: *std.Io.Writer, func: *Func, target: Operand) ![]const u8 {
         return "(%r10)";
     }
     return try std.fmt.allocPrint(func.var_offsets.allocator, "{d}(%rbp)", .{slot + off});
+}
+
+fn recordWidth(func: *Func, line: []const u8) !void {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return;
+    const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
+    if (dest.len == 0 or !isIdentChar(dest[0])) return;
+    const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+    const as_idx = std.mem.indexOf(u8, rhs, " as ") orelse return;
+    const width = firstWord(std.mem.trim(u8, rhs[as_idx + 4 ..], " \t"));
+    if (width.len != 0) try func.var_width.put(dest, width);
+}
+
+fn operandWidth(func: *Func, text: []const u8) []const u8 {
+    const tok = std.mem.trim(u8, text, " \t");
+    return func.var_width.get(tok) orelse "i64";
+}
+
+fn emitExtend(writer: *std.Io.Writer, func: *Func, dest: []const u8, operand: []const u8, signed: bool) !void {
+    try evalOperand(writer, func, parseOperand(operand), "rax");
+    const width = operandWidth(func, operand);
+    if (signed) {
+        if (std.mem.eql(u8, width, "i8") or std.mem.eql(u8, width, "u8"))
+            try writer.writeAll("    movsbq %al, %rax\n")
+        else if (std.mem.eql(u8, width, "i16") or std.mem.eql(u8, width, "u16"))
+            try writer.writeAll("    movswq %ax, %rax\n")
+        else if (std.mem.eql(u8, width, "i32") or std.mem.eql(u8, width, "u32"))
+            try writer.writeAll("    movslq %eax, %rax\n");
+    } else {
+        if (std.mem.eql(u8, width, "i8") or std.mem.eql(u8, width, "u8"))
+            try writer.writeAll("    movzbl %al, %eax\n")
+        else if (std.mem.eql(u8, width, "i16") or std.mem.eql(u8, width, "u16"))
+            try writer.writeAll("    movzwl %ax, %eax\n")
+        else if (std.mem.eql(u8, width, "i32") or std.mem.eql(u8, width, "u32"))
+            try writer.writeAll("    movl %eax, %eax\n");
+    }
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
 }
 
 fn evalFloatOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
@@ -462,6 +500,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             continue;
         }
         if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
+        try recordWidth(func, line);
         if (std.mem.startsWith(u8, line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");
             if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
@@ -650,6 +689,12 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try loadReg(writer, mem, "i64");
                 try encoder.line(writer, "    movq $0, {s}", .{mem});
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "sext ")) {
+                var operand = std.mem.trim(u8, rhs[5..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try emitExtend(writer, func, dest, operand, true);
                 continue;
             }
             const unary_kinds = [_][]const u8{ "bitcast", "assume_borrow", "assume_safe", "inext", "zext", "trunc" };
