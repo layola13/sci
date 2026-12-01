@@ -47,6 +47,24 @@
 | 发射器单测 | `zig test src/emit_x86/mod.zig` | 32/32 passed |
 | 编码器单测 | `zig test src/emit_x86/encoder.zig` | 1/1 passed |
 
+## 20 个 rosetta 端到端（项 4 原定验收）
+
+`python3 experiments/asm_exp/bench_build_asm.py`：**20/20 OK**，逐行数据见
+`RESULT_BUILD_ASM_20.md`。判定口径：`sa build-asm` 生成的 `.s` 与
+T2–T5 已验收的独立发射器输出逐字节相同，链接后 rc/stdout 也相同。
+本轮 CLI emit 墙钟 min 220.850 / avg 445.111 / max 708.173 ms；
+独立发射器 avg 33.074 ms。差异来自 **CLI 进程启动**：同一二进制
+`sa --version` 空转即 0.30–0.48 s（Debug 构建、约 30 MB、DebugAllocator），
+而 `build-asm` 内发射逻辑与独立发射器逐字节一致，因此不是 asm 后端回退。
+ReleaseFast CLI 重建在本容器 13 分钟仍未完成并被停止，未纳入计时。
+
+## 增量缓存口径
+
+`build-asm` 与现有 `build-c` 一样是**一次性发射**，不接入 `.sab`/项目级增量
+缓存；原有 `build`/`build-exe` 的增量路径与缓存键完全未改动，因此不存在
+口径回退。若要给 asm 路增加增量缓存，应另立任务，不应借本次接入改动
+现有缓存语义。
+
 ## 全项目单测门禁的现状（如实记录）
 
 `zig build test` 本轮为 **307/313 passed，6 failed**；失败项均为环境依赖，与
