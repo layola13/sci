@@ -1018,6 +1018,19 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     }
 }
 
+/// Emit a `hex:\xNN\xNN...` byte literal (common/const_decl.zig:436) as
+/// one `.byte` directive per byte.
+fn emitHexBytes(writer: *std.Io.Writer, text: []const u8) !void {
+    var i: usize = 0;
+    while (i + 3 < text.len) : (i += 1) {
+        if (text[i] != '\\' or (text[i + 1] != 'x' and text[i + 1] != 'X')) continue;
+        if (i + 4 > text.len) continue;
+        const b = std.fmt.parseInt(u8, text[i + 2 .. i + 4], 16) catch continue;
+        try encoder.line(writer, "    .byte {d}", .{b});
+        i += 3;
+    }
+}
+
 fn vtableTargets(allocator: std.mem.Allocator, value: []const u8) !std.array_list.Managed([]const u8) {
     const open = std.mem.indexOfScalar(u8, value, '{') orelse return error.BadConst;
     const close = std.mem.lastIndexOfScalar(u8, value, '}') orelse return error.BadConst;
@@ -1200,10 +1213,32 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         if (std.mem.startsWith(u8, value, "vtable")) {
             const targets = try vtableTargets(allocator, value);
             for (targets.items) |target| try encoder.line(writer, "    .quad {s}", .{target});
-        } else {
-            const quote = std.mem.indexOfScalar(u8, value, '"') orelse return error.BadConst;
+        } else if (std.mem.startsWith(u8, value, "struct")) {
+            // struct { field: SIZE = hex:\xNN..., ... } — concatenate the
+            // field bytes in declaration order (rosetta 29_const_data).
+            var seg_it = std.mem.splitScalar(u8, value, ',');
+            while (seg_it.next()) |seg| {
+                if (std.mem.indexOf(u8, seg, "hex:")) |hi| try emitHexBytes(writer, seg[hi + 4 ..]);
+            }
+        } else if (std.mem.startsWith(u8, value, "repeat:")) {
+            // repeat:N of 0xXX (docs/whitepaper.md:147).
+            const rest = value[7..];
+            const of = std.mem.indexOf(u8, rest, " of ") orelse return error.BadConst;
+            const n = std.fmt.parseInt(usize, std.mem.trim(u8, rest[0..of], " \t"), 10) catch 0;
+            const btext = std.mem.trim(u8, rest[of + 4 ..], " \t");
+            const b: u8 = if (std.mem.startsWith(u8, btext, "0x"))
+                (std.fmt.parseInt(u8, btext[2..], 16) catch 0)
+            else
+                (std.fmt.parseInt(u8, btext, 10) catch 0);
+            for (0..n) |_| try encoder.line(writer, "    .byte {d}", .{b});
+        } else if (std.mem.startsWith(u8, value, "hex:")) {
+            try emitHexBytes(writer, value[4..]);
+        } else if (std.mem.indexOfScalar(u8, value, '"')) |quote| {
             const last = std.mem.lastIndexOfScalar(u8, value, '"') orelse return error.BadConst;
             try encoder.asciiBytes(writer, value[quote + 1 .. last]);
+        } else {
+            const n = std.fmt.parseInt(i64, value, 10) catch return error.BadConst;
+            try encoder.line(writer, "    .quad {d}", .{n});
         }
         try writer.writeAll("    .text\n");
     }

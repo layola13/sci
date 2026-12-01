@@ -25,6 +25,7 @@ T4 = {
     "t4_def": ("programs/t4_def.sa", 0, b"7,35,10,\n", "#def"),
     "t4_loc": ("programs/t4_loc.sa", 0, b"5,\n", "#loc"),
     "t4_decl_heads": ("programs/t4_decl_heads.sa", 0, b"7,9,\n", "decl-heads"),
+    "t4_const": ("programs/t4_const.sa", 0, b"6,0,42,\n", "const-literals"),
 }
 
 ALL = dict(CORPORA)
