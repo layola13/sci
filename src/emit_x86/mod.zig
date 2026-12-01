@@ -308,8 +308,11 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
         .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
         .addr => |name| {
             const n = plainName(name);
-            if (func.dyn_stack.contains(n)) {
-                // A dynamic stack_alloc slot holds the region pointer itself.
+            if (func.dyn_stack.contains(n) or func.heap_vars.contains(n)) {
+                // A pointer-valued slot (alloc/ptr_add/borrow/raw_cast/dyn
+                // stack_alloc) holds the address itself. borrow = value copy
+                // (interpreter_execfunction.zig .borrow: coerce(readValue,.ptr)),
+                // so &p must yield p's value, not the frame slot address.
                 try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg });
             } else if (func.var_offsets.contains(n))
                 try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg })
@@ -1096,7 +1099,11 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 var name = std.mem.trim(u8, rhs[1..], " \t");
                 if (std.mem.startsWith(u8, name, "mut ")) name = std.mem.trim(u8, name[4..], " \t");
                 name = plainName(name);
-                if (func.var_offsets.contains(name))
+                if (func.heap_vars.contains(name) or func.dyn_stack.contains(name)) {
+                    // Pointer-valued slot: borrow = value copy (the slot already
+                    // holds the address); matches interpreter/emit_c/emit_js.
+                    try encoder.line(writer, "    movq {d}(%rbp), %rax", .{func.slotOffset(name)});
+                } else if (func.var_offsets.contains(name))
                     try encoder.line(writer, "    leaq {d}(%rbp), %rax", .{func.slotOffset(name)})
                 else
                     try encoder.line(writer, "    leaq {s}(%rip), %rax", .{name});
