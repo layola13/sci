@@ -48,6 +48,8 @@ CORPORA = {
     "t2_pointer_casts": ("programs/t2_pointer_casts.sa", 14,
                          b"8,5,0,-1,4294967295,1,1,\n", "pointer-casts"),
     "t2_call_indirect": ("programs/t2_call_indirect.sa", 83, b"42,41,\n", "call-indirect"),
+    "t2_atomics": ("programs/t2_atomics.sa", 99,
+                   b"10,10,15,12,8,9,10,7,1,99,0,99,\n", "atomics"),
 }
 
 
