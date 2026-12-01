@@ -653,9 +653,15 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             if (handled_float) continue;
             if (std.mem.startsWith(u8, rhs, "sitofp ")) {
                 var operand = std.mem.trim(u8, rhs[7..], " \t");
-                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                var target: []const u8 = "";
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| {
+                    target = firstWord(std.mem.trim(u8, operand[as_idx + 4 ..], " \t"));
+                    operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                }
                 try evalOperand(writer, func, parseOperand(operand), "rax");
                 try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+                if (std.mem.eql(u8, target, "f32"))
+                    try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
                 try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -1157,6 +1163,25 @@ test "emits fptrunc rounding and all fcmp predicates" {
     const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits sitofp f32 with float32 rounding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    v = 7 as i32
+        \\    f = sitofp v as f32
+        \\    b = bitcast f as i32
+        \\    return b
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "cvtsi2sdq %rax, %xmm0\n    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0") != null);
 }
 
 test "emits width-aware f32 bitcasts" {
