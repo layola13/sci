@@ -61,7 +61,7 @@ run_rc 非 0 不等于缺陷；但基础 rosetta demo 的 SIGSEGV 已由 #9 修�
 | E 类 | 状态 | 依据 |
 | --- | --- | --- |
 | E1 SIMD v128 + 6 lane/vector op | 仍硬阻塞 | `docs/design.md:1435` 明确 SA-ASM ISA 不新增向量算子；`interpreter_opbinary.zig:236` 与 `interpreter_execfunction.zig:268-275` 返回 `UnsupportedInstruction`；`emit_js/dts.zig:37` 拒绝 `v128`；全量零实例。 |
-| E2 `va_*` 完整 SysV 变参 ABI | 本轮在第 2 项专项探针处理 | 全量真实语料零实例；sci 解释器 `UnsupportedVariadic`、emit_js 拒绝且「never guess」。 |
+| E2 `va_*` 完整 SysV 变参 ABI | **sci 侧语义缺失，停手**（见 `RESULT_T5_E2.md`） | `va_copy` 全仓零命中、非 SA InstKind；`va_start/arg/end` 在解释器/emit_c/emit_js/emit_llvm 全部 `UnsupportedVariadic`，verifier 明示 va_list 为 host-managed storage、无 register-save 布局；全量真实语料零 `va_*` 指令 / 零 `...` 签名；唯一 variadic 实现在被禁的 LLVM 路，无权威预期可对齐。 |
 | E3 动态 `stack_alloc elem_size` | **已解除**（`f2958db7`） | 真动态帧实现，`t5_dyn_stack` 输出对预期；`sort.sa:7` 语料已不命中 BLOCK_E3。 |
 | E4 真实 `@extern` 宿主符号 | 仍属宿主/运行时层 | `ld -static` 必然 undefined；T3 已排除 rosetta 966/967；第 3 项处理可运行时补齐的符号。 |
 | E5 `@gpu` 设备后端 | 仍硬阻塞（不在范围内） | 无设备后端，按普通函数发射。 |
