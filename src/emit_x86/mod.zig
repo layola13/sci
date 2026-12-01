@@ -85,7 +85,11 @@ fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_l
 }
 
 fn parseOperand(tok_in: []const u8) Operand {
-    const tok = std.mem.trim(u8, tok_in, " \t");
+    var tok = std.mem.trim(u8, tok_in, " \t");
+    // Capability prefixes on call/param operands (ebnf_cn.md:23): ^move and
+    // *raw are bit copies in this backend; &borrow is handled below.
+    // Instances: sa_std/core/sa_core.sa:59 `panic_msg(103, *%msg_ptr, ...)`.
+    if (tok.len > 1 and (tok[0] == '^' or tok[0] == '*')) tok = std.mem.trim(u8, tok[1..], " \t");
     if (tok.len == 0) return .{ .imm = 0 };
     if (tok[0] == '&') return .{ .addr = plainName(std.mem.trim(u8, tok[1..], " \t")) };
     if (std.mem.indexOfScalar(u8, tok, '+')) |plus| {

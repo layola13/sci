@@ -8,6 +8,7 @@
 | --- | --- | ---: | --- | --- |
 | t4_assign | assign | 39.357 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
 | t4_borrow | borrow | 45.571 | OK | rc=0 (exp 0) out=b'42,7,42,\n' (exp b'42,7,42,\n') |
+| t4_cap_prefix | cap-prefix | 39.761 | OK | rc=0 (exp 0) out=b'5,5,5,5,\n' (exp b'5,5,5,5,\n') |
 | t4_const | const-literals | 72.398 | OK | rc=0 (exp 0) out=b'6,0,42,\n' (exp b'6,0,42,\n') |
 | t4_decl_heads | decl-heads | 63.807 | OK | rc=0 (exp 0) out=b'7,9,\n' (exp b'7,9,\n') |
 | t4_def | #def | 63.111 | OK | rc=0 (exp 0) out=b'7,35,10,\n' (exp b'7,35,10,\n') |
