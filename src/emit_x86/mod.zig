@@ -327,6 +327,24 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     }
 }
 
+fn vtableTargets(allocator: std.mem.Allocator, value: []const u8) !std.array_list.Managed([]const u8) {
+    const open = std.mem.indexOfScalar(u8, value, '{') orelse return error.BadConst;
+    const close = std.mem.lastIndexOfScalar(u8, value, '}') orelse return error.BadConst;
+    if (close <= open) return error.BadConst;
+    var targets = std.array_list.Managed([]const u8).init(allocator);
+    var it = std.mem.splitScalar(u8, value[open + 1 .. close], ',');
+    while (it.next()) |part| {
+        const entry = std.mem.trim(u8, part, " \t");
+        if (entry.len == 0) continue;
+        const eq = std.mem.lastIndexOfScalar(u8, entry, '=') orelse return error.BadConst;
+        const target = std.mem.trim(u8, entry[eq + 1 ..], " \t@");
+        if (target.len == 0 or (!std.ascii.isAlphabetic(target[0]) and target[0] != '_')) return error.BadConst;
+        try targets.append(target);
+    }
+    if (targets.items.len == 0) return error.BadConst;
+    return targets;
+}
+
 /// Emit GNU as (AT&T syntax) x86-64 assembly for the supported SA subset.
 /// Mirrors src/emit_wasm/mod.zig: a small text emitter with no backend deps.
 pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
@@ -337,13 +355,20 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         const line = stripComment(raw);
         if (!std.mem.startsWith(u8, line, "@const")) continue;
         const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadConst;
-        const name = std.mem.trim(u8, line[6..eq], " \t");
+        var name = std.mem.trim(u8, line[6..eq], " \t");
+        if (std.mem.indexOfScalar(u8, name, ':')) |colon| name = std.mem.trim(u8, name[0..colon], " \t");
+        if (name.len == 0) return error.BadConst;
         const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
-        const quote = std.mem.indexOfScalar(u8, value, '"') orelse return error.BadConst;
-        const last = std.mem.lastIndexOfScalar(u8, value, '"') orelse return error.BadConst;
         try writer.writeAll("    .section .rodata\n");
         try encoder.label(writer, name);
-        try encoder.asciiBytes(writer, value[quote + 1 .. last]);
+        if (std.mem.startsWith(u8, value, "vtable")) {
+            const targets = try vtableTargets(allocator, value);
+            for (targets.items) |target| try encoder.line(writer, "    .quad {s}", .{target});
+        } else {
+            const quote = std.mem.indexOfScalar(u8, value, '"') orelse return error.BadConst;
+            const last = std.mem.lastIndexOfScalar(u8, value, '"') orelse return error.BadConst;
+            try encoder.asciiBytes(writer, value[quote + 1 .. last]);
+        }
         try writer.writeAll("    .text\n");
     }
     try writer.writeAll("    .section .text\n");
@@ -436,4 +461,24 @@ test "emits a minimal integer program" {
     try emitSource(allocator, src, &aw.writer);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "addq %rcx, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "_start:") != null);
+}
+
+test "emits vtable @const as a rodata function-pointer array" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@const SLA_FNPTR_VT_barrier_worker = vtable { call = @sla__barrier_worker }
+        \\@const SLA_FNPTR_VT_pair = vtable { call = @one, drop = @two }
+        \\@one() -> i32:
+        \\L_ENTRY:
+        \\    return 1
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "SLA_FNPTR_VT_barrier_worker:\n    .quad sla__barrier_worker\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "SLA_FNPTR_VT_pair:\n    .quad one\n    .quad two\n") != null);
 }
