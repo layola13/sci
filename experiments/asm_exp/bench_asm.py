@@ -37,6 +37,9 @@ CORPORA = {
     "t2_nested_loop": ("programs/t2_nested_loop.sa", 60, b"60\n", "nested-loop"),
     "t2_multi_func": ("programs/t2_multi_func.sa", 17, b"17\n", "multi-function"),
     "t2_stack_array": ("programs/t2_stack_array.sa", 26, b"26\n", "stack-array"),
+    "t2_int_ops": ("programs/t2_int_ops.sa", 27,
+                   b"23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n",
+                   "integer-ops"),
 }
 
 

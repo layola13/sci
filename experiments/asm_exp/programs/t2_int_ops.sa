@@ -1,0 +1,94 @@
+// T2 form: full integer arithmetic + all comparison predicates.
+// Every result is printed; final value = 3 + 6 + 2 + 9 + 7 comparisons = 27.
+// Expected stdout:
+// 23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27
+// Expected exit code: 27.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    a = add 20, 3
+    b = sub a, 5
+    c = mul b, 2
+    d = and c, 21
+    e = or d, 8
+    f = xor e, 5
+    g = sdiv f, 3
+    h = udiv 40, 6
+    i = srem 17, 5
+    j = urem 19, 7
+    k = shl j, 1
+    m = neg k
+    n = not m
+    call @show(a)
+    call @show(b)
+    call @show(c)
+    call @show(d)
+    call @show(e)
+    call @show(f)
+    call @show(g)
+    call @show(h)
+    call @show(i)
+    call @show(j)
+    call @show(k)
+    call @show(m)
+    call @show(n)
+    c1 = eq 7, 7
+    c2 = ne 7, 7
+    c3 = slt -1, 0
+    c4 = sle 5, 5
+    c5 = sgt 6, 9
+    c6 = sge 6, 6
+    c7 = ult -1, 1
+    c8 = ule -1, -1
+    c9 = ugt 9, 2
+    c10 = uge 2, 2
+    call @show(c1)
+    call @show(c2)
+    call @show(c3)
+    call @show(c4)
+    call @show(c5)
+    call @show(c6)
+    call @show(c7)
+    call @show(c8)
+    call @show(c9)
+    call @show(c10)
+    s1 = add g, h
+    s2 = add s1, i
+    s3 = add s2, n
+    sc = add c1, c2
+    sc = add sc, c3
+    sc = add sc, c4
+    sc = add sc, c5
+    sc = add sc, c6
+    sc = add sc, c7
+    sc = add sc, c8
+    sc = add sc, c9
+    sc = add sc, c10
+    total = add s3, sc
+    call @sa_print_i64(total)
+    call @sa_print_bytes(&NL, 1)
+    return total

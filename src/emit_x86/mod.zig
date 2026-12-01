@@ -700,3 +700,51 @@ test "stack_alloc reserves the declared size and array offsets stay below rbp" {
     try std.testing.expect(std.mem.indexOf(u8, out, "movq $3, %rax\n    movq %rax, -32(%rbp)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movq $11, %rax\n    movq %rax, -8(%rbp)") != null);
 }
+
+test "emits the full integer op and comparison families" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = add 20, 3
+        \\    b = sub a, 5
+        \\    c = mul b, 2
+        \\    d = and c, 21
+        \\    e = or d, 8
+        \\    f = xor e, 5
+        \\    g = sdiv f, 3
+        \\    h = udiv 40, 6
+        \\    i = srem 17, 5
+        \\    j = urem 19, 7
+        \\    k = shl j, 1
+        \\    m = neg k
+        \\    n = not m
+        \\    c1 = eq 7, 7
+        \\    c2 = ne 7, 7
+        \\    c3 = slt -1, 0
+        \\    c4 = sle 5, 5
+        \\    c5 = sgt 6, 9
+        \\    c6 = sge 6, 6
+        \\    c7 = ult -1, 1
+        \\    c8 = ule -1, -1
+        \\    c9 = ugt 9, 2
+        \\    c10 = uge 2, 2
+        \\    return n
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "addq %rcx, %rax", "subq %rcx, %rax", "imulq %rcx, %rax",
+        "andq %rcx, %rax", "orq %rcx, %rax", "xorq %rcx, %rax",
+        "idivq %rcx", "divq %rcx", "shlq %cl, %rax", "negq %rax", "notq %rax",
+        "sete %al", "setne %al", "setl %al", "setle %al", "setg %al", "setge %al",
+        "setb %al", "setbe %al", "seta %al", "setae %al",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
