@@ -659,6 +659,12 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             continue;
         }
         try recordWidth(func, line);
+        // `ret` is the flattened spelling of `return` (flattener/
+        // line_classifier_direct.zig:184), e.g. sa_std/tree_sitter/ts_array.sa.
+        if (std.mem.eql(u8, line, "ret")) {
+            try writer.writeAll("    leave\n    ret\n");
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");
             if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
