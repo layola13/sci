@@ -167,6 +167,7 @@ fn unescapeLength(text: []const u8) usize {
 const EXTERN_SA_FMT_I64 = "@extern sa_fmt_i64(value: i64, base: u32) -> u64";
 const EXTERN_SA_FMT_U64 = "@extern sa_fmt_u64(value: u64, base: u32) -> u64";
 const EXTERN_SA_FMT_F64 = "@extern sa_fmt_f64(value: f64, precision: u32) -> u64";
+const EXTERN_SA_FMT_F64_SHORTEST = "@extern sa_fmt_f64_shortest(value: f64) -> u64";
 const EXTERN_SA_FMT_BYTES = "@extern sa_fmt_bytes(&buf: ptr, len: u64) -> u64";
 const EXTERN_SA_FMT_BUFFER_DATA = "@extern sa_fmt_buffer_data(buffer: u64) -> &ptr";
 const EXTERN_SA_FMT_BUFFER_LEN = "@extern sa_fmt_buffer_len(buffer: u64) -> u64";
@@ -196,6 +197,9 @@ fn ensureExternSigs(
     }
     if (!isFunctionSigDeclared(sigs, "sa_fmt_f64")) {
         try emitParsedLine(allocator, dict, symbols, loc_table, pending_loc, EXTERN_SA_FMT_F64, source_line, instructions, const_decls, function_sigs, owned_text, current_package_identity, current_package_hash);
+    }
+    if (!isFunctionSigDeclared(sigs, "sa_fmt_f64_shortest")) {
+        try emitParsedLine(allocator, dict, symbols, loc_table, pending_loc, EXTERN_SA_FMT_F64_SHORTEST, source_line, instructions, const_decls, function_sigs, owned_text, current_package_identity, current_package_hash);
     }
     if (!isFunctionSigDeclared(sigs, "sa_fmt_bytes")) {
         try emitParsedLine(allocator, dict, symbols, loc_table, pending_loc, EXTERN_SA_FMT_BYTES, source_line, instructions, const_decls, function_sigs, owned_text, current_package_identity, current_package_hash);
@@ -314,7 +318,7 @@ pub fn expandPrintOrFormat(
                 const call_line = switch (spec) {
                     .none, .i64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_i64({s}, 10)", .{ fmt_buf, format_args[arg_idx] }),
                     .u64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_u64({s}, 10)", .{ fmt_buf, format_args[arg_idx] }),
-                    .f64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_f64({s}, 6)", .{ fmt_buf, format_args[arg_idx] }),
+                    .f64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_f64_shortest({s})", .{ fmt_buf, format_args[arg_idx] }),
                     .bytes => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_bytes(&{s}, {s})", .{ fmt_buf, format_args[arg_idx], format_args[arg_idx + 1] }),
                 };
                 defer allocator.free(call_line);
@@ -440,7 +444,7 @@ pub fn expandPrintOrFormat(
                 const call_line = switch (spec) {
                     .none, .i64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_i64({s}, 10)", .{ fmt_buf, format_args[arg_idx] }),
                     .u64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_u64({s}, 10)", .{ fmt_buf, format_args[arg_idx] }),
-                    .f64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_f64({s}, 6)", .{ fmt_buf, format_args[arg_idx] }),
+                    .f64 => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_f64_shortest({s})", .{ fmt_buf, format_args[arg_idx] }),
                     .bytes => try std.fmt.allocPrint(allocator, "{s} = call @sa_fmt_bytes(&{s}, {s})", .{ fmt_buf, format_args[arg_idx], format_args[arg_idx + 1] }),
                 };
                 defer allocator.free(call_line);

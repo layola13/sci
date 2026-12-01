@@ -11,6 +11,8 @@ const finishErr = @import("../sa_std.zig").finishErr;
 const formatBool = @import("../sa_std.zig").formatBool;
 const formatBytes = @import("../sa_std.zig").formatBytes;
 const formatFloat = @import("../sa_std.zig").formatFloat;
+const formatFloatShortest = @import("../sa_std.zig").formatFloatShortest;
+const formatFloatShortestBuf = @import("../sa_std.zig").formatFloatShortestBuf;
 const formatInteger = @import("../sa_std.zig").formatInteger;
 const getResourceLocked = @import("../sa_std.zig").getResourceLocked;
 const lockRegistry = @import("../sa_std.zig").lockRegistry;
@@ -63,6 +65,18 @@ pub export fn sa_fmt_f64(value: f64, precision: u32) u64 {
 pub export fn sa_fmt_f64_into(value: f64, precision: u32, out: ?[*]u8, out_cap: u64, out_len: ?*u64) i32 {
     var buf: [256]u8 = undefined;
     const text = std.fmt.bufPrint(&buf, "{d:.[1]}", .{ value, @as(usize, @intCast(precision)) }) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    return writeFormattedInto(out, out_cap, out_len, text);
+}
+
+// G1: shortest round-trip f64 printing (Erlang/CPython style).
+pub export fn sa_fmt_f64_shortest(value: f64) u64 {
+    const bytes = formatFloatShortest(value) catch return 0;
+    return openOwnedBuffer(bytes) catch return 0;
+}
+
+pub export fn sa_fmt_f64_shortest_into(value: f64, out: ?[*]u8, out_cap: u64, out_len: ?*u64) i32 {
+    var buf: [258]u8 = undefined;
+    const text = formatFloatShortestBuf(value, &buf) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
     return writeFormattedInto(out, out_cap, out_len, text);
 }
 
