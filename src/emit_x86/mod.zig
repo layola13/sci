@@ -863,6 +863,10 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try emitIndirectCall(writer, func, null, line[14..]);
             continue;
         }
+        if (std.mem.startsWith(u8, line, "fence ")) {
+            try writer.writeAll("    mfence\n");
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "panic(")) {
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
             const code = std.fmt.parseInt(i64, std.mem.trim(u8, line[6..close], " \t"), 10) catch 0;
