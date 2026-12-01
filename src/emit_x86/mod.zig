@@ -1217,6 +1217,18 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
     var seq: usize = 0;
     const expanded_source = if (macros.count() == 0) source else try expandMacros(allocator, source, &macros, &seq);
     var defs = try collectDefs(allocator, expanded_source);
+    // Numeric @const declarations are preprocessor constants too: make their
+    // symbol usable in operand position (symmetric with the .quad emission).
+    var const_lines = std.mem.splitScalar(u8, expanded_source, '\n');
+    while (const_lines.next()) |raw| {
+        const l = stripComment(raw);
+        if (!std.mem.startsWith(u8, l, "@const")) continue;
+        const eq = std.mem.indexOfScalar(u8, l, '=') orelse continue;
+        var name = std.mem.trim(u8, l[6..eq], " \t");
+        if (std.mem.indexOfScalar(u8, name, ':')) |c| name = std.mem.trim(u8, name[0..c], " \t");
+        const value = std.mem.trim(u8, l[eq + 1 ..], " \t");
+        if (std.fmt.parseInt(i64, value, 10)) |_| try defs.put(name, value) else |_| {}
+    }
     const final_source = if (defs.count() == 0) expanded_source else try expandDefs(allocator, expanded_source, &defs);
     const funcs = try parseFuncs(allocator, final_source);
     try writer.writeAll("    .text\n");
@@ -1257,6 +1269,14 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         } else if (std.mem.indexOfScalar(u8, value, '"')) |quote| {
             const last = std.mem.lastIndexOfScalar(u8, value, '"') orelse return error.BadConst;
             try encoder.asciiBytes(writer, value[quote + 1 .. last]);
+        } else if (std.mem.startsWith(u8, value, "bytes:[")) {
+            // Tolerant fallback for a byte-list literal: emit one .byte per item.
+            const close = std.mem.lastIndexOfScalar(u8, value, ']') orelse return error.BadConst;
+            var it = std.mem.splitScalar(u8, value["bytes:[".len..close], ',');
+            while (it.next()) |part| {
+                const b = std.fmt.parseInt(i64, std.mem.trim(u8, part, " \t"), 10) catch 0;
+                try encoder.line(writer, "    .byte {d}", .{b});
+            }
         } else {
             const n = std.fmt.parseInt(i64, value, 10) catch return error.BadConst;
             try encoder.line(writer, "    .quad {d}", .{n});

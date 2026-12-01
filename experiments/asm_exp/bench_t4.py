@@ -29,6 +29,7 @@ T4 = {
     "t4_cap_prefix": ("programs/t4_cap_prefix.sa", 0, b"5,5,5,5,\n", "cap-prefix"),
     "t4_widths": ("programs/t4_widths.sa", 0, b"0,777,286331153,1,\n", "prim-widths"),
     "t4_stack_size": ("programs/t4_stack_size.sa", 0, b"33,999,7,\n", "stack-alloc-size"),
+    "t4_const_value": ("programs/t4_const_value.sa", 0, b"10,3,\n", "const-symbol"),
 }
 
 ALL = dict(CORPORA)

@@ -6,14 +6,13 @@
 
 | 语料 | 构造 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| t2_stack_array | stack-array | 45.104 | OK | rc=26 (exp 26) out=b'26\n' (exp b'26\n') |
-| t3_cstring_macro | rosetta-int | 56.763 | OK | rc=0 (exp 0) out=b'5\n' (exp b'5\n') |
 | t4_assign | assign | 39.357 | OK | rc=0 (exp 0) out=b'42,42,42,-7,-1,3,\n' (exp b'42,42,42,-7,-1,3,\n') |
 | t4_borrow | borrow | 45.571 | OK | rc=0 (exp 0) out=b'42,7,42,\n' (exp b'42,7,42,\n') |
 | t4_cap_prefix | cap-prefix | 39.761 | OK | rc=0 (exp 0) out=b'5,5,5,5,\n' (exp b'5,5,5,5,\n') |
-| t4_const | const-literals | 72.398 | OK | rc=0 (exp 0) out=b'6,0,42,\n' (exp b'6,0,42,\n') |
+| t4_const | const-literals | 59.002 | OK | rc=0 (exp 0) out=b'6,0,42,\n' (exp b'6,0,42,\n') |
+| t4_const_value | const-symbol | 50.877 | OK | rc=0 (exp 0) out=b'10,3,\n' (exp b'10,3,\n') |
 | t4_decl_heads | decl-heads | 63.807 | OK | rc=0 (exp 0) out=b'7,9,\n' (exp b'7,9,\n') |
-| t4_def | #def | 63.111 | OK | rc=0 (exp 0) out=b'7,35,10,\n' (exp b'7,35,10,\n') |
+| t4_def | #def | 43.165 | OK | rc=0 (exp 0) out=b'7,35,10,\n' (exp b'7,35,10,\n') |
 | t4_early_return | early-return | 73.772 | OK | rc=0 (exp 0) out=b'9,6,\n' (exp b'9,6,\n') |
 | t4_loc | #loc | 78.626 | OK | rc=0 (exp 0) out=b'5,\n' (exp b'5,\n') |
 | t4_native | native-asm | 41.776 | OK | rc=0 (exp 0) out=b'1,42,\n' (exp b'1,42,\n') |
