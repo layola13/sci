@@ -5,24 +5,25 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| p1_arith | baseline | 64.184 | OK | rc=32 (exp 32) out=b'' (exp b'') |
-| p2_if | baseline | 70.941 | OK | rc=11 (exp 11) out=b'' (exp b'') |
-| p3_while | baseline | 86.709 | OK | rc=15 (exp 15) out=b'' (exp b'') |
-| p4_call | baseline | 72.658 | OK | rc=42 (exp 42) out=b'' (exp b'') |
-| p5_print | baseline | 66.235 | OK | rc=42 (exp 42) out=b'OK=42\n' (exp b'OK=42\n') |
-| q1_arith | baseline | 71.425 | OK | rc=32 (exp 32) out=b'32\n' (exp b'32\n') |
-| q2_while_sum | baseline | 53.698 | OK | rc=186 (exp 186) out=b'5050\n' (exp b'5050\n') |
-| q3_call_if | baseline | 57.044 | OK | rc=11 (exp 11) out=b'42\n' (exp b'42\n') |
-| std_test | std_test | 66.670 | OK | rc=3 (exp 3) out=b'3\n' (exp b'3\n') |
-| t2_br_null | br_null | 90.582 | OK | rc=0 (exp 0) out=b'BN\n' (exp b'BN\n') |
-| t2_int_ops | integer-ops | 53.051 | OK | rc=27 (exp 27) out=b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n' (exp b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n') |
-| t2_multi_func | multi-function | 49.205 | OK | rc=17 (exp 17) out=b'17\n' (exp b'17\n') |
-| t2_nested_loop | nested-loop | 45.755 | OK | rc=60 (exp 60) out=b'60\n' (exp b'60\n') |
-| t2_panic | panic | 57.435 | OK | rc=77 (exp 77) out=b'P' (exp b'P') |
-| t2_pointer_casts | pointer-casts | 54.500 | OK | rc=14 (exp 14) out=b'8,5,0,-1,4294967295,1,1,\n' (exp b'8,5,0,-1,4294967295,1,1,\n') |
-| t2_recursion | recursion | 54.099 | OK | rc=120 (exp 120) out=b'120\n' (exp b'120\n') |
-| t2_stack_array | stack-array | 45.793 | OK | rc=26 (exp 26) out=b'26\n' (exp b'26\n') |
-| t2_width_types | i32-i64-unsigned | 93.440 | OK | rc=7 (exp 7) out=b'-1,4294967295,-1,255,-2,65535,-7,4294967296,\n' (exp b'-1,4294967295,-1,255,-2,65535,-7,4294967296,\n') |
+| p1_arith | baseline | 57.704 | OK | rc=32 (exp 32) out=b'' (exp b'') |
+| p2_if | baseline | 43.295 | OK | rc=11 (exp 11) out=b'' (exp b'') |
+| p3_while | baseline | 53.708 | OK | rc=15 (exp 15) out=b'' (exp b'') |
+| p4_call | baseline | 50.224 | OK | rc=42 (exp 42) out=b'' (exp b'') |
+| p5_print | baseline | 48.922 | OK | rc=42 (exp 42) out=b'OK=42\n' (exp b'OK=42\n') |
+| q1_arith | baseline | 48.141 | OK | rc=32 (exp 32) out=b'32\n' (exp b'32\n') |
+| q2_while_sum | baseline | 57.135 | OK | rc=186 (exp 186) out=b'5050\n' (exp b'5050\n') |
+| q3_call_if | baseline | 51.526 | OK | rc=11 (exp 11) out=b'42\n' (exp b'42\n') |
+| std_test | std_test | 56.472 | OK | rc=3 (exp 3) out=b'3\n' (exp b'3\n') |
+| t2_br_null | br_null | 53.429 | OK | rc=0 (exp 0) out=b'BN\n' (exp b'BN\n') |
+| t2_call_indirect | call-indirect | 44.274 | OK | rc=83 (exp 83) out=b'42,41,\n' (exp b'42,41,\n') |
+| t2_int_ops | integer-ops | 50.616 | OK | rc=27 (exp 27) out=b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n' (exp b'23,18,36,4,12,9,3,6,2,5,10,-10,9,1,0,1,1,0,1,0,1,1,1,27\n') |
+| t2_multi_func | multi-function | 49.093 | OK | rc=17 (exp 17) out=b'17\n' (exp b'17\n') |
+| t2_nested_loop | nested-loop | 63.723 | OK | rc=60 (exp 60) out=b'60\n' (exp b'60\n') |
+| t2_panic | panic | 55.852 | OK | rc=77 (exp 77) out=b'P' (exp b'P') |
+| t2_pointer_casts | pointer-casts | 57.912 | OK | rc=14 (exp 14) out=b'8,5,0,-1,4294967295,1,1,\n' (exp b'8,5,0,-1,4294967295,1,1,\n') |
+| t2_recursion | recursion | 64.517 | OK | rc=120 (exp 120) out=b'120\n' (exp b'120\n') |
+| t2_stack_array | stack-array | 48.241 | OK | rc=26 (exp 26) out=b'26\n' (exp b'26\n') |
+| t2_width_types | i32-i64-unsigned | 46.214 | OK | rc=7 (exp 7) out=b'-1,4294967295,-1,255,-2,65535,-7,4294967296,\n' (exp b'-1,4294967295,-1,255,-2,65535,-7,4294967296,\n') |
 
 本容器耗时基线（2026-12-01，本轮首测）：p1–p5 40.400–57.929 ms，
 q1–q3 42.731–50.053 ms，std_test 44.841 ms；分解测量 emit 4–7 ms、

@@ -59,7 +59,7 @@ fn isMacroDecl(line: []const u8) bool {
 }
 
 fn plainName(name: []const u8) []const u8 {
-    if (name.len > 1 and name[0] == '%') return name[1..];
+    if (name.len > 1 and (name[0] == '%' or name[0] == '@')) return name[1..];
     return name;
 }
 
@@ -76,7 +76,7 @@ fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_l
 fn parseOperand(tok_in: []const u8) Operand {
     const tok = std.mem.trim(u8, tok_in, " \t");
     if (tok.len == 0) return .{ .imm = 0 };
-    if (tok[0] == '&') return .{ .addr = std.mem.trim(u8, tok[1..], " \t") };
+    if (tok[0] == '&') return .{ .addr = plainName(std.mem.trim(u8, tok[1..], " \t")) };
     if (std.mem.indexOfScalar(u8, tok, '+')) |plus| {
         const name = std.mem.trim(u8, tok[0..plus], " \t");
         const off = std.fmt.parseInt(i64, std.mem.trim(u8, tok[plus + 1 ..], " \t"), 10) catch 0;
@@ -302,6 +302,21 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
     if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
 }
 
+fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
+    const open = std.mem.indexOfScalar(u8, text, '(') orelse return error.BadCall;
+    const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
+    const callee = std.mem.trim(u8, text[0..open], " \t");
+    const args = try splitOperandList(text[open + 1 .. close], func.var_offsets.allocator);
+    try evalOperand(writer, func, parseOperand(callee), "r10");
+    const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
+    for (args.items, 0..) |arg, i| {
+        if (i >= argregs.len) return error.TooManyArgs;
+        try evalOperand(writer, func, parseOperand(arg), argregs[i]);
+    }
+    try writer.writeAll("    call *%r10\n");
+    if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+}
+
 fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     try encoder.label(writer, func.name);
     try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
@@ -381,6 +396,10 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try emitCall(writer, func, dest, rhs[5..]);
                 continue;
             }
+            if (std.mem.startsWith(u8, rhs, "call_indirect ")) {
+                try emitIndirectCall(writer, func, dest, rhs[14..]);
+                continue;
+            }
             if (std.mem.startsWith(u8, rhs, "load ")) {
                 const load_text = rhs[5..];
                 var size: []const u8 = "i64";
@@ -454,6 +473,10 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         }
         if (std.mem.startsWith(u8, line, "call ")) {
             try emitCall(writer, func, null, line[5..]);
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "call_indirect ")) {
+            try emitIndirectCall(writer, func, null, line[14..]);
             continue;
         }
         if (std.mem.startsWith(u8, line, "panic(")) {
@@ -856,6 +879,26 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits indirect calls through a function-pointer slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    f = bitcast &@inc as ptr
+        \\    r = call_indirect f(41)
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq inc(%rip), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call *%r10") != null);
 }
 
 test "emits pointer, take and cast forms" {

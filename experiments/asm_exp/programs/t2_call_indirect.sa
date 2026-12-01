@@ -1,0 +1,44 @@
+// T2 extra form: call_indirect through a function pointer.
+// Expected stdout: 42,41,
+// Expected exit code: 83.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@inc(x: i64) -> i64:
+L_ENTRY:
+    r = add x, 1
+    return r
+
+@dec(x: i64) -> i64:
+L_ENTRY:
+    r = sub x, 1
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    f = bitcast &@inc as ptr
+    g = bitcast &@dec as ptr
+    a = call_indirect f(41)
+    b = call_indirect g(a)
+    call @sa_print_i64(a)
+    call @sa_print_bytes(&SEP, 1)
+    call @sa_print_i64(b)
+    call @sa_print_bytes(&SEP, 1)
+    call @sa_print_bytes(&NL, 1)
+    total = add a, b
+    return total

@@ -47,6 +47,7 @@ CORPORA = {
     "t2_br_null": ("programs/t2_br_null.sa", 0, b"BN\n", "br_null"),
     "t2_pointer_casts": ("programs/t2_pointer_casts.sa", 14,
                          b"8,5,0,-1,4294967295,1,1,\n", "pointer-casts"),
+    "t2_call_indirect": ("programs/t2_call_indirect.sa", 83, b"42,41,\n", "call-indirect"),
 }
 
 
