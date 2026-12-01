@@ -12,6 +12,7 @@ const Operand = union(enum) {
 
 const Func = struct {
     name: []const u8,
+    fallible: bool = false,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -144,6 +145,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             }
             current = .{
                 .name = name,
+                .fallible = std.mem.endsWith(u8, std.mem.trimEnd(u8, line, ":"), "!"),
                 .params = params,
                 .body = std.array_list.Managed([]const u8).init(allocator),
                 .var_offsets = std.StringHashMap(i64).init(allocator),
@@ -346,6 +348,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         if (std.mem.startsWith(u8, line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");
             if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
+            if (func.fallible) {
+                // Wire layout: {u32 status @0, T payload @8}; return its address.
+                try writer.writeAll("    leaq __sa_fallible_buf(%rip), %r10\n");
+                try writer.writeAll("    movq %rax, 8(%r10)\n");
+                try writer.writeAll("    testq %rax, %rax\n    setne %dl\n    movzbq %dl, %rax\n    movl %eax, 0(%r10)\n");
+                try writer.writeAll("    movq %r10, %rax\n");
+            }
             try writer.writeAll("    leave\n    ret\n");
             continue;
         }
@@ -442,6 +451,12 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
             var rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
             if (std.mem.startsWith(u8, rhs, "atomic_load ")) rhs = rhs["atomic_".len..];
+            if (rhs.len > 0 and rhs[0] == '?') {
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, rhs[1..], " \t")), "rax");
+                try writer.writeAll("    movq 8(%rax), %rax\n");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
             if (std.mem.startsWith(u8, rhs, "stack_alloc")) continue;
             if (std.mem.startsWith(u8, rhs, "call ")) {
                 try emitCall(writer, func, dest, rhs[5..]);
@@ -619,6 +634,7 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
         \\    .lcomm __pi_buf, 32
         \\    .lcomm __sa_heap, 65536
         \\    .lcomm __sa_heap_off, 8
+        \\    .lcomm __sa_fallible_buf, 16
         \\    .text
         \\__sa_print_i64:
         \\    pushq %rbp
@@ -950,6 +966,36 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits fallible wire aggregate and ? payload unwrap" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@maybe(v: i64) -> i64!:
+        \\L_ENTRY:
+        \\    return v
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    r = call @maybe(7)
+        \\    x = ? r
+        \\    y = ?r
+        \\    return x
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, ".lcomm __sa_fallible_buf, 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %rax, 8(%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movl %eax, 0(%r10)") != null);
+    var count: usize = 0;
+    var it = std.mem.splitSequence(u8, out, "movq 8(%rax), %rax");
+    while (it.next()) |_| count += 1;
+    try std.testing.expect(count == 3); // splitSequence yields prefix + 2 matches
 }
 
 test "emits atomic stores, locked RMW and two-result cmpxchg" {

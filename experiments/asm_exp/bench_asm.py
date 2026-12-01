@@ -50,6 +50,7 @@ CORPORA = {
     "t2_call_indirect": ("programs/t2_call_indirect.sa", 83, b"42,41,\n", "call-indirect"),
     "t2_atomics": ("programs/t2_atomics.sa", 99,
                    b"10,10,15,12,8,9,10,7,1,99,0,99,\n", "atomics"),
+    "t2_fallible": ("programs/t2_fallible.sa", 7, b"7\n", "fallible-?"),
 }
 
 
