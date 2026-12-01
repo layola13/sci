@@ -330,7 +330,9 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
         else if (std.mem.eql(u8, target, "i32"))
             try writer.writeAll("    movslq %eax, %rax\n")
         else if (std.mem.eql(u8, target, "u32"))
-            try writer.writeAll("    movl %eax, %eax\n");
+            try writer.writeAll("    movl %eax, %eax\n")
+        else if (target.len == 0)
+            try writer.writeAll("    movslq %eax, %rax\n");
     } else if (std.mem.eql(u8, kind, "inext"))
         try writer.writeAll("    movslq %eax, %rax\n")
     else if (std.mem.eql(u8, kind, "zext"))
@@ -710,7 +712,13 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try emitExtend(writer, func, dest, operand, true);
                 continue;
             }
-            const unary_kinds = [_][]const u8{ "bitcast", "assume_borrow", "assume_safe", "inext", "zext", "trunc" };
+            if (std.mem.startsWith(u8, rhs, "zext ")) {
+                var operand = std.mem.trim(u8, rhs[5..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try emitExtend(writer, func, dest, operand, false);
+                continue;
+            }
+            const unary_kinds = [_][]const u8{ "bitcast", "assume_borrow", "assume_safe", "inext", "trunc" };
             var handled_unary = false;
             for (unary_kinds) |kind| {
                 if (!std.mem.startsWith(u8, rhs, kind) or rhs.len <= kind.len or rhs[kind.len] != ' ') continue;
