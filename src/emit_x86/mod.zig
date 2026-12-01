@@ -730,7 +730,9 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "take ")) {
-                const target = parseOperand(std.mem.trim(u8, rhs[5..], " \t"));
+                var take_text = std.mem.trim(u8, rhs[5..], " \t");
+                if (std.mem.indexOf(u8, take_text, " as ")) |as_idx| take_text = std.mem.trim(u8, take_text[0..as_idx], " \t");
+                const target = parseOperand(take_text);
                 const mem = try targetMem(writer, func, target);
                 try loadReg(writer, mem, "i64");
                 try encoder.line(writer, "    movq $0, {s}", .{mem});
