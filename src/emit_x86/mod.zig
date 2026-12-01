@@ -1117,13 +1117,46 @@ fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.S
 
 /// Emit GNU as (AT&T syntax) x86-64 assembly for the supported SA subset.
 /// Mirrors src/emit_wasm/mod.zig: a small text emitter with no backend deps.
+/// `#def NAME = LITERAL` (ebnf_cn.md:18) is a preprocessor constant. Collect
+/// the declarations, drop their lines and substitute them word-wise.
+fn collectDefs(allocator: std.mem.Allocator, source: []const u8) !std.StringHashMap([]const u8) {
+    var defs = std.StringHashMap([]const u8).init(allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (!std.mem.startsWith(u8, line, "#def ")) continue;
+        const rest = std.mem.trim(u8, line[5..], " \t");
+        const eq = std.mem.indexOfScalar(u8, rest, '=') orelse continue;
+        const name = std.mem.trim(u8, rest[0..eq], " \t");
+        const value = std.mem.trim(u8, rest[eq + 1 ..], " \t");
+        if (name.len != 0 and value.len != 0) try defs.put(name, value);
+    }
+    return defs;
+}
+
+fn expandDefs(allocator: std.mem.Allocator, source: []const u8, defs: *std.StringHashMap([]const u8)) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.startsWith(u8, stripComment(raw), "#def ")) continue;
+        var text: []const u8 = raw;
+        var it = defs.iterator();
+        while (it.next()) |entry| text = try replaceWord(allocator, text, entry.key_ptr.*, entry.value_ptr.*);
+        try out.appendSlice(text);
+        try out.append('\n');
+    }
+    return out.items;
+}
+
 pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
     var macros = try collectMacros(allocator, source);
     var seq: usize = 0;
     const expanded_source = if (macros.count() == 0) source else try expandMacros(allocator, source, &macros, &seq);
-    const funcs = try parseFuncs(allocator, expanded_source);
+    var defs = try collectDefs(allocator, expanded_source);
+    const final_source = if (defs.count() == 0) expanded_source else try expandDefs(allocator, expanded_source, &defs);
+    const funcs = try parseFuncs(allocator, final_source);
     try writer.writeAll("    .text\n");
-    var lines = std.mem.splitScalar(u8, expanded_source, '\n');
+    var lines = std.mem.splitScalar(u8, final_source, '\n');
     while (lines.next()) |raw| {
         const line = stripComment(raw);
         if (!std.mem.startsWith(u8, line, "@const")) continue;
