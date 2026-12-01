@@ -52,6 +52,14 @@ fn stripComment(raw: []const u8) []const u8 {
     return line;
 }
 
+/// InstKind.br is the bare token `br`; a word boundary is required so names
+/// like `bravo`, `brk`, `break_*`, `branch_*`, `broadcast_*` stay plain assigns.
+/// `br_null` is matched earlier and has '_' at position 2, so it is excluded.
+fn isBranch(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, "br")) return false;
+    return line.len == 2 or line[2] == ' ' or line[2] == '\t';
+}
+
 fn isOwnershipMarker(line: []const u8) bool {
     return line.len > 1 and (line[0] == '!' or line[0] == '^');
 }
@@ -649,7 +657,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
             continue;
         }
-        if (std.mem.startsWith(u8, line, "br")) {
+        if (isBranch(line)) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
             const cond = std.mem.trim(u8, line[2..arrow], " \t");
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
