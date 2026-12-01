@@ -1,0 +1,41 @@
+// T2 extra form: logical/arithmetic right shifts (lshr / ashr / shr).
+// Expected stdout: 25,-4,15,
+// Expected exit code: 36.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    a = 100 as i64
+    r1 = lshr a, 2
+    r2 = ashr -16, 2
+    r3 = shr 255, 4
+    call @show(r1)
+    call @show(r2)
+    call @show(r3)
+    call @sa_print_bytes(&NL, 1)
+    s1 = add r1, r2
+    total = add s1, r3
+    return total

@@ -306,6 +306,10 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
             try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n    movq %rdx, %rax\n");
         } else if (std.mem.eql(u8, op_name, "shl")) {
             try writer.writeAll("    shlq %cl, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "lshr") or std.mem.eql(u8, op_name, "shr")) {
+            try writer.writeAll("    shrq %cl, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "ashr")) {
+            try writer.writeAll("    sarq %cl, %rax\n");
         } else if (std.mem.eql(u8, op_name, "eq") or std.mem.eql(u8, op_name, "ne") or
             std.mem.eql(u8, op_name, "slt") or std.mem.eql(u8, op_name, "sle") or
             std.mem.eql(u8, op_name, "sgt") or std.mem.eql(u8, op_name, "sge") or
@@ -1044,6 +1048,28 @@ test "emits the full integer op and comparison families" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits logical and arithmetic right shifts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = 100 as i64
+        \\    b = lshr a, 2
+        \\    c = ashr -16, 2
+        \\    d = shr 255, 4
+        \\    return d
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "shrq %cl, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "sarq %cl, %rax") != null);
 }
 
 test "emits f64 ops through xmm registers" {
