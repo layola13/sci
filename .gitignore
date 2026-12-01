@@ -125,3 +125,4 @@ cxu.code-workspace
 
 # asm-exp benchmark outputs
 /experiments/asm_exp/out/
+/experiments/asm_exp/out_asm/

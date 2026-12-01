@@ -577,3 +577,31 @@ test "emits vtable @const as a rodata function-pointer array" {
     try std.testing.expect(std.mem.indexOf(u8, out, "SLA_FNPTR_VT_barrier_worker:\n    .quad sla__barrier_worker\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "SLA_FNPTR_VT_pair:\n    .quad one\n    .quad two\n") != null);
 }
+
+test "emits recursive self-call with function-scoped branch labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@fact(n: i64) -> i64:
+        \\L_ENTRY:
+        \\    base = sle n, 1
+        \\    br base -> L_BASE, L_REC
+        \\L_BASE:
+        \\    return 1
+        \\L_REC:
+        \\    n1 = sub n, 1
+        \\    rest = call @fact(n1)
+        \\    r = mul n, rest
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "fact:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jne fact_L_BASE\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp fact_L_REC\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call fact\n") != null);
+}

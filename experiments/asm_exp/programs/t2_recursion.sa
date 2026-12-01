@@ -1,0 +1,38 @@
+// T2 form: recursion (self-call with base case).
+// Expected: stdout "120\n", exit code 120 (5! = 120).
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@fact(n: i64) -> i64:
+L_ENTRY:
+    base = sle n, 1
+    br base -> L_BASE, L_REC
+L_BASE:
+    return 1
+L_REC:
+    n1 = sub n, 1
+    rest = call @fact(n1)
+    r = mul n, rest
+    !base
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    f = call @fact(5)
+    call @sa_print_i64(f)
+    call @sa_print_bytes(&NL, 1)
+    return f
