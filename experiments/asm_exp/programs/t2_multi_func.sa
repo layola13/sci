@@ -1,0 +1,48 @@
+// T2 form: multi-function call chain with distinct stack frames.
+// f1(10) -> f2(11) (with its own stack slot) -> f3(22) -> 17.
+// Expected: stdout "17\n", exit code 17.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@f3(c: i64) -> i64:
+L_ENTRY:
+    r = sub c, 5
+    return r
+
+@f2(b: i64) -> i64:
+L_ENTRY:
+    b_slot = stack_alloc 8
+    store b_slot+0, b as i64
+    stored = load b_slot+0 as i64
+    z = mul stored, 2
+    w = call @f3(z)
+    !b
+    return w
+
+@f1(a: i64) -> i64:
+L_ENTRY:
+    x = add a, 1
+    y = call @f2(x)
+    !a
+    return y
+
+@main() -> i32:
+L_ENTRY:
+    r = call @f1(10)
+    call @sa_print_i64(r)
+    call @sa_print_bytes(&NL, 1)
+    return r

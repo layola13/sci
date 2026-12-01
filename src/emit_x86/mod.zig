@@ -632,3 +632,38 @@ test "emits nested loops with distinct function-scoped label pairs" {
     try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_INNER_COND\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_DONE\n") != null);
 }
+
+test "emits a multi-function chain with independent frames" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@leaf(v: i64) -> i64:
+        \\L_ENTRY:
+        \\    r = sub v, 5
+        \\    return r
+        \\
+        \\@mid(v: i64) -> i64:
+        \\L_ENTRY:
+        \\    slot = stack_alloc 8
+        \\    store slot+0, v as i64
+        \\    loaded = load slot+0 as i64
+        \\    w = call @leaf(loaded)
+        \\    return w
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    r = call @mid(22)
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaf:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "mid:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call leaf\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call mid\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movl %edi, ") == null); // i64 params keep 64-bit stores
+}

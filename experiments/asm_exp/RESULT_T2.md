@@ -5,17 +5,18 @@
 
 | 语料 | 形态 | asm 编译 (ms) | 输出对预期 | 证据 |
 | --- | --- | ---: | --- | --- |
-| p1_arith | baseline | 49.874 | OK | rc=32 (exp 32) out=b'' (exp b'') |
-| p2_if | baseline | 42.536 | OK | rc=11 (exp 11) out=b'' (exp b'') |
-| p3_while | baseline | 41.373 | OK | rc=15 (exp 15) out=b'' (exp b'') |
-| p4_call | baseline | 42.164 | OK | rc=42 (exp 42) out=b'' (exp b'') |
-| p5_print | baseline | 42.761 | OK | rc=42 (exp 42) out=b'OK=42\n' (exp b'OK=42\n') |
-| q1_arith | baseline | 39.841 | OK | rc=32 (exp 32) out=b'32\n' (exp b'32\n') |
-| q2_while_sum | baseline | 40.403 | OK | rc=186 (exp 186) out=b'5050\n' (exp b'5050\n') |
-| q3_call_if | baseline | 38.427 | OK | rc=11 (exp 11) out=b'42\n' (exp b'42\n') |
-| std_test | std_test | 37.926 | OK | rc=3 (exp 3) out=b'3\n' (exp b'3\n') |
-| t2_nested_loop | nested-loop | 47.654 | OK | rc=60 (exp 60) out=b'60\n' (exp b'60\n') |
-| t2_recursion | recursion | 40.893 | OK | rc=120 (exp 120) out=b'120\n' (exp b'120\n') |
+| p1_arith | baseline | 46.274 | OK | rc=32 (exp 32) out=b'' (exp b'') |
+| p2_if | baseline | 61.095 | OK | rc=11 (exp 11) out=b'' (exp b'') |
+| p3_while | baseline | 69.040 | OK | rc=15 (exp 15) out=b'' (exp b'') |
+| p4_call | baseline | 62.957 | OK | rc=42 (exp 42) out=b'' (exp b'') |
+| p5_print | baseline | 59.561 | OK | rc=42 (exp 42) out=b'OK=42\n' (exp b'OK=42\n') |
+| q1_arith | baseline | 52.532 | OK | rc=32 (exp 32) out=b'32\n' (exp b'32\n') |
+| q2_while_sum | baseline | 45.008 | OK | rc=186 (exp 186) out=b'5050\n' (exp b'5050\n') |
+| q3_call_if | baseline | 45.438 | OK | rc=11 (exp 11) out=b'42\n' (exp b'42\n') |
+| std_test | std_test | 45.865 | OK | rc=3 (exp 3) out=b'3\n' (exp b'3\n') |
+| t2_multi_func | multi-function | 40.783 | OK | rc=17 (exp 17) out=b'17\n' (exp b'17\n') |
+| t2_nested_loop | nested-loop | 55.468 | OK | rc=60 (exp 60) out=b'60\n' (exp b'60\n') |
+| t2_recursion | recursion | 57.377 | OK | rc=120 (exp 120) out=b'120\n' (exp b'120\n') |
 
 本容器耗时基线（2026-12-01，本轮首测）：p1–p5 40.400–57.929 ms，
 q1–q3 42.731–50.053 ms，std_test 44.841 ms；分解测量 emit 4–7 ms、
