@@ -53,6 +53,8 @@ CORPORA = {
     "t2_fallible": ("programs/t2_fallible.sa", 7, b"7\n", "fallible-?"),
     "t2_float": ("programs/t2_float.sa", 9, b"5,1,1,1,1,3,6,\n", "f64-ops"),
     "t2_shifts": ("programs/t2_shifts.sa", 36, b"25,-4,15,\n", "right-shifts"),
+    "t2_float_edges": ("programs/t2_float_edges.sa", 0,
+                       b"16777216,16777217,1,1,1,\n", "float-edges"),
 }
 
 

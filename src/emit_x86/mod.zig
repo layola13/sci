@@ -222,7 +222,7 @@ fn emitFloatBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
         try writer.writeAll("    divsd %xmm1, %xmm0\n")
     else if (std.mem.startsWith(u8, op_name, "fcmp_")) {
         try writer.writeAll("    ucomisd %xmm1, %xmm0\n");
-        const set = if (std.mem.eql(u8, op_name, "fcmp_eq")) "sete" else if (std.mem.eql(u8, op_name, "fcmp_lt")) "setb" else if (std.mem.eql(u8, op_name, "fcmp_gt")) "seta" else if (std.mem.eql(u8, op_name, "fcmp_le")) "setbe" else "setae";
+        const set = if (std.mem.eql(u8, op_name, "fcmp_eq")) "sete" else if (std.mem.eql(u8, op_name, "fcmp_ne")) "setne" else if (std.mem.eql(u8, op_name, "fcmp_lt")) "setb" else if (std.mem.eql(u8, op_name, "fcmp_gt")) "seta" else if (std.mem.eql(u8, op_name, "fcmp_le")) "setbe" else "setae";
         try encoder.line(writer, "    {s} %al", .{set});
         try writer.writeAll("    movzbq %al, %rax\n");
         try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
@@ -618,6 +618,14 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
                 try writer.writeAll("    cvttsd2si %xmm0, %rax\n");
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fptrunc ")) {
+                var operand = std.mem.trim(u8, rhs[8..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "fneg ")) {
@@ -1046,6 +1054,31 @@ test "emits the full integer op and comparison families" {
         "sete %al", "setne %al", "setl %al", "setle %al", "setg %al", "setge %al",
         "setb %al", "setbe %al", "seta %al", "setae %al",
     };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits fptrunc rounding and all fcmp predicates" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    b = sitofp 16777217 as f64
+        \\    n = fptrunc b as f32
+        \\    e = fcmp_eq b, n
+        \\    ne = fcmp_ne b, n
+        \\    le = fcmp_le b, n
+        \\    ge = fcmp_ge b, n
+        \\    return ne
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
 }
