@@ -20,6 +20,9 @@ const Func = struct {
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
     heap_vars: std.StringHashMap(void),
+    /// `tmp = stack_alloc <runtime expr>` variables whose frame size is not
+    /// known until run time (e.g. sa_std/core/slice/sort.sa:7 `elem_size`).
+    dyn_stack: std.StringHashMap([]const u8),
     var_width: std.StringHashMap([]const u8),
     next_offset: i64,
 
@@ -138,6 +141,12 @@ fn stackAllocSize(text_in: []const u8) i64 {
     return 8;
 }
 
+fn isDynamicStackSize(text_in: []const u8) bool {
+    const text = std.mem.trim(u8, text_in, " \t");
+    if (std.fmt.parseInt(i64, text, 10)) |_| return false else |_| {}
+    return !std.mem.eql(u8, text, "Slice_SIZE") and !std.mem.eql(u8, text, "DefaultHasher_SIZE");
+}
+
 fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
@@ -156,16 +165,24 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
     if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
         const dests = std.mem.trim(u8, line[0..eq], " \t");
         const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        const stack_expr: ?[]const u8 = if (std.mem.startsWith(u8, rhs, "stack_alloc"))
+            std.mem.trim(u8, rhs["stack_alloc".len..], " \t")
+        else
+            null;
+        const dynamic = if (stack_expr) |e| isDynamicStackSize(e) else false;
         var size: i64 = 8;
-        if (std.mem.startsWith(u8, rhs, "stack_alloc")) {
-            size = stackAllocSize(rhs["stack_alloc".len..]);
-        }
+        if (stack_expr) |e| size = stackAllocSize(e);
         var dest_it = std.mem.splitScalar(u8, dests, ',');
         while (dest_it.next()) |part| {
             const dest = std.mem.trim(u8, part, " \t");
             if (dest.len > 0 and isIdentChar(dest[0])) {
                 _ = try func.reserve(dest, size);
                 if (std.mem.startsWith(u8, rhs, "alloc ")) try func.heap_vars.put(dest, {});
+                if (dynamic) {
+                    // The slot holds the runtime pointer, not the bytes.
+                    try func.heap_vars.put(dest, {});
+                    try func.dyn_stack.put(dest, stack_expr.?);
+                }
             }
         }
     }
@@ -230,6 +247,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .body = std.array_list.Managed([]const u8).init(allocator),
                 .var_offsets = std.StringHashMap(i64).init(allocator),
                 .heap_vars = std.StringHashMap(void).init(allocator),
+                .dyn_stack = std.StringHashMap([]const u8).init(allocator),
                 .var_width = std.StringHashMap([]const u8).init(allocator),
                 .next_offset = 0,
             };
@@ -256,7 +274,10 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
         .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
         .addr => |name| {
             const n = plainName(name);
-            if (func.var_offsets.contains(n))
+            if (func.dyn_stack.contains(n)) {
+                // A dynamic stack_alloc slot holds the region pointer itself.
+                try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg });
+            } else if (func.var_offsets.contains(n))
                 try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg })
             else
                 try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ n, reg });
@@ -675,6 +696,20 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         if (std.mem.endsWith(u8, line, ":")) {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
             continue;
+        }
+        // E3: allocate a runtime-sized stack region at the point the SA
+        // statement executes. `leave` restores %rsp from %rbp on return, so
+        // no explicit unwind is required. The value expression is evaluated
+        // here (not in the prologue) because it may be a local assigned above.
+        if (std.mem.indexOf(u8, line, "= stack_alloc")) |eq| {
+            const dest = std.mem.trim(u8, line[0..eq], " \t");
+            const expr = std.mem.trim(u8, line[eq + "= stack_alloc".len..], " \t");
+            if (func.dyn_stack.contains(dest)) {
+                try evalOperand(writer, func, parseOperand(expr), "rax");
+                try writer.writeAll("    subq %rax, %rsp\n");
+                try encoder.line(writer, "    movq %rsp, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
         }
         if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
         if (line.len >= 2 and line[0] == '$' and line[line.len - 1] == '$') {

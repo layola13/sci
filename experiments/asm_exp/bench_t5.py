@@ -16,6 +16,7 @@ from bench_asm import EXP  # noqa: E402
 # name -> (source relative to EXP, expected rc, expected stdout bytes, form)
 T5_FIXES = {
     "t5_many_args": ("programs/t5_many_args.sa", 0, b"28\n36\n", "sysv-7plus-args"),
+    "t5_dyn_stack": ("programs/t5_dyn_stack.sa", 0, b"11\n22\n33\n", "e3-dynamic-stack"),
 }
 
 ALL_T5 = dict(ALL)

@@ -1,0 +1,22 @@
+// T5 E3 probe: runtime-sized stack_alloc must not clobber neighbours.
+// Expected stdout: 11\n22\n33\n, rc=0.
+
+@const NL = utf8:"\n"
+
+@main() -> i32:
+L_ENTRY:
+    n = 24
+    buf = stack_alloc n
+    store buf+0, 11 as u64
+    store buf+8, 22 as u64
+    store buf+16, 33 as u64
+    a = load buf+0 as u64
+    b = load buf+8 as u64
+    c = load buf+16 as u64
+    call @sa_print_i64(a)
+    call @sa_print_bytes(&NL, 1)
+    call @sa_print_i64(b)
+    call @sa_print_bytes(&NL, 1)
+    call @sa_print_i64(c)
+    call @sa_print_bytes(&NL, 1)
+    return 0
