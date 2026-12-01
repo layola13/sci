@@ -92,6 +92,8 @@ fn parseOperand(tok_in: []const u8) Operand {
         return .{ .slot = .{ .name = name, .off = off } };
     }
     if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
+    // SA u64 literals above i64::max keep their full bit pattern.
+    if (std.fmt.parseInt(u64, tok, 10)) |value| return .{ .imm = @bitCast(value) } else |_| {}
     if (std.mem.indexOfAny(u8, tok, ".eE") != null) {
         if (std.fmt.parseFloat(f64, tok)) |value| return .{ .float = value } else |_| {}
     }
@@ -1302,6 +1304,23 @@ test "emits fptrunc rounding and all fcmp predicates" {
     const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "parses full-width u64 immediates" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    m = 18446744073709551615 as u64
+        \\    return 0
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $-1, %rax") != null);
 }
 
 test "expands hygiene macros and dereferences heap pointer targets" {
