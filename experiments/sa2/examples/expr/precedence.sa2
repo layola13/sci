@@ -1,0 +1,6 @@
+// EXPR-1 (SA2): C precedence -> 2 + 3*4 - 6/3 = 12.
+// Expected exit code: 12.
+@main() -> i32:
+L_ENTRY:
+    x = 2 + 3 * 4 - 6 / 3
+    return x

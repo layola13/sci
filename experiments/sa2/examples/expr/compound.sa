@@ -1,0 +1,13 @@
+// EXPR-5 (handwritten): x += e / -= e / *= e expanded to x = x op e.
+// Expected exit code: 24.
+@main() -> i32:
+L_ENTRY:
+    x = 2
+    t0 = mul 3, 4
+    t1 = add x, t0
+    x = t1
+    t2 = sub x, 2
+    x = t2
+    t3 = mul x, 2
+    x = t3
+    return x

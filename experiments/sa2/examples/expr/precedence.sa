@@ -1,0 +1,9 @@
+// EXPR-1 (handwritten): the exact instruction stream the expander must emit.
+// Expected exit code: 12.
+@main() -> i32:
+L_ENTRY:
+    t0 = mul 3, 4
+    t1 = sdiv 6, 3
+    t2 = add 2, t0
+    x = sub t2, t1
+    return x

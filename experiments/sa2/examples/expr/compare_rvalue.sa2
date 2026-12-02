@@ -1,0 +1,10 @@
+// EXPR-7 (SA2): comparisons used as values (产值的比较指令) -> 0 + 1 + 7 = 8.
+// Expected exit code: 8.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 6
+    b = add 0, 4
+    x = a < b
+    y = a >= b
+    r = x + y + 7
+    return r

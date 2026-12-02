@@ -1,0 +1,20 @@
+// EXPR-4 (SA2): if/else comparison chain with arithmetic in each arm.
+// a=3, b=2, c=1 -> a<b false, b<c false -> c + a*2 = 7.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 3
+    b = add 0, 2
+    c = add 0, 1
+    if a < b {
+        r = a + b * 2
+        return r
+    } else {
+        if b < c {
+            r = b + c * 2
+            return r
+        } else {
+            r = c + a * 2
+            return r
+        }
+    }

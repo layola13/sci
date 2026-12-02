@@ -1,0 +1,9 @@
+// EXPR-5 (SA2): compound assignments -> (2 + 3*4 - 2) * 2 = 24.
+// Expected exit code: 24.
+@main() -> i32:
+L_ENTRY:
+    x = 2
+    x += 3 * 4
+    x -= 2
+    x *= 2
+    return x
