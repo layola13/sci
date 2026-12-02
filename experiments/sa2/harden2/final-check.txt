@@ -1,0 +1,11 @@
+name orig_lines sa2_lines save pct orig_check expanded_check effective_equal
+mpsc 776 772 4 0.52 check ok check ok: instructions=430 compile_tokens=860 verdict_cache=hit True
+linked_list 1146 1142 4 0.35 check ok check ok: instructions=2705 compile_tokens=5410 verdict_cache=hit True
+hashset 1059 1058 1 0.09 check ok check ok: instructions=4525 compile_tokens=9051 verdict_cache=hit True
+vec 1433 1426 7 0.49 check ok check ok: instructions=2004 compile_tokens=4008 verdict_cache=hit True
+btree_set 1072 1071 1 0.09 check ok check ok: instructions=4223 compile_tokens=8446 verdict_cache=hit True
+hashmap 2736 2718 18 0.66 check ok check ok: instructions=4090 compile_tokens=8180 verdict_cache=hit True
+btree_map 2320 2310 10 0.43 check ok check ok: instructions=3744 compile_tokens=7488 verdict_cache=hit True
+binary_heap 3004 3000 4 0.13 check ok check ok: instructions=2993 compile_tokens=5986 verdict_cache=hit True
+vec_deque 4925 4907 18 0.37 check ok check ok: instructions=3486 compile_tokens=6972 verdict_cache=hit True
+runtime_probe exit_code_stdout_equal True {'orig': (32, b''), 'expanded': (32, b'')}
