@@ -1,254 +1,254 @@
 RULE	FUNC	LINE	REASON
 R1	sa_vec_deque_with_capacity	36	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_len	73	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_capacity	79	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_is_empty	85	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_is_empty	86	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_is_empty	87	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_len	73	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_capacity	79	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_is_empty	85	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_is_empty	86	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_is_empty	87	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	vec_deque_next_capacity	100	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	vec_deque_realloc	126	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	vec_deque_realloc	143	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	144	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	145	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	vec_deque_realloc	143	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	144	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	145	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	vec_deque_realloc	161	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	vec_deque_realloc	165	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	166	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	167	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	vec_deque_realloc	165	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	166	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	167	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	vec_deque_realloc	168	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	vec_deque_realloc	169	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	170	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	171	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_realloc	173	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_reserve	208	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_reserve	209	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	vec_deque_realloc	169	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	170	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	171	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_realloc	173	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_reserve	208	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_reserve	209	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_reserve	217	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_reserve	221	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_reserve_exact	245	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_reserve_exact	246	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_reserve	221	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_reserve_exact	245	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_reserve_exact	246	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_reserve_exact	254	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_shrink_to	295	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_shrink_to	295	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_shrink_to	296	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_shrink_to	308	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_shrink_to_fit	334	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	vec_deque_force_contiguous	355	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_shrink_to_fit	334	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	vec_deque_force_contiguous	355	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	vec_deque_force_contiguous	356	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	vec_deque_force_contiguous	360	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	vec_deque_force_contiguous	360	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_as_slices	377	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_as_slices	395	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_as_slices	396	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_as_slices	395	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_as_slices	396	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_as_slices	399	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_as_slices	422	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_as_slices	422	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_make_contiguous	453	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_make_contiguous	468	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_make_contiguous	468	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_make_contiguous	469	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_make_contiguous	474	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_make_contiguous	489	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_make_contiguous	490	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_make_contiguous	491	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_get	509	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_make_contiguous	474	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_make_contiguous	489	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_make_contiguous	490	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_make_contiguous	491	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_get	509	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_get	510	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_get	513	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_get	514	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_get	515	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_get	516	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_get	517	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_get	518	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_get	513	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_get	514	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_get	515	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_get	516	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_get	517	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_get	518	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_get	519	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_get	520	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get	542	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_get	520	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get	542	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_get	543	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_get	547	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get	548	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get	549	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get	550	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get	551	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get	552	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_get	547	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get	548	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get	549	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get	550	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get	551	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get	552	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_get	553	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_get	554	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	582	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_get	554	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	582	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_get_mut_ptr	583	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_get_mut_ptr	587	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	588	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	589	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	590	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	591	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	592	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_get_mut_ptr	593	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	587	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	588	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	589	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	590	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	591	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	592	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_get_mut_ptr	593	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_front_mut_ptr	620	call temp with intervening instructions: evaluation order cannot be preserved
 R1	sa_vec_deque_try_back_mut_ptr	628	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_back_mut_ptr	632	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_back_mut_ptr	633	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_vec_deque_set	651	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_set	651	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_set	652	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_set	656	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_set	657	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_set	658	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_set	659	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_set	660	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_set	661	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_set	662	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_contains	688	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_contains	689	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_contains	690	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_contains	691	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_set	656	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_set	657	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_set	658	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_set	659	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_set	660	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_set	661	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_set	662	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_contains	688	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_contains	689	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_contains	690	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_contains	691	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_contains	698	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_contains	702	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_contains	703	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_contains	704	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_contains	702	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_contains	703	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_contains	704	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_contains	705	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_contains	706	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_contains	706	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_contains	707	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_contains	711	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	755	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	756	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_contains	711	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	755	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	756	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_swap	757	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_swap	764	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	765	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	766	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	768	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	769	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	770	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	772	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_swap	773	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_swap	764	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	765	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	766	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	768	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	769	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	770	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	772	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_swap	773	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_insert	811	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_insert	824	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_insert	829	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	829	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_insert	830	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_insert	831	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_insert	832	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_insert	833	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_insert	847	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_insert	848	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_insert	850	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	831	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	832	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	833	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	847	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	848	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_insert	850	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_remove	877	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_remove	883	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	883	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_remove	884	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_remove	885	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_remove	886	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	885	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	886	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_remove	893	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_remove	898	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	898	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_remove	899	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_remove	900	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_remove	901	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_remove	902	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_remove	916	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_swap_remove_front	946	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	900	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	901	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	902	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_remove	916	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_swap_remove_front	946	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_swap_remove_front	947	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_swap_remove_front	951	call temp with intervening instructions: evaluation order cannot be preserved
 R1	sa_vec_deque_try_swap_remove_front	952	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_vec_deque_try_swap_remove_front	955	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_swap_remove_front	955	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_swap_remove_front	957	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_swap_remove_back	983	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_swap_remove_back	983	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_swap_remove_back	984	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_swap_remove_back	988	call temp with intervening instructions: evaluation order cannot be preserved
 R1	sa_vec_deque_try_swap_remove_back	989	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_vec_deque_try_swap_remove_back	992	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_swap_remove_back	992	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_swap_remove_back	994	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_push_back	1022	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_push_back	1025	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_back	1026	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_back	1027	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_back	1028	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_back	1029	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_back	1030	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_back	1032	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1025	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1026	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1027	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1028	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1029	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1030	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_back	1032	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_push_front	1058	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_push_front	1061	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_front	1062	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_front	1063	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_front	1064	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_front	1066	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_front	1067	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_push_front	1069	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1061	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1062	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1063	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1064	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1066	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1067	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_push_front	1069	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_pop_front	1096	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_pop_front	1099	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_front	1101	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_front	1102	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1099	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1101	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1102	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_pop_front	1103	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_pop_front	1104	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_front	1105	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_front	1106	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_front	1108	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1104	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1105	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1106	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_front	1108	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_pop_back	1136	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_pop_back	1139	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_back	1141	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_back	1142	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_back	1143	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_back	1144	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_back	1145	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1139	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1141	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1142	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1143	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1144	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1145	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_pop_back	1146	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_pop_back	1147	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_pop_back	1148	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_front	1177	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1147	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_pop_back	1148	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_front	1177	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_front	1178	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_front	1181	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_front	1182	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_front	1183	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_front	1181	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_front	1182	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_front	1183	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_front	1184	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_front	1185	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_front	1185	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_back	1203	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_back	1206	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_back	1207	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_back	1208	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_back	1209	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_back	1210	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_back	1211	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_back	1212	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_back	1206	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_back	1207	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_back	1208	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_back	1209	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_back	1210	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_back	1211	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_back	1212	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_back	1213	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_back	1214	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_back	1214	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_try_front	1235	call temp with intervening instructions: evaluation order cannot be preserved
 R1	sa_vec_deque_try_back	1243	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_back	1247	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_back	1248	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_vec_deque_clear	1267	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_clear	1267	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_clear	1275	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_rotate_left	1302	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_rotate_left	1306	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_rotate_left	1309	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_rotate_left	1310	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_rotate_left	1311	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_rotate_left	1312	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_rotate_left	1309	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_rotate_left	1310	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_rotate_left	1311	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_rotate_left	1312	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_rotate_right	1343	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_rotate_right	1347	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_rotate_right	1347	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_rotate_right	1348	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_rotate_right	1351	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_rotate_right	1352	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_rotate_right	1353	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_rotate_right	1354	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_truncate	1386	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_rotate_right	1351	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_rotate_right	1352	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_rotate_right	1353	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_rotate_right	1354	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_truncate	1386	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_truncate	1387	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_truncate_front	1409	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_truncate_front	1414	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_truncate_front	1415	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_truncate_front	1414	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_truncate_front	1415	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_truncate_front	1416	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_split_off	1438	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_split_off	1450	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_try_split_off	1454	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_try_split_off	1455	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_try_split_off	1457	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R1	sa_vec_deque_append	1491	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_try_split_off	1455	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_try_split_off	1457	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_vec_deque_append	1491	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_append	1498	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_vec_deque_append	1502	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_vec_deque_append	1502	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R2	vec_deque_realloc	145	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	vec_deque_realloc	160	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_reserve	209	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_reserve_exact	245	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_contains	679	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_contains	688	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_insert	791	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_remove	857	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_pop_front	1062	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_pop_back	1102	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_rotate_left	1254	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_rotate_left	1258	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_rotate_right	1295	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_rotate_right	1300	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_split_off	1388	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_split_off	1400	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_reserve	205	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_reserve_exact	241	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_contains	656	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_contains	663	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_insert	748	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_remove	814	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_pop_front	1013	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_pop_back	1051	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_rotate_left	1195	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_rotate_left	1199	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_rotate_right	1234	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_rotate_right	1239	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_split_off	1325	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_split_off	1337	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R4	vec_deque_next_capacity	93	stack slot still used as loop-carried merge, not a diamond
 R4	vec_deque_realloc	153	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_contains	672	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_try_insert	797	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_try_remove	866	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_truncate_front	1358	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_try_split_off	1393	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_contains	649	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_try_insert	754	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_try_remove	823	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_truncate_front	1295	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_try_split_off	1330	stack slot still used as loop-carried merge, not a diamond

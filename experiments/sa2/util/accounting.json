@@ -2,9 +2,9 @@
   "hashmap": {
     "orig_lines": 2736,
     "base_lines": 2718,
-    "final_lines": 2460,
-    "reduction": 276,
-    "reduction_pct": 10.09,
+    "final_lines": 2456,
+    "reduction": 280,
+    "reduction_pct": 10.23,
     "verify": true,
     "verify_detail": "ok",
     "probe": [
@@ -13,8 +13,8 @@
     ],
     "r1": {
       "pool": 293,
-      "used": 28,
-      "left": 265
+      "used": 30,
+      "left": 263
     },
     "r2": {
       "pool": 50,
@@ -42,9 +42,9 @@
   "binary_heap": {
     "orig_lines": 3004,
     "base_lines": 3000,
-    "final_lines": 2968,
-    "reduction": 36,
-    "reduction_pct": 1.2,
+    "final_lines": 2965,
+    "reduction": 39,
+    "reduction_pct": 1.3,
     "verify": true,
     "verify_detail": "ok",
     "probe": [
@@ -53,8 +53,8 @@
     ],
     "r1": {
       "pool": 87,
-      "used": 7,
-      "left": 80
+      "used": 8,
+      "left": 79
     },
     "r2": {
       "pool": 28,
@@ -82,9 +82,9 @@
   "vec_deque": {
     "orig_lines": 4925,
     "base_lines": 4907,
-    "final_lines": 4870,
-    "reduction": 55,
-    "reduction_pct": 1.12,
+    "final_lines": 4807,
+    "reduction": 118,
+    "reduction_pct": 2.4,
     "verify": true,
     "verify_detail": "ok",
     "probe": [
@@ -93,8 +93,8 @@
     ],
     "r1": {
       "pool": 230,
-      "used": 8,
-      "left": 222
+      "used": 36,
+      "left": 194
     },
     "r2": {
       "pool": 39,

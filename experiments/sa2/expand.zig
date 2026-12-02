@@ -270,13 +270,14 @@ fn isIdentifier(s: []const u8) bool {
 //   expr        := ternary
 //   ternary     := equality [ '?' expr ':' ternary ]   (phase 4)
 //   equality    := relational (('==' | '!=') relational)*
-//   relational  := bitOr (('<' | '<=' | '>' | '>=') bitOr)*
+//   relational  := bitOr (('<' | '<=' | '>' | '>=' |
+//                          'u<' | 'u<=' | 'u>' | 'u>=') bitOr)*   (phase 6)
 //   bitOr       := bitXor ('|' bitXor)*                 (phase 5)
 //   bitXor      := bitAnd ('^' bitAnd)*                 (phase 5)
 //   bitAnd      := shift ('&' shift)*                   (phase 5)
 //   shift       := additive (('<<' | '>>') additive)*   (phase 5)
 //   additive    := multiplicative (('+' | '-') multiplicative)*
-//   multiplicative := unary (('*' | '/' | '%') unary)*
+//   multiplicative := unary (('*' | '/' | '%' | 'u/' | 'u%') unary)* (phase 6)
 //   unary       := '-' unary | primary
 //   primary     := INT | IDENT | call | '(' expr ')'
 //   call        := 'call' '@' IDENT '(' <raw balanced args> ')'
@@ -293,21 +294,29 @@ fn isIdentifier(s: []const u8) bool {
 // Compared against full C this deliberately puts bitwise ops above comparison;
 // see SA2-DESIGN.md §23 for the rationale. Parentheses always override.
 //
+// Phase 6 adds the unsigned variants with a single uniform surface rule: prefix
+// `u` to the signed operator symbol (`u< u<= u> u>= u/ u%`). They occupy the
+// exact same precedence tiers as their signed counterparts and map only to
+// sa_std-verified opcodes; see SA2-DESIGN.md §27–30 for the corpus rationale.
+//
 // Every operator maps to a fixed SA instruction name that is actually used
 // by handwritten sa_std. Signed forms are chosen once (no type inference);
-// users needing unsigned forms write plain SA, which is passed through.
+// unsigned forms are chosen explicitly by the `u` prefix at each operator.
 // A form with no mapping is a hard error, never an invented instruction.
 
 const Op = enum {
     add, sub, mul, div, rem,
+    udiv, urem, // unsigned div/mod (phase 6)
     shl, shr, // bitwise shifts (phase 5)
     and_, or_, xor_, // bitwise and/or/xor (phase 5)
     eq, ne, lt, le, gt, ge,
+    ult, ule, ugt, uge, // unsigned comparisons (phase 6)
 };
 
 fn isCompareOp(op: Op) bool {
     return switch (op) {
-        .eq, .ne, .lt, .le, .gt, .ge => true,
+        .eq, .ne, .lt, .le, .gt, .ge,
+        .ult, .ule, .ugt, .uge => true,
         else => false,
     };
 }
@@ -316,6 +325,7 @@ fn isCompareOp(op: Op) bool {
 /// the sa_std corpus; there is deliberately no fallback (no guessed mnemonics).
 /// Phase 5 names (and/or/xor/shl/shr) were verified by counting `= <op> ` forms
 /// in handwritten sa_std: and=759, or=202, xor=48, shl=147, shr=29.
+/// Phase 6 names: ult=184, ule=264, ugt=65, uge=181, udiv=48, urem=79.
 fn opInstr(op: Op) []const u8 {
     return switch (op) {
         .add => "add",
@@ -323,6 +333,8 @@ fn opInstr(op: Op) []const u8 {
         .mul => "mul",
         .div => "sdiv",
         .rem => "srem",
+        .udiv => "udiv",
+        .urem => "urem",
         .shl => "shl",
         .shr => "shr",
         .and_ => "and",
@@ -334,6 +346,10 @@ fn opInstr(op: Op) []const u8 {
         .le => "sle",
         .gt => "sgt",
         .ge => "sge",
+        .ult => "ult",
+        .ule => "ule",
+        .ugt => "ugt",
+        .uge => "uge",
     };
 }
 
@@ -402,6 +418,29 @@ const ExprParser = struct {
         if (c == '.') {
             self.float_seen = true;
             return .bad;
+        }
+        // Phase 6: one uniform lexical rule for all unsigned operators — `u`
+        // immediately followed by `<`, `>`, `/` or `%`. `u<=` / `u>=` are
+        // recognised first as three-character tokens. Anything else after
+        // `u` falls through to the ordinary identifier path, so no identifier
+        // is reserved (e.g. `ult`, `value` still lex as identifiers).
+        if (c == 'u' and self.pos + 1 < self.src.len) {
+            const n = self.src[self.pos + 1];
+            if (n == '<' or n == '>') {
+                if (self.pos + 2 < self.src.len and self.src[self.pos + 2] == '=') {
+                    self.pos += 3;
+                    self.saw_op = true;
+                    return .{ .op = if (n == '<') .ule else .uge };
+                }
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = if (n == '<') .ult else .ugt };
+            }
+            if (n == '/' or n == '%') {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = if (n == '/') .udiv else .urem };
+            }
         }
         if (atIdentStart(c)) {
             const start = self.pos;
@@ -604,7 +643,8 @@ const ExprParser = struct {
         while (true) {
             switch (self.peek()) {
                 .op => |op| {
-                    if (op != .mul and op != .div and op != .rem) break;
+                    if (op != .mul and op != .div and op != .rem and
+                        op != .udiv and op != .urem) break;
                     _ = self.next();
                     const rhs = try self.parseUnary();
                     lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
@@ -703,7 +743,8 @@ const ExprParser = struct {
         while (true) {
             switch (self.peek()) {
                 .op => |op| {
-                    if (op != .lt and op != .le and op != .gt and op != .ge) break;
+                    if (op != .lt and op != .le and op != .gt and op != .ge and
+                        op != .ult and op != .ule and op != .ugt and op != .uge) break;
                     _ = self.next();
                     const rhs = try self.parseBitOr();
                     lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
@@ -2147,4 +2188,109 @@ test "phase5: bitwise temps are deterministic" {
     const got = try expandForTest(a, src);
     try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = xor a, b\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = or c, d\n") != null);
+}
+
+test "phase6: unsigned comparisons map to corpus ult/ule/ugt/uge" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a u< b u<= c u> d u>= e\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = ult a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = ule __sa2_e_0, c\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = ugt __sa2_e_1, d\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_3 = uge __sa2_e_2, e\n") != null);
+}
+
+test "phase6: unsigned div/rem map to corpus udiv/urem" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 17 u/ 5 u% 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = udiv 17, 5\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = urem __sa2_e_0, 3\n") != null);
+}
+
+test "phase6: unsigned div/rem share multiplicative precedence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // (17 u/ 5) + 1 -> udiv first, then add
+    const got = try expandForTest(arena.allocator(), "    x = 17 u/ 5 + 1\n");
+    const p_div = std.mem.indexOf(u8, got, "    __sa2_e_0 = udiv 17, 5\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_1 = add __sa2_e_0, 1\n").?;
+    try std.testing.expect(p_div < p_add);
+}
+
+test "phase6: unsigned comparison binds looser than additive, tighter than equality" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // (a + 1) u< b == c -> add, ult, eq
+    const got = try expandForTest(arena.allocator(), "    x = a + 1 u< b == c\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add a, 1\n").?;
+    const p_ult = std.mem.indexOf(u8, got, "    __sa2_e_1 = ult __sa2_e_0, b\n").?;
+    const p_eq = std.mem.indexOf(u8, got, "    __sa2_e_2 = eq __sa2_e_1, c\n").?;
+    try std.testing.expect(p_add < p_ult and p_ult < p_eq);
+}
+
+test "phase6: unsigned comparison condition uses cmp + br (no truthiness)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if a u< b {
+        \\        return 1
+        \\    }
+        \\    return 2
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_cmp = std.mem.indexOf(u8, got, "    __sa2_e_0 = ult a, b\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_cmp < p_br);
+    // no `ne ..., 0` truthiness line for a comparison-root condition
+    try std.testing.expect(std.mem.indexOf(u8, got, " = ne __sa2_e_0, 0\n") == null);
+}
+
+test "phase6: unsigned arithmetic condition uses ne truthiness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if a u% b {
+        \\        return 1
+        \\    }
+        \\    return 2
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_rem = std.mem.indexOf(u8, got, "    __sa2_e_0 = urem a, b\n").?;
+    const p_ne = std.mem.indexOf(u8, got, "    __sa2_e_1 = ne __sa2_e_0, 0\n").?;
+    try std.testing.expect(p_rem < p_ne);
+}
+
+test "phase6: unsigned ops inside a ternary arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a u< b ? 17 u/ 5 : 17 u% 5\n");
+    // shared counter: cond ult=e0, slot=s1, then udiv=e2, else urem=e3, result=t4
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = udiv 17, 5\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_3 = urem 17, 5\n") != null);
+}
+
+test "phase6: unsigned temps are deterministic and u-prefixed identifiers pass through" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = a u< b\n    y = c u> d\n    z = ult\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+    try std.testing.expect(std.mem.indexOf(u8, one, "    __sa2_e_0 = ult a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, one, "    __sa2_e_1 = ugt c, d\n") != null);
+    // `ult` has no operator after `u`: it is an ordinary identifier, passed through.
+    try std.testing.expect(std.mem.indexOf(u8, one, "    z = ult\n") != null);
+}
+
+test "phase6: float operand in an unsigned expression is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.FloatOutOfScope,
+        expandForTest(arena.allocator(), "    x = a u< 1.5\n"));
 }

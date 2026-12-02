@@ -1,0 +1,9 @@
+// UNSIGNED-5 (SA2): unsigned ops inside a ternary arm (phase-4 integration).
+// 3 u< 5 ? 17 u/ 5 : 17 u% 5 -> 3.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    b = 5
+    x = a u< b ? 17 u/ 5 : 17 u% 5
+    return x

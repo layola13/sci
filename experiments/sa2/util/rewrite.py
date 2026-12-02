@@ -39,6 +39,9 @@ BANG = re.compile(r"^\s*!([A-Za-z_]\w*)\s*$")
 TERM = re.compile(r"^\s*(return|ret|panic)\b")
 OPS = re.compile(r"(?<![<>=!])([+\-*/%&^|]|<<|>>|==|!=|<=|>=|<|>)(?![=])")
 CALL = re.compile(r"\bcall\s+@[A-Za-z_]\w*\s*\(")
+# Segment 13: `u`-prefixed unsigned operators are single tokens, lexed before
+# the generic identifier rule (same rule as expand.zig next()).
+UOP = re.compile(r"u<=|u>=|u<|u>|u/|u%")
 
 OPS_SET = {"add", "sub", "mul", "sdiv", "srem", "eq", "ne", "slt", "sle",
            "sgt", "sge", "udiv", "urem", "ult", "ule", "ugt", "uge", "and",
@@ -51,17 +54,28 @@ OPS_SET = {"add", "sub", "mul", "sdiv", "srem", "eq", "ne", "slt", "sle",
 BITWISE_INFIX = {"and": "&", "or": "|", "xor": "^", "shl": "<<", "shr": ">>"}
 BITWISE_OPCODE = re.compile(r"^(and|or|xor|shl|shr)\s+(\S+)\s*,\s*(\S+)\s*$")
 
+# Segment 13: unsigned SA opcode forms with an SA2 expression-layer counterpart
+# (verified against sa_std in expand.zig opInstr / SA2-DESIGN §29). The SA2
+# surface is one uniform rule: prefix `u` to the signed operator symbol.
+UNSIGNED_INFIX = {"ult": "u<", "ule": "u<=", "ugt": "u>", "uge": "u>=",
+                  "udiv": "u/", "urem": "u%"}
+UNSIGNED_OPCODE = re.compile(r"^(ult|ule|ugt|uge|udiv|urem)\s+(\S+)\s*,\s*(\S+)\s*$")
+
 
 def opcode_to_infix(s):
-    """`op a, b` -> `a <sym> b` for the five mapped bitwise ops; else None."""
-    m = BITWISE_OPCODE.match(s.strip())
-    if not m:
-        return None
-    return "%s %s %s" % (m.group(2), BITWISE_INFIX[m.group(1)], m.group(3))
+    """`op a, b` -> `a <sym> b` for mapped bitwise/unsigned ops; else None."""
+    t = s.strip()
+    m = BITWISE_OPCODE.match(t)
+    if m:
+        return "%s %s %s" % (m.group(2), BITWISE_INFIX[m.group(1)], m.group(3))
+    m = UNSIGNED_OPCODE.match(t)
+    if m:
+        return "%s %s %s" % (m.group(2), UNSIGNED_INFIX[m.group(1)], m.group(3))
+    return None
 
 
 def sa2_expr_text(s):
-    """Return an SA2 spelling of `s` (bitwise opcode -> infix), or None."""
+    """Return an SA2 spelling of `s` (bitwise/unsigned opcode -> infix), or None."""
     t = s.strip()
     bi = opcode_to_infix(t)
     if bi is not None:
@@ -87,14 +101,18 @@ def is_sa2_expr(s):
         return False
     # call(...) is an opaque primary; strip those out before tokenizing
     masked = CALL.sub("CALLPRIMARY", s)
-    if re.search(r"[A-Za-z_]\w*\s+\w", masked):
+    # A `u`-prefixed operator must not look like `identifier whitespace word`
+    # (that shape is reserved for legacy `op a, b` opcodes). Mask it with a
+    # non-word placeholder only for this check; keep it intact for tokenizing.
+    if re.search(r"[A-Za-z_]\w*\s+\w", UOP.sub("@@", masked)):
         return False
-    # `<<`/`>>` must precede the single-char `<`/`>` alternatives so shifts
-    # stay one token (same C-style lexing rule as expand.zig).
-    toks = re.findall(r"\d+|[A-Za-z_]\w*|<<|>>|==|!=|<=|>=|[+\-*/%<>()?:&|^]", masked)
+    # `u<=`/`u>=`/`u<`/`u>` and `<<`/`>>` must precede their single-char
+    # alternatives so each stays one token (same lexing rule as expand.zig).
+    toks = re.findall(r"\d+|u<=|u>=|u<|u>|u/|u%|[A-Za-z_]\w*|<<|>>|==|!=|<=|>=|[+\-*/%<>()?:&|^]", masked)
     if "".join(toks).replace("CALLPRIMARY", "") == "":
         return False
-    allowed = set("+-*/%<>()?:&|^") | {"==", "!=", "<=", ">=", "<<", ">>"}
+    allowed = set("+-*/%<>()?:&|^") | {"==", "!=", "<=", ">=", "<<", ">>",
+                                       "u<", "u<=", "u>", "u>=", "u/", "u%"}
     for t in toks:
         if re.match(r"^\d+$", t) or re.match(r"^[A-Za-z_]\w*$", t):
             continue
@@ -199,13 +217,18 @@ class Harness:
                 os.remove(p)
 
     def baseline(self):
-        p = os.path.join(self.srcdir, "_util_orig_%s.sa" % self.name)
-        open(p, "w", encoding="utf-8").write("\n".join(self.orig) + "\n")
-        try:
-            return self.probe(p)
-        finally:
-            if os.path.exists(p):
-                os.remove(p)
+        # The handwritten original never changes; recompiling and running it
+        # on every candidate verification is the dominant cost for the large
+        # files. Cache the one-time result (exit code + stdout).
+        if getattr(self, "_baseline_cache", None) is None:
+            p = os.path.join(self.srcdir, "_util_orig_%s.sa" % self.name)
+            open(p, "w", encoding="utf-8").write("\n".join(self.orig) + "\n")
+            try:
+                self._baseline_cache = self.probe(p)
+            finally:
+                if os.path.exists(p):
+                    os.remove(p)
+        return self._baseline_cache
 
     def verify(self, lines, tag="cand"):
         sa2 = os.path.join(UTIL, "_util_%s_%s.sa2" % (self.name, tag))
@@ -725,7 +748,15 @@ def main():
     print("name", name, "base_lines", len(base), "probe", h.baseline())
     stats = {"structure": 0, "general": 0, "ternary": 0, "fold": 0, "bang": 0}
     cur = base
-    if cmd in ("run", "all"):
+    if cmd == "foldfrom":
+        # Segment 13: start from a previous segment's final .sa2 and apply
+        # only the R1 fold pass with the newly mapped unsigned opcodes. Same
+        # verify gate (expand + sa check + probe); isolates this segment's
+        # contribution instead of re-optimising the earlier passes (which
+        # changes greedy local optima for R2/R3).
+        cur = open(sys.argv[3], encoding="utf-8").read().splitlines()
+        cur = run_pass(h, cur, fold_candidates, "fold", stats)
+    elif cmd in ("run", "all"):
         cur = run_pass(h, cur, ternary_candidates, "ternary", stats)
         cur = run_pass(h, cur, candidate_edits, "structure", stats)
         cur = run_pass(h, cur, generalized_candidates, "general", stats)
@@ -733,8 +764,8 @@ def main():
         cur = run_pass(h, cur, bang_candidates, "bang", stats)
     good, why = h.verify(cur, "final")
     print("stats", stats, "final_lines", len(cur), "verify", good, why)
-    if cmd in ("run", "all") and good and len(sys.argv) > 3:
-        outpath = sys.argv[3]
+    if cmd in ("run", "all", "foldfrom") and good:
+        outpath = sys.argv[4] if cmd == "foldfrom" else sys.argv[3]
         open(outpath, "w", encoding="utf-8").write("\n".join(cur) + "\n")
         print("wrote", outpath)
 

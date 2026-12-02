@@ -1,0 +1,17 @@
+// UNSIGNED-1 (SA2): u-prefix maps to ult/ule/ugt/uge.
+// 3 u< 5=1, 7 u>= 9=0, 3 u<= 3=1, 5 u> 3=1 -> 3.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    b = 5
+    c = 7
+    d = 9
+    w = a u< b
+    x = c u>= d
+    y = a u<= a
+    z = b u> a
+    t0 = add w, x
+    t1 = add t0, y
+    t2 = add t1, z
+    return t2

@@ -1,0 +1,19 @@
+// UNSIGNED-5 (handwritten): 3 ult 5 ? 17 udiv 5 : 17 urem 5 -> 3.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    b = 5
+    t0 = ult a, b
+    slot = stack_alloc 8
+    br t0 -> L_THEN, L_ELSE
+L_THEN:
+    t1 = udiv 17, 5
+    store slot+0, t1 as i64
+    jmp L_END
+L_ELSE:
+    t2 = urem 17, 5
+    store slot+0, t2 as i64
+L_END:
+    x = load slot+0 as i64
+    return x

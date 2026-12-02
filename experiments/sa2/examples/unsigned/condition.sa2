@@ -1,0 +1,11 @@
+// UNSIGNED-4 (SA2): unsigned comparison condition expands to cmp + br,
+// not `ne <v>, 0` truthiness. 3 u< 5 -> then arm -> 7.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    b = 5
+    if a u< b {
+        return 7
+    }
+    return 9

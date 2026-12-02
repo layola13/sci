@@ -1,0 +1,15 @@
+// UNSIGNED-3 (SA2): u/ u% sit at the multiplicative tier, u< at the
+// relational tier. (5+1) u< 3 = 0; (17 u/ 5)+1 = 4; (5 u< 3)==0 = 1 -> 5.
+// Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    a = 5
+    b = 3
+    c = 17
+    d = 5
+    x = a + 1 u< b
+    y = c u/ d + 1
+    z = a u< b == 0
+    t0 = add x, y
+    t1 = add t0, z
+    return t1

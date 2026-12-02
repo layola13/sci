@@ -1,0 +1,8 @@
+// UNSIGNED-NEG: unsigned shift has no sa_std opcode and no SA2 mapping.
+// It must be passed through (never invented as an instruction) and rejected
+// loudly by sa check.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    x = a u<< 1
+    return x
