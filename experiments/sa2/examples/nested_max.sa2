@@ -1,0 +1,23 @@
+// Example 2 (SA2 rewrite): nested if/else, no phi / no value merging.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    a = 7
+    b = 3
+    c = 9
+    ab_gt = sgt a, b
+    if ab_gt {
+        ac_gt = sgt a, c
+        if ac_gt {
+            return a
+        } else {
+            return c
+        }
+    } else {
+        bc_gt = sgt b, c
+        if bc_gt {
+            return b
+        } else {
+            return c
+        }
+    }

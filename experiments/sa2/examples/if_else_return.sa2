@@ -1,0 +1,11 @@
+// Example 1 (SA2 rewrite): same program with structured if/else.
+// Expected exit code: 11.
+@main() -> i32:
+L_ENTRY:
+    x = add 2, 3
+    cond = slt x, 6
+    if cond {
+        return 11
+    } else {
+        return 22
+    }

@@ -1,0 +1,12 @@
+// Example 1 (handwritten): plain if/else, both arms return.
+// Mirrors experiments/asm_exp/programs/p2_if.sa.
+// Expected exit code: 11.
+@main() -> i32:
+L_ENTRY:
+    x = add 2, 3
+    cond = slt x, 6
+    br cond -> L_TRUE, L_FALSE
+L_TRUE:
+    return 11
+L_FALSE:
+    return 22
