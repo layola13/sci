@@ -636,6 +636,14 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         try writer.writeAll("    movq $1, %rdi\n    movq $1, %rax\n    syscall\n");
         return;
     }
+    if (std.mem.eql(u8, callee, "sa_mem_free")) {
+        // The asm backend lowers `alloc` to a bump allocation from the
+        // 64 KiB __sa_heap (no reclamation); freeing is a no-op. Emitting
+        // a real call would hand a bump pointer to libc free, which
+        // aborts with "free(): invalid pointer". (t100k: rec_0_1 freed
+        // its bump record.)
+        return;
+    }
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
     const cleanup = try emitStackArgs(writer, func, args);
     for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
@@ -956,6 +964,12 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 const mem = try targetMem(writer, func, target);
                 try loadReg(writer, mem, size);
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                // A `load ... as ptr` yields a pointer: later `dest+off`
+                // accesses must dereference it (heap), not index the frame
+                // slot holding it. (t100k: rec_0_1 stored the field sum
+                // into r's slot instead of the heap record, then freed
+                // the integer -> SIGSEGV.)
+                if (std.mem.eql(u8, size, "ptr")) try func.heap_vars.put(dest, {});
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "alloc ")) {
