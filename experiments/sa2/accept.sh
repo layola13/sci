@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# SA2 phase-1 acceptance: expand 3 .sa2 examples and compare with original .sa.
-# No full-suite scan; only the three files below are touched.
+# SA2 acceptance: expand 7 .sa2 examples and compare with original .sa.
+# 3 phase-1 if/else pairs + 4 loop pairs. No full-suite scan.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,7 +14,7 @@ if [[ ! -x "$EXP" ]]; then
     zig build-exe "$HERE/expand.zig" -femit-bin="$EXP"
 fi
 
-names=(if_else_return nested_max no_else_slot)
+names=(if_else_return nested_max no_else_slot while_count for_sum nested_break continue_skip)
 pass=0
 fail=0
 

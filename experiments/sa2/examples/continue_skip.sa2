@@ -1,0 +1,27 @@
+// Example 7 (SA2 rewrite): sum odd numbers 1..5 = 9 via `continue`.
+// `continue` expands to a jump to this loop's generated cond label.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store sum_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    more = sle i, 5
+    while more {
+        i = load i_slot+0 as i64
+        i_next = add i, 1
+        store i_slot+0, i_next as i64
+        more = sle i_next, 5
+        r = rem i, 2
+        even = eq r, 0
+        if even {
+            continue
+        }
+        sum = load sum_slot+0 as i64
+        sum_next = add sum, i
+        store sum_slot+0, sum_next as i64
+    }
+    sum = load sum_slot+0 as i64
+    return sum

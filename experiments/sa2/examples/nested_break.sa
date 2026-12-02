@@ -1,0 +1,44 @@
+// Example 6 (handwritten): nested loops; the inner loop breaks at j == 3.
+// Outer i=1..3, inner j=1..5, counting only inner iterations that run.
+// Expected count: 2 per outer * 3 = 6; exit code 6.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    j_slot = stack_alloc 8
+    cnt_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store cnt_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    o_more = sle i, 3
+L_OUTER_COND:
+    br o_more -> L_OUTER_BODY, L_DONE
+L_OUTER_BODY:
+    store j_slot+0, 1 as i64
+    j = load j_slot+0 as i64
+    i_more = sle j, 5
+L_INNER_COND:
+    br i_more -> L_INNER_BODY, L_OUTER_NEXT
+L_INNER_BODY:
+    hit = eq j, 3
+    br hit -> L_INNER_BREAK, L_INNER_ADD
+L_INNER_ADD:
+    cnt = load cnt_slot+0 as i64
+    cnt_next = add cnt, 1
+    store cnt_slot+0, cnt_next as i64
+L_INNER_STEP:
+    j_next = add j, 1
+    store j_slot+0, j_next as i64
+    j = load j_slot+0 as i64
+    i_more = sle j, 5
+    jmp L_INNER_COND
+L_INNER_BREAK:
+    jmp L_OUTER_NEXT
+L_OUTER_NEXT:
+    i_next = add i, 1
+    store i_slot+0, i_next as i64
+    i = load i_slot+0 as i64
+    o_more = sle i, 3
+    jmp L_OUTER_COND
+L_DONE:
+    cnt = load cnt_slot+0 as i64
+    return cnt
