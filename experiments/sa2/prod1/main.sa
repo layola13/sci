@@ -1,0 +1,11 @@
+// SA2 productization acceptance (segment 18): import a .sa2 module.
+@import "sa_std/io/print.sai"
+@import "mod.sa2"
+
+@const OUT = utf8:"SA2-OK 20\n"
+
+@main() -> i32:
+L_ENTRY:
+    v = call @compute()
+    call @sa_print_bytes(&OUT, 10)
+    return v

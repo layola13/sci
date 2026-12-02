@@ -1,0 +1,2527 @@
+//! SA2 expander — formal toolchain component (promoted from
+//! experiments/sa2/expand.zig in segment 18). Pure text expansion: `.sa2` in,
+//! `.sa` out, no new semantics. The CLI `main` and the import-time hook in
+//! src/sa2/import_cache.zig share the same `expandSource` core.
+//!
+//! Layers: phase 1 if/else + loops + phase 2 scope-exit auto-!
+//! + phase 3 integer expressions + phase 4 ternary expressions.
+//!
+//! Reads .sa2 text and writes .sa text. Everything except structured
+//! `if <cond> { ... } [else { ... }]`, `while <cond> { ... }`,
+//! `for <cond> { ... }`, `break`, `continue`, integer expressions and
+//! `cond ? a : b` is passed through verbatim. No type inference, no closures,
+//! no string sugar, no new semantics. `while` and `for` share one expansion:
+//! labels + `br` + `jmp`.
+//!
+//! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
+//! in a lexical scope (`x = ...` inside the body) is released with `!x` on
+//! every exit path from that scope (block end, break, continue, return), in
+//! reverse declaration order / innermost-scope-first. A name already released
+//! or moved on that path is not emitted again. There is no last-use analysis:
+//! scope exit is the only release point the expander knows.
+//!
+//! Phase 3 lowers infix integer expressions in assignment RHS / structured
+//! conditions to the canonical SA integer instructions used by sa_std
+//! (`add`, `sub`, `mul`, `sdiv`, `srem`, `eq`, `ne`, `slt`, `sle`, `sgt`,
+//! `sge`). C precedence and parentheses are honoured; compound assignments
+//! `+=` / `-=` / `*=` become `x = x op e`. Every generated register uses a
+//! deterministic `__sa2_e_N` name. Floats and any form that cannot be mapped
+//! to a real corpus instruction are hard errors (boundaries), never silent
+//! fallbacks.
+//!
+//! Phase 4 lowers `cond ? a : b` in expression position using the phase-1
+//! stack-slot merge shape: evaluate the condition (the phase-3 comparison
+//! expansion), allocate a stack slot, branch to a "then"/"else" arm, evaluate
+//! only the taken arm into the slot, rejoin, and load the slot. Arms are
+//! expressions only; a statement in an arm, a non-expression condition, or a
+//! result assigned to a release-eligible (owned) register are hard boundaries.
+//! See SA2-DESIGN.md.
+
+const std = @import("std");
+
+const max_source_bytes: usize = 64 * 1024 * 1024;
+
+// Minimal process-wide Io shim (same shape as src/sa_io.zig, kept local so
+// this prototype builds as a standalone single-file module).
+const Shim = struct {
+    var threaded: ?std.Io.Threaded = null;
+
+    fn get() std.Io {
+        if (threaded == null) threaded = std.Io.Threaded.init(std.heap.page_allocator, .{});
+        return (&threaded.?).io();
+    }
+};
+
+fn readFile(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    const dir = std.Io.Dir.cwd();
+    return try dir.readFileAlloc(Shim.get(), path, allocator, .limited(max_source_bytes));
+}
+
+fn writeFile(path: []const u8, bytes: []const u8) !void {
+    const dir = std.Io.Dir.cwd();
+    const file = try dir.createFile(Shim.get(), path, .{ .truncate = true });
+    defer file.close(Shim.get());
+    var buf: [8192]u8 = undefined;
+    var writer = file.writerStreaming(Shim.get(), &buf);
+    try writer.interface.writeAll(bytes);
+    try writer.interface.flush();
+}
+
+const IfNode = struct {
+    cond: []const u8, // boolean register fed to `br`
+    cond_prelude: []const u8, // generated instruction lines evaluating the condition
+    indent: []const u8,
+    then_nodes: []Node,
+    else_nodes: ?[]Node,
+};
+
+const LoopNode = struct {
+    cond: []const u8, // boolean register fed to `br`
+    cond_prelude: []const u8, // generated instruction lines evaluating the condition
+    indent: []const u8,
+    body_nodes: []Node,
+};
+
+const Node = union(enum) {
+    raw: []const u8, // original SA line, subject to phase-2 scope tracking
+    generated: []const u8, // expander-generated SA line, emitted verbatim
+    if_node: IfNode,
+    loop_node: LoopNode,
+    break_node: []const u8, // indent of the `break` line
+    continue_node: []const u8, // indent of the `continue` line
+};
+
+const Ctx = struct {
+    line_no: usize = 0,
+    msg: []const u8 = "",
+    loop_depth: usize = 0,
+    expr_counter: usize = 0, // deterministic temp-name allocator for phase 3
+    tern_counter: usize = 0, // deterministic label allocator for phase 4
+};
+
+// ---- Phase 2: scope-exit auto-! state ------------------------------------
+
+/// One lexical scope. `decls` is the declaration-order list of register names
+/// introduced by `x = ...` lines inside this scope. `is_loop_body` marks a
+/// loop-body scope: `break`/`continue` stop unwinding there.
+const Scope = struct {
+    decls: std.ArrayListUnmanaged([]const u8) = .empty,
+    // Only declarations whose RHS is a resource-producing form (`alloc`,
+    // `call`) are release-eligible. This is a lexical RHS classification:
+    // stack_alloc results are non-releasable (StackEscape trap), and a
+    // scalar `!x` flips the register to Consumed, which SA's verifier
+    // rejects at any merge where the other path leaves x untracked. No
+    // type inference and no last-use analysis is involved.
+    eligible: std.ArrayListUnmanaged([]const u8) = .empty,
+    is_loop_body: bool = false,
+};
+
+/// Emission state carried through the AST walk. `scopes` is the active scope
+/// stack (index 0 = function body); `consumed` is the path-local set of names
+/// already released or moved on the current path, so an exit never emits a
+/// second `!` for them.
+const EmitState = struct {
+    scopes: std.ArrayListUnmanaged(Scope) = .empty,
+    consumed: std.ArrayListUnmanaged([]const u8) = .empty,
+};
+
+fn inNames(list: []const []const u8, name: []const u8) bool {
+    for (list) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
+fn consumeName(allocator: std.mem.Allocator, state: *EmitState, name: []const u8) !void {
+    if (name.len == 0) return;
+    if (!inNames(state.consumed.items, name)) try state.consumed.append(allocator, name);
+}
+
+fn cloneNames(allocator: std.mem.Allocator, list: []const []const u8) !std.ArrayListUnmanaged([]const u8) {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    try out.appendSlice(allocator, list);
+    return out;
+}
+
+/// Names consumed on *all* incoming paths are definitely consumed at a merge.
+fn intersectNames(allocator: std.mem.Allocator, a: []const []const u8, b: []const []const u8) !std.ArrayListUnmanaged([]const u8) {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (a) |n| {
+        if (inNames(b, n)) try out.append(allocator, n);
+    }
+    return out;
+}
+
+/// The operand token of `return <tok>` / `ret <tok>` when `<tok>` is a single
+/// identifier (the moved value). Literals and expressions are not moves.
+fn returnOperandIdent(t: []const u8) ?[]const u8 {
+    if (!(std.mem.startsWith(u8, t, "return ") or std.mem.startsWith(u8, t, "ret "))) return null;
+    const rest = if (std.mem.startsWith(u8, t, "return ")) t[7..] else t[4..];
+    const tok = trim(rest);
+    if (isIdentifier(tok)) return tok;
+    return null;
+}
+
+fn isReturnLine(t: []const u8) bool {
+    return std.mem.eql(u8, t, "return") or std.mem.startsWith(u8, t, "return ") or
+        std.mem.eql(u8, t, "ret") or std.mem.startsWith(u8, t, "ret ");
+}
+
+/// Register name defined by a leading `name = ...` assignment, else null.
+/// Only a plain identifier before `=` counts; `buf+0 = ...` or `= x` do not.
+fn declName(t: []const u8) ?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, t, '=') orelse return null;
+    // Reject comparison operators (==, !=, <=, >=) before the assignment.
+    if (eq > 0) {
+        const prev = t[eq - 1];
+        if (prev == '=' or prev == '!' or prev == '<' or prev == '>') return null;
+    }
+    const name = trim(t[0..eq]);
+    if (!isIdentifier(name)) return null;
+    return name;
+}
+
+/// Consume the moved value of `transfer <container>, <value>` and of a bare
+/// `^x` move line. These (plus `return v`) are the SA forms that actually
+/// transfer ownership: `sa check` verifies that a plain `store ... , p` or
+/// `call @f(p)` leaves p Active (a leak), so those are NOT moves here.
+fn transferMoveOperand(t: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, t, "transfer ")) {
+        const comma = std.mem.indexOfScalar(u8, t, ',') orelse return null;
+        const value = trim(t[comma + 1 ..]);
+        if (isIdentifier(value)) return value;
+    }
+    if (t.len > 1 and t[0] == '^') {
+        const name = trim(t[1..]);
+        if (isIdentifier(name)) return name;
+    }
+    return null;
+}
+
+/// Emit `!<name>` for every declared name of scopes[from_index..down_to_index]
+/// (innermost scope first, reverse declaration order) that has not been
+/// consumed on this path. Marks emitted names consumed.
+fn emitScopeExits(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    state: *EmitState,
+    from_index: usize,
+    down_to_index: usize,
+    indent: []const u8,
+) !void {
+    if (state.scopes.items.len == 0) return;
+    var si = from_index;
+    while (true) {
+        const scope = &state.scopes.items[si];
+        var di = scope.decls.items.len;
+        while (di > 0) {
+            di -= 1;
+            const name = scope.decls.items[di];
+            if (!inNames(scope.eligible.items, name)) continue;
+            if (!inNames(state.consumed.items, name)) {
+                try appendLine(out, allocator, "{s}!{s}", .{ indent, name });
+                try consumeName(allocator, state, name);
+            }
+        }
+        if (si == down_to_index or si == 0) break;
+        si -= 1;
+    }
+}
+
+/// Drop a scope's declared names from the path-local consumed set (the names
+/// leave scope, so they must not suppress a release of a same-named outer
+/// variable later).
+fn dropScopeNames(allocator: std.mem.Allocator, state: *EmitState, scope: *const Scope) !void {
+    var kept: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (state.consumed.items) |name| {
+        if (!inNames(scope.decls.items, name)) try kept.append(allocator, name);
+    }
+    state.consumed = kept;
+}
+
+fn oom() noreturn {
+    std.debug.print("error: out of memory\n", .{});
+    std.process.exit(1);
+}
+
+fn fail(ctx: *Ctx, line_no: usize, msg: []const u8, err: anyerror) anyerror {
+    ctx.line_no = line_no;
+    ctx.msg = msg;
+    return err;
+}
+
+fn trim(s: []const u8) []const u8 {
+    return std.mem.trim(u8, s, " \t\r");
+}
+
+fn leadingWhitespace(s: []const u8) []const u8 {
+    var i: usize = 0;
+    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) : (i += 1) {}
+    return s[0..i];
+}
+
+fn isIdentifier(s: []const u8) bool {
+    if (s.len == 0) return false;
+    if (!(std.ascii.isAlphabetic(s[0]) or s[0] == '_')) return false;
+    for (s[1..]) |c| {
+        if (!(std.ascii.isAlphanumeric(c) or c == '_')) return false;
+    }
+    return true;
+}
+
+// ---- Phase 3: integer expression sugar -----------------------------------
+//
+// Grammar (lowest to highest binding):
+//   expr        := ternary
+//   ternary     := equality [ '?' expr ':' ternary ]   (phase 4)
+//   equality    := relational (('==' | '!=') relational)*
+//   relational  := bitOr (('<' | '<=' | '>' | '>=' |
+//                          'u<' | 'u<=' | 'u>' | 'u>=') bitOr)*   (phase 6)
+//   bitOr       := bitXor ('|' bitXor)*                 (phase 5)
+//   bitXor      := bitAnd ('^' bitAnd)*                 (phase 5)
+//   bitAnd      := shift ('&' shift)*                   (phase 5)
+//   shift       := additive (('<<' | '>>') additive)*   (phase 5)
+//   additive    := multiplicative (('+' | '-') multiplicative)*
+//   multiplicative := unary (('*' | '/' | '%' | 'u/' | 'u%') unary)* (phase 6)
+//   unary       := '-' unary | primary
+//   primary     := INT | IDENT | call | '(' expr ')'
+//   call        := 'call' '@' IDENT '(' <raw balanced args> ')'
+//
+// Phase 4 extends the lowest precedence level with the right-associative
+// conditional operator (C-style): the condition is an `equality` (never a
+// statement); the true arm is a full expr (so nested ternaries are allowed);
+// the false arm is a ternary.
+//
+// Phase 5 inserts the bitwise/shift levels **between additive and comparison**
+// (per the segment-12 design): shift binds tightest, then '&', '^', '|', all
+// looser than '+'/'-' but tighter than the comparison levels. Among the five
+// themselves the relative order follows the C convention (shift > & > ^ > |).
+// Compared against full C this deliberately puts bitwise ops above comparison;
+// see SA2-DESIGN.md §23 for the rationale. Parentheses always override.
+//
+// Phase 6 adds the unsigned variants with a single uniform surface rule: prefix
+// `u` to the signed operator symbol (`u< u<= u> u>= u/ u%`). They occupy the
+// exact same precedence tiers as their signed counterparts and map only to
+// sa_std-verified opcodes; see SA2-DESIGN.md §27–30 for the corpus rationale.
+//
+// Every operator maps to a fixed SA instruction name that is actually used
+// by handwritten sa_std. Signed forms are chosen once (no type inference);
+// unsigned forms are chosen explicitly by the `u` prefix at each operator.
+// A form with no mapping is a hard error, never an invented instruction.
+
+const Op = enum {
+    add, sub, mul, div, rem,
+    udiv, urem, // unsigned div/mod (phase 6)
+    shl, shr, // bitwise shifts (phase 5)
+    and_, or_, xor_, // bitwise and/or/xor (phase 5)
+    eq, ne, lt, le, gt, ge,
+    ult, ule, ugt, uge, // unsigned comparisons (phase 6)
+};
+
+fn isCompareOp(op: Op) bool {
+    return switch (op) {
+        .eq, .ne, .lt, .le, .gt, .ge,
+        .ult, .ule, .ugt, .uge => true,
+        else => false,
+    };
+}
+
+/// Canonical SA instruction for an operator. All names are verified against
+/// the sa_std corpus; there is deliberately no fallback (no guessed mnemonics).
+/// Phase 5 names (and/or/xor/shl/shr) were verified by counting `= <op> ` forms
+/// in handwritten sa_std: and=759, or=202, xor=48, shl=147, shr=29.
+/// Phase 6 names: ult=184, ule=264, ugt=65, uge=181, udiv=48, urem=79.
+fn opInstr(op: Op) []const u8 {
+    return switch (op) {
+        .add => "add",
+        .sub => "sub",
+        .mul => "mul",
+        .div => "sdiv",
+        .rem => "srem",
+        .udiv => "udiv",
+        .urem => "urem",
+        .shl => "shl",
+        .shr => "shr",
+        .and_ => "and",
+        .or_ => "or",
+        .xor_ => "xor",
+        .eq => "eq",
+        .ne => "ne",
+        .lt => "slt",
+        .le => "sle",
+        .gt => "sgt",
+        .ge => "sge",
+        .ult => "ult",
+        .ule => "ule",
+        .ugt => "ugt",
+        .uge => "uge",
+    };
+}
+
+const Expr = union(enum) {
+    int: []const u8,
+    ident: []const u8,
+    call: []const u8, // opaque `call @f(args)` text
+    bin: struct { op: Op, lhs: *Expr, rhs: *Expr },
+    neg: *Expr,
+    ternary: struct { cond: *Expr, yes: *Expr, no: *Expr },
+};
+
+const Tok = union(enum) {
+    int: []const u8,
+    ident: []const u8,
+    call: []const u8,
+    op: Op,
+    lparen,
+    rparen,
+    question, // '?' — phase 4 ternary
+    colon, // ':' — phase 4 ternary
+    eof,
+    bad,
+};
+
+const ExprError = error{ BadExpression, BadTernary, OutOfMemory };
+
+const ExprParser = struct {
+    allocator: std.mem.Allocator,
+    src: []const u8,
+    pos: usize = 0,
+    saw_op: bool = false, // true once any operator or parenthesis was consumed
+    float_seen: bool = false,
+    question_seen: bool = false, // a '?' appeared: malformed ternary is a hard boundary
+
+    fn atIntStart(c: u8) bool {
+        return c >= '0' and c <= '9';
+    }
+    // `%` is the remainder operator, so it is deliberately NOT an identifier
+    // character here. SA's `%`-prefixed macro locals inside an expression are
+    // a boundary; plain SA lines containing them still pass through verbatim.
+    fn atIdentStart(c: u8) bool {
+        return std.ascii.isAlphabetic(c) or c == '_';
+    }
+    fn atIdentCont(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '_';
+    }
+
+    fn skipSpace(self: *ExprParser) void {
+        while (self.pos < self.src.len and (self.src[self.pos] == ' ' or self.src[self.pos] == '\t')) self.pos += 1;
+    }
+
+    fn next(self: *ExprParser) Tok {
+        self.skipSpace();
+        if (self.pos >= self.src.len) return .eof;
+        const c = self.src[self.pos];
+        if (atIntStart(c)) {
+            const start = self.pos;
+            while (self.pos < self.src.len and atIntStart(self.src[self.pos])) self.pos += 1;
+            if (self.pos < self.src.len and self.src[self.pos] == '.') {
+                self.float_seen = true; // e.g. 1.5 -> boundary
+                return .bad;
+            }
+            return .{ .int = self.src[start..self.pos] };
+        }
+        if (c == '.') {
+            self.float_seen = true;
+            return .bad;
+        }
+        // Phase 6: one uniform lexical rule for all unsigned operators — `u`
+        // immediately followed by `<`, `>`, `/` or `%`. `u<=` / `u>=` are
+        // recognised first as three-character tokens. Anything else after
+        // `u` falls through to the ordinary identifier path, so no identifier
+        // is reserved (e.g. `ult`, `value` still lex as identifiers).
+        if (c == 'u' and self.pos + 1 < self.src.len) {
+            const n = self.src[self.pos + 1];
+            if (n == '<' or n == '>') {
+                if (self.pos + 2 < self.src.len and self.src[self.pos + 2] == '=') {
+                    self.pos += 3;
+                    self.saw_op = true;
+                    return .{ .op = if (n == '<') .ule else .uge };
+                }
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = if (n == '<') .ult else .ugt };
+            }
+            if (n == '/' or n == '%') {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = if (n == '/') .udiv else .urem };
+            }
+        }
+        if (atIdentStart(c)) {
+            const start = self.pos;
+            while (self.pos < self.src.len and atIdentCont(self.src[self.pos])) self.pos += 1;
+            const word = self.src[start..self.pos];
+            if (std.mem.eql(u8, word, "call")) {
+                // Recognise the whole `call @name(args)` as one opaque primary.
+                const save = self.pos;
+                self.skipSpace();
+                if (self.pos < self.src.len and self.src[self.pos] == '@') {
+                    self.pos += 1;
+                    if (self.pos >= self.src.len or !atIdentStart(self.src[self.pos])) {
+                        self.pos = save;
+                        return .bad;
+                    }
+                    self.pos += 1;
+                    while (self.pos < self.src.len and atIdentCont(self.src[self.pos])) self.pos += 1;
+                    self.skipSpace();
+                    if (self.pos >= self.src.len or self.src[self.pos] != '(') {
+                        self.pos = save;
+                        return .bad;
+                    }
+                    var depth: usize = 1;
+                    self.pos += 1;
+                    while (self.pos < self.src.len and depth > 0) {
+                        const d = self.src[self.pos];
+                        if (d == '(') depth += 1 else if (d == ')') depth -= 1;
+                        self.pos += 1;
+                    }
+                    if (depth != 0) {
+                        self.pos = save;
+                        return .bad;
+                    }
+                    return .{ .call = self.src[start..self.pos] };
+                }
+                self.pos = save;
+            }
+            return .{ .ident = word };
+        }
+        if (self.pos + 1 < self.src.len) {
+            const two = self.src[self.pos .. self.pos + 2];
+            if (std.mem.eql(u8, two, "==")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .eq };
+            }
+            if (std.mem.eql(u8, two, "!=")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .ne };
+            }
+            if (std.mem.eql(u8, two, "<=")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .le };
+            }
+            if (std.mem.eql(u8, two, ">=")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .ge };
+            }
+            // Phase 5: shifts are two-character tokens. Checked before the
+            // single-character '<' / '>' fall-through so `<<`/`>>` win.
+            if (std.mem.eql(u8, two, "<<")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .shl };
+            }
+            if (std.mem.eql(u8, two, ">>")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .shr };
+            }
+        }
+        // Phase 4: '?' and ':' are our syntax. Seeing a '?' marks this RHS as
+        // a ternary; a malformed one is a hard boundary, never a pass-through.
+        if (c == '?') {
+            self.pos += 1;
+            self.saw_op = true;
+            self.question_seen = true;
+            return .question;
+        }
+        if (c == ':') {
+            self.pos += 1;
+            return .colon;
+        }
+        self.pos += 1;
+        return switch (c) {
+            '+' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .add };
+            },
+            '-' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .sub };
+            },
+            '*' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .mul };
+            },
+            '/' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .div };
+            },
+            '%' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .rem };
+            },
+            // Phase 5 bitwise operators. Note `&`, `|` and `^` are NOT SA
+            // operand syntax (unlike `%name` macro locals); seeing one commits
+            // this RHS to the expression layer.
+            '&' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .and_ };
+            },
+            '|' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .or_ };
+            },
+            '^' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .xor_ };
+            },
+            '<' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .lt };
+            },
+            '>' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .gt };
+            },
+            '(' => .lparen,
+            ')' => .rparen,
+            else => .bad,
+        };
+    }
+
+    fn peek(self: *ExprParser) Tok {
+        const save = self.pos;
+        const saw = self.saw_op;
+        const fl = self.float_seen;
+        const q = self.question_seen;
+        const t = self.next();
+        self.pos = save;
+        self.saw_op = saw;
+        self.float_seen = fl;
+        self.question_seen = q;
+        return t;
+    }
+
+    fn newExpr(self: *ExprParser, e: Expr) !*Expr {
+        const p = try self.allocator.create(Expr);
+        p.* = e;
+        return p;
+    }
+
+    fn parsePrimary(self: *ExprParser) ExprError!*Expr {
+        const t = self.next();
+        return switch (t) {
+            .int => |s| try self.newExpr(.{ .int = s }),
+            .ident => |s| try self.newExpr(.{ .ident = s }),
+            .call => |s| try self.newExpr(.{ .call = s }),
+            .lparen => blk: {
+                self.saw_op = true;
+                const inner = try self.parseExpr();
+                if (self.next() != .rparen) return error.BadExpression;
+                break :blk inner;
+            },
+            else => error.BadExpression,
+        };
+    }
+
+    fn parseUnary(self: *ExprParser) ExprError!*Expr {
+        switch (self.peek()) {
+            .op => |op| {
+                if (op == .sub) {
+                    _ = self.next(); // consume unary minus
+                    // Fold `-<literal>` into a single negative literal, which
+                    // SA accepts directly (e.g. `add a, -2`).
+                    switch (self.peek()) {
+                        .int => |s| {
+                            _ = self.next();
+                            const lit = try std.fmt.allocPrint(self.allocator, "-{s}", .{s});
+                            return try self.newExpr(.{ .int = lit });
+                        },
+                        else => {},
+                    }
+                    const child = try self.parseUnary();
+                    return try self.newExpr(.{ .neg = child });
+                }
+                return error.BadExpression; // unary `+` and others are not in scope
+            },
+            else => {},
+        }
+        return try self.parsePrimary();
+    }
+
+    fn parseMul(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseUnary();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .mul and op != .div and op != .rem and
+                        op != .udiv and op != .urem) break;
+                    _ = self.next();
+                    const rhs = try self.parseUnary();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseAdd(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseMul();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .add and op != .sub) break;
+                    _ = self.next();
+                    const rhs = try self.parseMul();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    // Phase 5: shift binds tighter than bitwise ops but looser than additive.
+    fn parseShift(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseAdd();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .shl and op != .shr) break;
+                    _ = self.next();
+                    const rhs = try self.parseAdd();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    // Phase 5 bitwise tiers: '&' > '^' > '|' (tighter to looser), matching the
+    // relative order in C but placed above comparison (see grammar comment).
+    fn parseBitAnd(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseShift();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .and_) break;
+                    _ = self.next();
+                    const rhs = try self.parseShift();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseBitXor(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseBitAnd();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .xor_) break;
+                    _ = self.next();
+                    const rhs = try self.parseBitAnd();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseBitOr(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseBitXor();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .or_) break;
+                    _ = self.next();
+                    const rhs = try self.parseBitXor();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseRelational(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseBitOr();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .lt and op != .le and op != .gt and op != .ge and
+                        op != .ult and op != .ule and op != .ugt and op != .uge) break;
+                    _ = self.next();
+                    const rhs = try self.parseBitOr();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseExpr(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseRelational();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .eq and op != .ne) break;
+                    _ = self.next();
+                    const rhs = try self.parseRelational();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        // Phase 4: right-associative ternary, lowest precedence. The true arm
+        // is a full expr (nested ternaries allowed); the false arm recurses
+        // here, also giving right associativity. Anything that fails to parse
+        // as an expression (e.g. a statement in an arm) is a hard boundary.
+        if (self.peek() == .question) {
+            _ = self.next(); // consume '?'
+            const yes = self.parseExpr() catch return error.BadTernary;
+            if (self.next() != .colon) return error.BadTernary;
+            const no = self.parseExpr() catch return error.BadTernary;
+            lhs = try self.newExpr(.{ .ternary = .{ .cond = lhs, .yes = yes, .no = no } });
+        }
+        return lhs;
+    }
+};
+
+/// Parse `src` as a full expression. Returns null when `src` is not an
+/// expression the expander owns (plain SA operands are passed through), and a
+/// hard error for forms that are explicitly out of scope (floats).
+fn parseExpression(allocator: std.mem.Allocator, src: []const u8) !?*Expr {
+    var p = ExprParser{ .allocator = allocator, .src = src };
+    // Any '?' in an assignment RHS / condition commits to ternary syntax.
+    // Pre-scan so a non-expression condition (`slt a, b ? 1 : 2`) is a hard
+    // boundary even though the expression parser stops before reaching it.
+    p.question_seen = std.mem.indexOfScalar(u8, src, '?') != null;
+    const e = p.parseExpr() catch |err| {
+        if (p.float_seen) return error.FloatOutOfScope;
+        // A '?' commits this RHS to ternary syntax: a malformed ternary is a
+        // hard boundary (statement in an arm, non-expression condition, ...),
+        // never a silent pass-through that lets `sa check` produce a cryptic error.
+        if (p.question_seen or err == error.BadTernary) return error.BadTernary;
+        return null;
+    };
+    if (p.float_seen) return error.FloatOutOfScope;
+    switch (p.next()) {
+        .eof => {},
+        else => {
+            if (p.question_seen) return error.BadTernary;
+            return null; // trailing tokens -> not our expression; pass through
+        },
+    }
+    if (!p.saw_op) {
+        // A ternary syntax marker was seen but no operator/parenthesis was
+        // consumed: the condition/arms were not a valid expression.
+        if (p.question_seen) return error.BadTernary;
+        return null; // a bare literal/identifier/call is plain SA
+    }
+    return e;
+}
+
+fn freshName(allocator: std.mem.Allocator, ctx: *Ctx, prefix: []const u8) ![]const u8 {
+    const name = try std.fmt.allocPrint(allocator, "{s}{d}", .{ prefix, ctx.expr_counter });
+    ctx.expr_counter += 1;
+    return name;
+}
+
+fn newTemp(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_e_");
+}
+
+/// Phase 4 stack slot: a distinct prefix so guardrail checks can recognise a
+/// ternary result assignment (`__sa2_t_<N>`) without a separate AST node.
+fn newSlot(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_s_");
+}
+
+fn newTernResult(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_t_");
+}
+
+// Explicit error set breaks the inferred-error-set loop between evalExpr and
+// evalCondExpr (each calls the other for a ternary condition).
+const EvalError = error{OutOfMemory};
+
+/// Lower `expr` to SA instructions in `out`, returning the operand register
+/// (or literal) holding the result. Emitted lines bypass phase-2 tracking:
+/// generated temps are implementation details, never auto-released.
+fn evalExpr(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    expr: *Expr,
+    indent: []const u8,
+    ctx: *Ctx,
+) EvalError![]const u8 {
+    switch (expr.*) {
+        .int => |s| return s,
+        .ident => |s| return s,
+        .call => |s| {
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = {s}", .{ indent, tmp, s });
+            return tmp;
+        },
+        .neg => |child| {
+            const operand = try evalExpr(out, allocator, child, indent, ctx);
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = sub 0, {s}", .{ indent, tmp, operand });
+            return tmp;
+        },
+        .bin => |b| {
+            const instr = opInstr(b.op);
+            const lhs = try evalExpr(out, allocator, b.lhs, indent, ctx);
+            const rhs = try evalExpr(out, allocator, b.rhs, indent, ctx);
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = {s} {s}, {s}", .{ indent, tmp, instr, lhs, rhs });
+            return tmp;
+        },
+        .ternary => |t| {
+            // Reuse the phase-3 condition expansion: a comparison root yields
+            // its cmp register directly; any other root gets `ne <v>, 0`.
+            const cond_reg = try evalCondExpr(out, allocator, t.cond, indent, ctx);
+            const n = ctx.tern_counter;
+            ctx.tern_counter += 1;
+            const slot = try newSlot(allocator, ctx);
+
+            // Phase-1 stack-slot merge shape: allocate, branch, evaluate only
+            // the taken arm into the slot, rejoin, then load the slot.
+            try appendLine(out, allocator, "{s}{s} = stack_alloc 8", .{ indent, slot });
+            try appendLine(out, allocator, "{s}br {s} -> L_SA2_tern_then_{d}, L_SA2_tern_else_{d}", .{ indent, cond_reg, n, n });
+            try appendLine(out, allocator, "L_SA2_tern_then_{d}:", .{n});
+            const yes = try evalExpr(out, allocator, t.yes, indent, ctx);
+            try appendLine(out, allocator, "{s}store {s}+0, {s} as i64", .{ indent, slot, yes });
+            try appendLine(out, allocator, "{s}jmp L_SA2_tern_end_{d}", .{ indent, n });
+            try appendLine(out, allocator, "L_SA2_tern_else_{d}:", .{n});
+            const no = try evalExpr(out, allocator, t.no, indent, ctx);
+            try appendLine(out, allocator, "{s}store {s}+0, {s} as i64", .{ indent, slot, no });
+            try appendLine(out, allocator, "L_SA2_tern_end_{d}:", .{n});
+            const result = try newTernResult(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = load {s}+0 as i64", .{ indent, result, slot });
+            return result;
+        },
+    }
+}
+
+/// Evaluate an already-parsed condition expression into the boolean register
+/// fed to `br`. Shared by `expandCondition` and the ternary condition so both
+/// use exactly the phase-3 comparison/thuthiness expansion.
+fn evalCondExpr(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    expr: *Expr,
+    indent: []const u8,
+    ctx: *Ctx,
+) EvalError![]const u8 {
+    const reg0 = try evalExpr(out, allocator, expr, indent, ctx);
+    const is_cmp = switch (expr.*) {
+        .bin => |b| isCompareOp(b.op),
+        else => false,
+    };
+    if (is_cmp) return reg0;
+    // A bare identifier is already a boolean register (phase-1 convention);
+    // everything else uses the corpus `ne <v>, 0` truthiness form.
+    switch (expr.*) {
+        .ident => return reg0,
+        else => {},
+    }
+    const reg = try newTemp(allocator, ctx);
+    try appendLine(out, allocator, "{s}{s} = ne {s}, 0", .{ indent, reg, reg0 });
+    return reg;
+}
+
+const CondExpansion = struct {
+    prelude: []const u8,
+    reg: []const u8,
+};
+
+/// Expand a structured condition into instruction lines plus the boolean
+/// register to branch on. A comparison root lowers to `<cmp> + br` directly;
+/// any other root lowers to arithmetic then `ne <v>, 0` (the truthiness form
+/// used by sa_std, e.g. `has_rem = ne rem, 0`).
+fn expandCondition(
+    allocator: std.mem.Allocator,
+    cond_text: []const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) !CondExpansion {
+    if (isIdentifier(cond_text)) return .{ .prelude = "", .reg = cond_text };
+    const expr = (try parseExpression(allocator, cond_text)) orelse return error.BadCondition;
+    var buf = std.array_list.Managed(u8).init(allocator);
+    const reg = try evalCondExpr(&buf, allocator, expr, indent, ctx);
+    return .{ .prelude = try buf.toOwnedSlice(), .reg = reg };
+}
+
+/// Expand an assignment line that carries an infix expression. Compound
+/// assignments (`+=`, `-=`, `*=`) are first rewritten to `x = x op e`.
+/// Returns null for lines that are not expressions owned by the expander.
+fn expandAssignment(allocator: std.mem.Allocator, line: []const u8, ctx: *Ctx) !?[]const u8 {
+    const t = trim(line);
+    const indent = leadingWhitespace(line);
+    // A comment may mention `x += 1` as prose; never treat it as code.
+    if (std.mem.startsWith(u8, t, "//")) return null;
+    var work = t;
+
+    const comps = [_]struct { tok: []const u8, sym: []const u8 }{
+        .{ .tok = "+=", .sym = "+" },
+        .{ .tok = "-=", .sym = "-" },
+        .{ .tok = "*=", .sym = "*" },
+    };
+    for (comps) |c| {
+        if (std.mem.indexOf(u8, work, c.tok)) |p| {
+            const name = trim(work[0..p]);
+            if (!isIdentifier(name)) return error.BadCompoundAssign;
+            const rhs = trim(work[p + c.tok.len ..]);
+            if (rhs.len == 0) return error.BadCompoundAssign;
+            work = try std.fmt.allocPrint(allocator, "{s} = {s} {s} {s}", .{ name, name, c.sym, rhs });
+            break;
+        }
+    }
+
+    const eq = std.mem.indexOfScalar(u8, work, '=') orelse return null;
+    if (eq > 0) {
+        const prev = work[eq - 1];
+        if (prev == '=' or prev == '!' or prev == '<' or prev == '>') return null;
+    }
+    const name = trim(work[0..eq]);
+    if (!isIdentifier(name)) return null;
+    const rhs = trim(work[eq + 1 ..]);
+
+    const expr = (try parseExpression(allocator, rhs)) orelse return null;
+    var buf = std.array_list.Managed(u8).init(allocator);
+    const operand = try evalExpr(&buf, allocator, expr, indent, ctx);
+    try appendLine(&buf, allocator, "{s}{s} = {s}", .{ indent, name, operand });
+    return try buf.toOwnedSlice();
+}
+
+/// Returns the byte length of the `while ` / `for ` prefix when `t` opens a
+/// loop line, else null. `while(` / `for(` are deliberately recognised so they
+/// can be rejected with a clear "malformed loop" error instead of passing
+/// through as SA text.
+fn loopKeywordPrefix(t: []const u8) ?usize {
+    if (std.mem.startsWith(u8, t, "while ")) return 6;
+    if (std.mem.startsWith(u8, t, "for ")) return 4;
+    if (std.mem.startsWith(u8, t, "while(") or std.mem.startsWith(u8, t, "for(")) return 0;
+    return null;
+}
+
+/// Parse a `while <cond> {` / `for <cond> {` block. `prefix_len` is 6 for
+/// `while ` and 4 for `for `; 0 means the malformed `keyword(` form.
+fn parseLoop(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    idx: *usize,
+    ctx: *Ctx,
+    prefix_len: usize,
+) anyerror!Node {
+    const line_no = idx.* + 1;
+    const t = trim(lines[idx.*]);
+    if (prefix_len == 0) {
+        return fail(ctx, line_no, "malformed loop (expected 'while <cond> {' or 'for <cond> {')", error.BadLoopLine);
+    }
+    if (!std.mem.endsWith(u8, t, "{")) {
+        return fail(ctx, line_no, "loop line must end with '{'", error.BadLoopLine);
+    }
+    const cond_text = trim(t[prefix_len .. t.len - 1]);
+    const indent = leadingWhitespace(lines[idx.*]);
+    const cond_exp = expandCondition(allocator, cond_text, indent, ctx) catch |err| {
+        if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: condition must be an expression and arms must be expressions", err);
+        return fail(ctx, line_no, "invalid loop condition (float/unmappable form is a boundary)", err);
+    };
+
+    idx.* += 1;
+    ctx.loop_depth += 1;
+    const body_nodes = try parseBlock(allocator, lines, idx, ctx, true);
+    ctx.loop_depth -= 1;
+    if (idx.* >= lines.len) {
+        return fail(ctx, lines.len, "unclosed loop block (missing '}')", error.UnclosedBlock);
+    }
+    const close = trim(lines[idx.*]);
+    if (!std.mem.eql(u8, close, "}")) {
+        return fail(ctx, idx.* + 1, "expected '}' to close loop block", error.BadLoopClose);
+    }
+    idx.* += 1;
+
+    return .{ .loop_node = .{
+        .cond = cond_exp.reg,
+        .cond_prelude = cond_exp.prelude,
+        .indent = indent,
+        .body_nodes = body_nodes,
+    } };
+}
+
+/// Parse statements until a closing `}` (or EOF at top level).
+/// A line starting with `}` is returned to the caller without consuming it.
+fn parseBlock(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    idx: *usize,
+    ctx: *Ctx,
+    in_block: bool,
+) ![]Node {
+    var nodes = std.array_list.Managed(Node).init(allocator);
+    while (idx.* < lines.len) {
+        const line_no = idx.* + 1;
+        const line = lines[idx.*];
+        const t = trim(line);
+
+        // End of the current block; caller decides what the closer means.
+        if (std.mem.startsWith(u8, t, "}")) return nodes.toOwnedSlice();
+
+        if (loopKeywordPrefix(t)) |prefix_len| {
+            try nodes.append(try parseLoop(allocator, lines, idx, ctx, prefix_len));
+            continue;
+        }
+
+        if (std.mem.eql(u8, t, "break") or std.mem.eql(u8, t, "continue") or
+            std.mem.startsWith(u8, t, "break ") or std.mem.startsWith(u8, t, "continue "))
+        {
+            const is_break = std.mem.startsWith(u8, t, "break");
+            if (!std.mem.eql(u8, t, if (is_break) "break" else "continue")) {
+                return fail(ctx, line_no, "malformed break/continue (bare statement only)", error.BadBreakContinue);
+            }
+            if (ctx.loop_depth == 0) {
+                return fail(ctx, line_no, "break/continue outside loop", error.StrayBreakContinue);
+            }
+            const indent = leadingWhitespace(line);
+            try nodes.append(if (is_break) .{ .break_node = indent } else .{ .continue_node = indent });
+            idx.* += 1;
+            continue;
+        }
+
+        if (std.mem.startsWith(u8, t, "else")) {
+            return fail(ctx, line_no, "stray 'else' (no matching if)", error.StrayElse);
+        }
+        if (std.mem.startsWith(u8, t, "if") and !std.mem.startsWith(u8, t, "if ")) {
+            return fail(ctx, line_no, "malformed 'if' (expected 'if <cond> {')", error.BadIfLine);
+        }
+        if (in_block and line.len > 0 and line[0] != ' ' and line[0] != '\t' and
+            std.mem.endsWith(u8, t, ":"))
+        {
+            return fail(ctx, line_no, "bare label inside block is not allowed", error.BareLabelInBlock);
+        }
+
+        if (std.mem.startsWith(u8, t, "if ")) {
+            if (!std.mem.endsWith(u8, t, "{")) {
+                return fail(ctx, line_no, "'if' line must end with '{'", error.BadIfLine);
+            }
+            const cond_text = trim(t[3 .. t.len - 1]);
+            const indent = leadingWhitespace(line);
+            const cond_exp = expandCondition(allocator, cond_text, indent, ctx) catch |err| {
+                if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: condition must be an expression and arms must be expressions", err);
+                return fail(ctx, line_no, "invalid if condition (float/unmappable form is a boundary)", err);
+            };
+
+            idx.* += 1;
+            const then_nodes = try parseBlock(allocator, lines, idx, ctx, true);
+            if (idx.* >= lines.len) {
+                return fail(ctx, lines.len, "unclosed if block (missing '}')", error.UnclosedBlock);
+            }
+
+            const close = trim(lines[idx.*]);
+            var else_nodes: ?[]Node = null;
+            if (std.mem.startsWith(u8, close, "} else")) {
+                if (!std.mem.eql(u8, close, "} else {")) {
+                    return fail(ctx, idx.* + 1, "expected exactly '} else {'", error.BadElse);
+                }
+                idx.* += 1;
+                else_nodes = try parseBlock(allocator, lines, idx, ctx, true);
+                if (idx.* >= lines.len) {
+                    return fail(ctx, lines.len, "unclosed else block (missing '}')", error.UnclosedBlock);
+                }
+                const close2 = trim(lines[idx.*]);
+                if (!std.mem.eql(u8, close2, "}")) {
+                    return fail(ctx, idx.* + 1, "expected '}' to close else block", error.BadElse);
+                }
+            } else if (!std.mem.eql(u8, close, "}")) {
+                return fail(ctx, idx.* + 1, "expected '}' or '} else {' after then block", error.BadElse);
+            }
+
+            idx.* += 1; // consume the closing '}'
+            try nodes.append(.{
+                .if_node = .{
+                    .cond = cond_exp.reg,
+                    .cond_prelude = cond_exp.prelude,
+                    .indent = indent,
+                    .then_nodes = then_nodes,
+                    .else_nodes = else_nodes,
+                },
+            });
+            continue;
+        }
+
+        // Phase 3: lower an infix expression on an assignment RHS (including
+        // `+=` / `-=` / `*=`) into plain SA lines. Non-expression lines are
+        // still passed through verbatim.
+        const expanded = expandAssignment(allocator, line, ctx) catch |err| {
+            if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
+            return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
+        };
+        if (expanded) |snippet| {
+            var sit = std.mem.splitScalar(u8, snippet, '\n');
+            while (sit.next()) |gl| {
+                if (gl.len == 0) continue;
+                try nodes.append(.{ .generated = gl });
+            }
+        } else {
+            try nodes.append(.{ .raw = line });
+        }
+        idx.* += 1;
+    }
+
+    if (in_block) {
+        return fail(ctx, lines.len, "unclosed block (missing '}')", error.UnclosedBlock);
+    }
+    return nodes.toOwnedSlice();
+}
+
+fn endsWithTerminator(buf: []const u8) bool {
+    var it = std.mem.splitScalar(u8, buf, '\n');
+    var last: []const u8 = "";
+    while (it.next()) |line| {
+        const t = trim(line);
+        if (t.len == 0 or std.mem.startsWith(u8, t, "//")) continue;
+        last = t;
+    }
+    if (last.len == 0) return false;
+    const end = std.mem.indexOfAny(u8, last, " \t(") orelse last.len;
+    const tok = last[0..end];
+    return std.mem.eql(u8, tok, "return") or
+        std.mem.eql(u8, tok, "jmp") or
+        std.mem.eql(u8, tok, "br") or
+        std.mem.eql(u8, tok, "br_null") or
+        std.mem.eql(u8, tok, "panic");
+}
+
+fn appendLine(out: *std.array_list.Managed(u8), allocator: std.mem.Allocator, comptime fmt: []const u8, args: anytype) !void {
+    const s = try std.fmt.allocPrint(allocator, fmt, args);
+    try out.appendSlice(s);
+    try out.append('\n');
+}
+
+fn emitNodes(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    nodes: []const Node,
+    counter: *usize,
+    loop_stack: *std.array_list.Managed(usize),
+    state: *EmitState,
+    ctx: *Ctx,
+) !void {
+    for (nodes) |node| {
+        switch (node) {
+            .generated => |line| {
+                // Phase-4 guardrail: a ternary result (`name = __sa2_t_N`)
+                // assigned to a release-eligible (owned) register conflicts
+                // with scope-exit auto-! — the slot value is not the owned
+                // value and SA reports RegisterRedefinition/leak. Register a
+                // boundary, never fabricate ownership semantics.
+                const t = trim(line);
+                if (std.mem.indexOf(u8, t, " = __sa2_t_")) |eq| {
+                    const name = trim(t[0..eq]);
+                    if (isIdentifier(name)) {
+                        for (state.scopes.items) |scope| {
+                            if (inNames(scope.eligible.items, name)) {
+                                return fail(ctx, 0, "ternary slot/auto-! interference: result assigned to a release-eligible register", error.TernarySlotAutoBangConflict);
+                            }
+                        }
+                    }
+                }
+                // Phase-3 instruction lines: emitted verbatim, never tracked
+                // for phase-2 auto-! (they are implementation-detail temps).
+                try out.appendSlice(line);
+                try out.append('\n');
+            },
+            .raw => |line| {
+                const t = trim(line);
+                const indent = leadingWhitespace(line);
+
+                // A `name = ...` assignment declares `name` in the innermost
+                // active scope (first assignment wins; reassignments do not
+                // create a second declaration).
+                if (declName(t)) |name| {
+                    const cur = &state.scopes.items[state.scopes.items.len - 1];
+                    if (!inNames(cur.decls.items, name)) {
+                        try cur.decls.append(allocator, name);
+                        const eq = std.mem.indexOfScalar(u8, t, '=').?;
+                        const rhs = trim(t[eq + 1 ..]);
+                        if (std.mem.startsWith(u8, rhs, "alloc ") or std.mem.startsWith(u8, rhs, "call ")) {
+                            try cur.eligible.append(allocator, name);
+                        }
+                    }
+                }
+                // Manual `!x` consumes x on this path.
+                if (t.len > 1 and t[0] == '!') try consumeName(allocator, state, trim(t[1..]));
+                // SA ownership moves: `transfer c, v`, bare `^x`.
+                if (transferMoveOperand(t)) |name| try consumeName(allocator, state, name);
+
+                // `return` (and `ret`) is an exit from every active scope.
+                if (isReturnLine(t)) {
+                    if (returnOperandIdent(t)) |name| try consumeName(allocator, state, name);
+                    try emitScopeExits(out, allocator, state, state.scopes.items.len - 1, 0, indent);
+                }
+                try out.appendSlice(line);
+                try out.append('\n');
+            },
+            .if_node => |ifn| {
+                const n = counter.*;
+                counter.* += 1;
+                const consumed_before = state.consumed;
+
+                // ---- then arm ----
+                state.consumed = try cloneNames(allocator, consumed_before.items);
+                try state.scopes.append(allocator, .{});
+                var then_buf = std.array_list.Managed(u8).init(allocator);
+                try emitNodes(&then_buf, allocator, ifn.then_nodes, counter, loop_stack, state, ctx);
+                const then_term = endsWithTerminator(then_buf.items);
+                if (!then_term) {
+                    const top = state.scopes.items.len - 1;
+                    try emitScopeExits(&then_buf, allocator, state, top, top, ifn.indent);
+                    try appendLine(&then_buf, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
+                }
+                const then_scope = state.scopes.pop().?;
+                try dropScopeNames(allocator, state, &then_scope);
+                const then_consumed = state.consumed;
+
+                // Condition instructions run once, before the branch.
+                try out.appendSlice(ifn.cond_prelude);
+
+                // ---- else arm / merge ----
+                if (ifn.else_nodes) |else_nodes| {
+                    state.consumed = try cloneNames(allocator, consumed_before.items);
+                    try state.scopes.append(allocator, .{});
+                    var else_buf = std.array_list.Managed(u8).init(allocator);
+                    try emitNodes(&else_buf, allocator, else_nodes, counter, loop_stack, state, ctx);
+                    const else_term = endsWithTerminator(else_buf.items);
+                    if (!else_term) {
+                        const top = state.scopes.items.len - 1;
+                        try emitScopeExits(&else_buf, allocator, state, top, top, ifn.indent);
+                        try appendLine(&else_buf, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
+                    }
+                    const else_scope = state.scopes.pop().?;
+                    try dropScopeNames(allocator, state, &else_scope);
+                    const else_consumed = state.consumed;
+
+                    if (then_term and else_term) {
+                        state.consumed = consumed_before;
+                    } else if (then_term) {
+                        state.consumed = else_consumed;
+                    } else if (else_term) {
+                        state.consumed = then_consumed;
+                    } else {
+                        state.consumed = try intersectNames(allocator, then_consumed.items, else_consumed.items);
+                    }
+
+                    try appendLine(out, allocator, "{s}br {s} -> L_SA2_then_{d}, L_SA2_else_{d}", .{ ifn.indent, ifn.cond, n, n });
+                    try appendLine(out, allocator, "L_SA2_then_{d}:", .{n});
+                    try out.appendSlice(then_buf.items);
+                    try appendLine(out, allocator, "L_SA2_else_{d}:", .{n});
+                    try out.appendSlice(else_buf.items);
+                    if (!then_term or !else_term) try appendLine(out, allocator, "L_SA2_end_{d}:", .{n});
+                } else {
+                    // No else arm: the false path reaches the join unchanged.
+                    if (then_term) {
+                        state.consumed = consumed_before;
+                    } else {
+                        state.consumed = try intersectNames(allocator, then_consumed.items, consumed_before.items);
+                    }
+                    try appendLine(out, allocator, "{s}br {s} -> L_SA2_then_{d}, L_SA2_end_{d}", .{ ifn.indent, ifn.cond, n, n });
+                    try appendLine(out, allocator, "L_SA2_then_{d}:", .{n});
+                    try out.appendSlice(then_buf.items);
+                    try appendLine(out, allocator, "L_SA2_end_{d}:", .{n});
+                }
+            },
+            .loop_node => |lp| {
+                const n = counter.*;
+                counter.* += 1;
+                const consumed_before = state.consumed;
+
+                state.consumed = try cloneNames(allocator, consumed_before.items);
+                try state.scopes.append(allocator, .{ .is_loop_body = true });
+                var body_buf = std.array_list.Managed(u8).init(allocator);
+                try loop_stack.append(n);
+                try emitNodes(&body_buf, allocator, lp.body_nodes, counter, loop_stack, state, ctx);
+                _ = loop_stack.pop();
+                const body_term = endsWithTerminator(body_buf.items);
+                if (!body_term) {
+                    const top = state.scopes.items.len - 1;
+                    try emitScopeExits(&body_buf, allocator, state, top, top, lp.indent);
+                    try appendLine(&body_buf, allocator, "{s}jmp L_SA2_loop_{d}_cond", .{ lp.indent, n });
+                }
+                const loop_scope = state.scopes.pop().?;
+                try dropScopeNames(allocator, state, &loop_scope);
+                // The loop may run zero times, so nothing from the body is
+                // definitely consumed at the loop exit.
+                state.consumed = consumed_before;
+
+                try appendLine(out, allocator, "L_SA2_loop_{d}_cond:", .{n});
+                // Condition instructions are re-evaluated at the loop head on
+                // every iteration (the temps are redefined there each time).
+                try out.appendSlice(lp.cond_prelude);
+                try appendLine(out, allocator, "{s}br {s} -> L_SA2_loop_{d}_body, L_SA2_loop_{d}_end", .{ lp.indent, lp.cond, n, n });
+                try appendLine(out, allocator, "L_SA2_loop_{d}_body:", .{n});
+                try out.appendSlice(body_buf.items);
+                try appendLine(out, allocator, "L_SA2_loop_{d}_end:", .{n});
+            },
+            .break_node => |indent| {
+                // break exits all scopes down to and including the innermost
+                // loop body; outer loop bodies are not exited.
+                var target: usize = 0;
+                var si = state.scopes.items.len;
+                while (si > 0) {
+                    si -= 1;
+                    if (state.scopes.items[si].is_loop_body) {
+                        target = si;
+                        break;
+                    }
+                }
+                try emitScopeExits(out, allocator, state, state.scopes.items.len - 1, target, indent);
+                const n = loop_stack.items[loop_stack.items.len - 1];
+                try appendLine(out, allocator, "{s}jmp L_SA2_loop_{d}_end", .{ indent, n });
+            },
+            .continue_node => |indent| {
+                var target: usize = 0;
+                var si = state.scopes.items.len;
+                while (si > 0) {
+                    si -= 1;
+                    if (state.scopes.items[si].is_loop_body) {
+                        target = si;
+                        break;
+                    }
+                }
+                try emitScopeExits(out, allocator, state, state.scopes.items.len - 1, target, indent);
+                const n = loop_stack.items[loop_stack.items.len - 1];
+                try appendLine(out, allocator, "{s}jmp L_SA2_loop_{d}_cond", .{ indent, n });
+            },
+        }
+    }
+}
+
+// ---- public, reusable API (formal toolchain component) --------------------
+
+/// Bumped whenever expansion output for any input can change. The import-time
+/// cache key includes this string, so an expander upgrade can never reuse SA
+/// text produced by an older expander.
+pub const expander_version = "sa2-expand-v1";
+
+/// Filled on failure with the 1-based .sa2 source line and a static reason.
+/// `msg` is owned by this module (a string literal), valid for the process.
+pub const Diag = struct {
+    line_no: usize = 0,
+    msg: []const u8 = "",
+};
+
+pub const Expansion = struct {
+    text: []u8,
+    structured_blocks: usize,
+};
+
+/// Expand .sa2 source text into SA source text. Shared by the CLI and by the
+/// import hook; no file I/O, no globals, no environment access. On failure
+/// `diag` (when supplied) carries the line and reason for a loud caller-side
+/// message, and the expander's specific error is returned unchanged.
+pub fn expandSource(allocator: std.mem.Allocator, source: []const u8, diag: ?*Diag) !Expansion {
+    if (diag) |d| d.* = .{};
+    if (std.mem.indexOf(u8, source, "L_SA2_") != null or
+        std.mem.indexOf(u8, source, "__sa2_") != null)
+    {
+        if (diag) |d| d.* = .{ .msg = "reserved prefix 'L_SA2_' or '__sa2_' found in input" };
+        return error.ReservedPrefix;
+    }
+
+    // The standalone CLI used one process-wide arena, so the historical
+    // expansion helpers never free their temp-name strings. The compiler
+    // caller uses a leak-checked allocator; run the whole expansion in a
+    // private arena and hand back only a caller-owned copy of the output.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    var lines_list = std.array_list.Managed([]const u8).init(a);
+    var split = std.mem.splitScalar(u8, source, '\n');
+    while (split.next()) |raw| {
+        const line = if (raw.len > 0 and raw[raw.len - 1] == '\r') raw[0 .. raw.len - 1] else raw;
+        try lines_list.append(line);
+    }
+
+    var ctx = Ctx{};
+    var idx: usize = 0;
+    const nodes = parseBlock(a, lines_list.items, &idx, &ctx, false) catch |err| {
+        if (diag) |d| d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+        return err;
+    };
+    if (idx != lines_list.items.len) {
+        if (diag) |d| d.* = .{ .line_no = idx + 1, .msg = "trailing content after top-level block" };
+        return error.TrailingContent;
+    }
+
+    var out = std.array_list.Managed(u8).init(a);
+    var counter: usize = 0;
+    var loop_stack = std.array_list.Managed(usize).init(a);
+    var state = EmitState{};
+    try state.scopes.append(a, .{}); // function body = scope 0
+    emitNodes(&out, a, nodes, &counter, &loop_stack, &state, &ctx) catch |err| {
+        if (diag) |d| d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+        return err;
+    };
+    return .{ .text = try allocator.dupe(u8, out.items), .structured_blocks = counter };
+}
+
+pub fn main(init: std.process.Init) void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var args_it = std.process.Args.Iterator.init(init.minimal.args);
+    defer args_it.deinit();
+    var argv = std.array_list.Managed([:0]u8).init(allocator);
+    while (args_it.next()) |arg| {
+        argv.append(allocator.dupeSentinel(u8, arg, 0) catch oom()) catch oom();
+    }
+    if (argv.items.len != 3) {
+        std.debug.print("usage: sa2expand <input.sa2> <output.sa>\n", .{});
+        std.process.exit(2);
+    }
+    const input = argv.items[1];
+    const output = argv.items[2];
+
+    const source = readFile(allocator, input) catch |err| {
+        std.debug.print("error: read {s}: {s}\n", .{ input, @errorName(err) });
+        std.process.exit(1);
+    };
+
+    var diag = Diag{};
+    const expansion = expandSource(allocator, source, &diag) catch |err| {
+        if (diag.msg.len != 0) {
+            std.debug.print("error: line {d}: {s} ({s})\n", .{ diag.line_no, diag.msg, @errorName(err) });
+        } else {
+            std.debug.print("error: {s}: {s}\n", .{ input, @errorName(err) });
+        }
+        std.process.exit(1);
+    };
+
+    writeFile(output, expansion.text) catch |err| {
+        std.debug.print("error: write {s}: {s}\n", .{ output, @errorName(err) });
+        std.process.exit(1);
+    };
+    std.debug.print("expanded {s} -> {s}: {d} structured block(s)\n", .{ input, output, expansion.structured_blocks });
+}
+
+// ---- inline smoke tests: zig test src/sa2/expand.zig ----
+
+fn expandForTest(allocator: std.mem.Allocator, source: []const u8) ![]const u8 {
+    return (try expandSource(allocator, source, null)).text;
+}
+
+test "if/else with returning arms omits join label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    cond = 1
+        \\    if cond {
+        \\        return 11
+        \\    } else {
+        \\        return 22
+        \\    }
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "br cond -> L_SA2_then_0, L_SA2_else_0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_then_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_else_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_end_0:") == null);
+}
+
+test "no-else always emits join label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if cond {
+        \\        store slot+0, 9 as i64
+        \\    }
+        \\L_AFTER:
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "br cond -> L_SA2_then_0, L_SA2_end_0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    jmp L_SA2_end_0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_end_0:") != null);
+}
+
+test "nested if gets distinct labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if c1 {
+        \\        if c2 {
+        \\            return 1
+        \\        } else {
+        \\            return 2
+        \\        }
+        \\    }
+        \\    return 3
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_then_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_then_1:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_end_1:") == null);
+}
+
+test "expression condition is rejected" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lines_list = std.array_list.Managed([]const u8).init(a);
+    const src = "L_ENTRY:\n    if slt x, 6 {\n        return 1\n    }\n";
+    var split = std.mem.splitScalar(u8, src, '\n');
+    while (split.next()) |line| try lines_list.append(line);
+    var ctx = Ctx{};
+    var idx: usize = 0;
+    try std.testing.expectError(error.BadCondition, parseBlock(a, lines_list.items, &idx, &ctx, false));
+}
+
+test "while expands to cond/body/end labels with back-edge" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    while more {
+        \\        more = sle i, 5
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_body:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    jmp L_SA2_loop_0_cond") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_end:") != null);
+}
+
+test "for uses the same expansion as while" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    for more {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end") != null);
+    // body terminates with return, so no implicit back-edge
+    try std.testing.expect(std.mem.indexOf(u8, got, "jmp L_SA2_loop_0_cond") == null);
+}
+
+test "break and continue target the innermost loop" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    while o_more {
+        \\        while i_more {
+        \\            if hit {
+        \\                break
+        \\            }
+        \\            if skip {
+        \\                continue
+        \\            }
+        \\        }
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "                jmp L_SA2_loop_1_end") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "                jmp L_SA2_loop_1_cond") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_1_cond:") != null);
+}
+
+test "break outside loop is rejected" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lines_list = std.array_list.Managed([]const u8).init(a);
+    const src = "L_ENTRY:\n    break\n";
+    var split = std.mem.splitScalar(u8, src, '\n');
+    while (split.next()) |line| try lines_list.append(line);
+    var ctx = Ctx{};
+    var idx: usize = 0;
+    try std.testing.expectError(error.StrayBreakContinue, parseBlock(a, lines_list.items, &idx, &ctx, false));
+}
+
+test "loop expression condition is rejected" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var lines_list = std.array_list.Managed([]const u8).init(a);
+    const src = "L_ENTRY:\n    while sle i, 5 {\n        return 1\n    }\n";
+    var split = std.mem.splitScalar(u8, src, '\n');
+    while (split.next()) |line| try lines_list.append(line);
+    var ctx = Ctx{};
+    var idx: usize = 0;
+    try std.testing.expectError(error.BadCondition, parseBlock(a, lines_list.items, &idx, &ctx, false));
+}
+
+// ---- phase 2: scope-exit auto-! tests ----
+
+test "phase2: reverse declaration order at return" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = alloc 8
+        \\    b = alloc 8
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_a = std.mem.indexOf(u8, got, "    !a\n").?;
+    const p_b = std.mem.indexOf(u8, got, "    !b\n").?;
+    try std.testing.expect(p_b < p_a); // b declared later -> released first
+    try std.testing.expect(p_a < std.mem.indexOf(u8, got, "    return 0").?);
+}
+
+test "phase2: manual ! is not doubled" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = alloc 8
+        \\    !a
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, trim(line), "!a")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "phase2: returned value is not released" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@mk() -> ^ptr:
+        \\L_ENTRY:
+        \\    p = alloc 8
+        \\    return p
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    q = call @mk()
+        \\    !q
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    // Exactly two `!` lines total: the manual `!q` and nothing for p.
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (trim(line).len > 0 and trim(line)[0] == '!') count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "phase2: return inside nested scopes releases every level" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    o = alloc 8
+        \\    more = 1
+        \\    while more {
+        \\        c = 1
+        \\        if c {
+        \\            i = alloc 8
+        \\            imore = 1
+        \\            while imore {
+        \\                d = alloc 8
+        \\                return 7
+        \\            }
+        \\        }
+        \\        more = 0
+        \\    }
+        \\    !o
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_ret = std.mem.indexOf(u8, got, "                return 7").?;
+    const p_d = std.mem.lastIndexOf(u8, got[0..p_ret], "                !d\n").?;
+    const p_i = std.mem.lastIndexOf(u8, got[0..p_ret], "                !i\n").?;
+    const p_o = std.mem.lastIndexOf(u8, got[0..p_ret], "                !o\n").?;
+    try std.testing.expect(p_d < p_i and p_i < p_o); // innermost scope first
+}
+
+test "phase2: break and continue release loop-body declarations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    more = 1
+        \\    while more {
+        \\        t = alloc 8
+        \\        if more {
+        \\            break
+        \\        }
+        \\        if more {
+        \\            continue
+        \\        }
+        \\        more = 0
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    // One release before each of: break-jmp, continue-jmp, back-edge jmp.
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, trim(line), "!t")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 3), count);
+}
+
+test "phase2: stack_alloc is exempt from auto-!" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    slot = stack_alloc 8
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "!slot") == null);
+}
+
+// ---- phase 3: integer expression tests ----
+
+test "phase3: multiplicative precedes additive" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 2 + 3 * 4\n");
+    const p_mul = std.mem.indexOf(u8, got, "    __sa2_e_0 = mul 3, 4\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_1 = add 2, __sa2_e_0\n").?;
+    const p_x = std.mem.indexOf(u8, got, "    x = __sa2_e_1\n").?;
+    try std.testing.expect(p_mul < p_add and p_add < p_x);
+}
+
+test "phase3: parentheses override precedence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = (2 + 3) * 4\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add 2, 3\n").?;
+    const p_mul = std.mem.indexOf(u8, got, "    __sa2_e_1 = mul __sa2_e_0, 4\n").?;
+    try std.testing.expect(p_add < p_mul);
+}
+
+test "phase3: relational binds looser than additive" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 1 + 2 < 4\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = add 1, 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = slt __sa2_e_0, 4\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: equality binds looser than relational" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a < b == 1\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = slt a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = eq __sa2_e_0, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: division and remainder map to corpus sdiv/srem" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 7 / 2 % 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = sdiv 7, 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = srem __sa2_e_0, 3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: unary minus folds into a negative literal" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = -2 + 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = add -2, 3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_0\n") != null);
+}
+
+test "phase3: compound assignment rewrites then expands" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x += 2 * 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = mul 2, 3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = add x, __sa2_e_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: call operand is lowered to a temp before use" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = call @f() + 1\n");
+    const p_call = std.mem.indexOf(u8, got, "    __sa2_e_0 = call @f()\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_1 = add __sa2_e_0, 1\n").?;
+    try std.testing.expect(p_call < p_add);
+}
+
+test "phase3: if comparison condition expands to cmp + br" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if a < b {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_cmp = std.mem.indexOf(u8, got, "    __sa2_e_0 = slt a, b\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_cmp < p_br);
+}
+
+test "phase3: loop condition is re-evaluated at the loop head" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    while i < n - 1 {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_head = std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n").?;
+    const p_sub = std.mem.indexOf(u8, got, "    __sa2_e_0 = sub n, 1\n").?;
+    const p_cmp = std.mem.indexOf(u8, got, "    __sa2_e_1 = slt i, __sa2_e_0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_1 -> L_SA2_loop_0_body, L_SA2_loop_0_end").?;
+    try std.testing.expect(p_head < p_sub and p_sub < p_cmp and p_cmp < p_br);
+}
+
+test "phase3: arithmetic-only condition uses ne truthiness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if x - 1 {
+        \\        return 7
+        \\    }
+        \\    return 9
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = sub x, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br __sa2_e_1 -> L_SA2_then_0, L_SA2_end_0").? >
+        std.mem.indexOf(u8, got, "    __sa2_e_1 = ne __sa2_e_0, 0\n").?);
+}
+
+test "phase3: temp names are deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = 2 + 3 * 4\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "phase3: plain SA assignment passes through unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = add a, b\n");
+    try std.testing.expectEqualStrings("    x = add a, b\n\n", got); // trailing empty line passes through
+}
+
+test "phase3: generated temps are never auto-released" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    x = call @f() + 1
+        \\    return x
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, trim(line), "!x")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), count);
+}
+
+test "phase3: float literal is a hard boundary error" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x = 1.5 + 2\n";
+    try std.testing.expectError(error.FloatOutOfScope, expandForTest(arena.allocator(), src));
+}
+
+test "phase3: malformed compound assignment is a hard error" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x += \n";
+    try std.testing.expectError(error.BadCompoundAssign, expandForTest(arena.allocator(), src));
+}
+
+// ---- phase 4: ternary expression tests ----
+
+test "phase4: basic ternary uses the stack-slot merge shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = c ? a : b\n");
+    const p_slot = std.mem.indexOf(u8, got, "    __sa2_s_0 = stack_alloc 8\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br c -> L_SA2_tern_then_0, L_SA2_tern_else_0\n").?;
+    const p_then = std.mem.indexOf(u8, got, "L_SA2_tern_then_0:\n").?;
+    const p_store_a = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, a as i64\n").?;
+    const p_jmp = std.mem.indexOf(u8, got, "    jmp L_SA2_tern_end_0\n").?;
+    const p_else = std.mem.indexOf(u8, got, "L_SA2_tern_else_0:\n").?;
+    const p_store_b = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, b as i64\n").?;
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_tern_end_0:\n").?;
+    const p_load = std.mem.indexOf(u8, got, "    __sa2_t_1 = load __sa2_s_0+0 as i64\n").?;
+    const p_x = std.mem.indexOf(u8, got, "    x = __sa2_t_1\n").?;
+    try std.testing.expect(p_slot < p_br and p_br < p_then);
+    try std.testing.expect(p_then < p_store_a and p_store_a < p_jmp and p_jmp < p_else);
+    try std.testing.expect(p_else < p_store_b and p_store_b < p_end and p_end < p_load and p_load < p_x);
+}
+
+test "phase4: comparison condition reuses cmp + br (no truthiness)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a < b ? a : b\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = slt a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_tern_then_0, L_SA2_tern_else_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = ne") == null);
+}
+
+test "phase4: nested ternary gets independent slots and labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a ? b : c ? d : e\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_then_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_then_1:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_end_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_end_1:") != null);
+    // Inner ternary is in the false arm, evaluated before the outer store.
+    const p_inner = std.mem.indexOf(u8, got, "L_SA2_tern_then_1:").?;
+    const p_outer_store = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, __sa2_t_").?;
+    try std.testing.expect(p_inner < p_outer_store);
+}
+
+test "phase4: arm with call lowers to a temp inside the arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = c ? call @f() + 1 : 2\n");
+    const p_call = std.mem.indexOf(u8, got, "    __sa2_e_1 = call @f()\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_2 = add __sa2_e_1, 1\n").?;
+    const p_store = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, __sa2_e_2 as i64\n").?;
+    try std.testing.expect(p_call < p_add and p_add < p_store);
+}
+
+test "phase4: arithmetic/comparison in an arm is lowered" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = c ? a + 1 < b : b\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = add a, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = slt __sa2_e_1, b\n") != null);
+}
+
+test "phase4: ternary in a loop condition is re-evaluated at the loop head" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    while (flag ? i < n : i < 1) {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_head = std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n").?;
+    const p_slot = std.mem.indexOf(u8, got, "    __sa2_s_0 = stack_alloc 8\n").?;
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_tern_end_0:\n").?;
+    const p_truth = std.mem.indexOf(u8, got, "    __sa2_e_4 = ne __sa2_t_3, 0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_4 -> L_SA2_loop_0_body, L_SA2_loop_0_end\n").?;
+    try std.testing.expect(p_head < p_slot and p_slot < p_end and p_end < p_truth and p_truth < p_br);
+}
+
+test "phase4: ternary temps are deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = c ? a : b\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "phase4: statement in an arm is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x = c ? return 1 : 2\n";
+    try std.testing.expectError(error.BadTernary, expandForTest(arena.allocator(), src));
+}
+
+test "phase4: non-expression condition is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x = slt a, b ? 1 : 2\n";
+    try std.testing.expectError(error.BadTernary, expandForTest(arena.allocator(), src));
+}
+
+test "phase4: slot result assigned to an owned register is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@mk() -> ^ptr:
+        \\L_ENTRY:
+        \\    p = alloc 8
+        \\    return p
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    q = call @mk()
+        \\    v = load q+0 as i64
+        \\    q = flag ? v : v
+        \\    return v
+        \\
+    ;
+    try std.testing.expectError(error.TernarySlotAutoBangConflict, expandForTest(a, src));
+}
+
+// ---- Phase 5: bitwise / shift expression sugar -----------------------------
+
+test "phase5: and/or/xor map to corpus instructions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a & b ^ c | d\n");
+    // '&' binds tighter than '^', which binds tighter than '|'.
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_0 = and a, b\n").?;
+    const p_xor = std.mem.indexOf(u8, got, "    __sa2_e_1 = xor __sa2_e_0, c\n").?;
+    const p_or = std.mem.indexOf(u8, got, "    __sa2_e_2 = or __sa2_e_1, d\n").?;
+    const p_x = std.mem.indexOf(u8, got, "    x = __sa2_e_2\n").?;
+    try std.testing.expect(p_and < p_xor and p_xor < p_or and p_or < p_x);
+}
+
+test "phase5: shl/shr map to corpus instructions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a >> 2 << 1\n");
+    const p_shr = std.mem.indexOf(u8, got, "    __sa2_e_0 = shr a, 2\n").?;
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_1 = shl __sa2_e_0, 1\n").?;
+    try std.testing.expect(p_shr < p_shl);
+}
+
+test "phase5: additive binds tighter than shift" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 1 + 2 << 3\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add 1, 2\n").?;
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_1 = shl __sa2_e_0, 3\n").?;
+    try std.testing.expect(p_add < p_shl);
+}
+
+test "phase5: shift binds tighter than bitwise and" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a & b << 1\n");
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_0 = shl b, 1\n").?;
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_1 = and a, __sa2_e_0\n").?;
+    try std.testing.expect(p_shl < p_and);
+}
+
+test "phase5: bitwise binds tighter than comparison" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a & b == c\n");
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_0 = and a, b\n").?;
+    const p_eq = std.mem.indexOf(u8, got, "    __sa2_e_1 = eq __sa2_e_0, c\n").?;
+    try std.testing.expect(p_and < p_eq);
+}
+
+test "phase5: parentheses override bitwise precedence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = (a | b) & c\n");
+    const p_or = std.mem.indexOf(u8, got, "    __sa2_e_0 = or a, b\n").?;
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_1 = and __sa2_e_0, c\n").?;
+    try std.testing.expect(p_or < p_and);
+}
+
+test "phase5: bitwise condition uses ne truthiness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if a & b {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_0 = and a, b\n").?;
+    const p_ne = std.mem.indexOf(u8, got, "    __sa2_e_1 = ne __sa2_e_0, 0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_1 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_and < p_ne and p_ne < p_br);
+}
+
+test "phase5: bitwise temps are deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = a ^ b\n    y = c | d\n";
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = xor a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = or c, d\n") != null);
+}
+
+test "phase6: unsigned comparisons map to corpus ult/ule/ugt/uge" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a u< b u<= c u> d u>= e\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = ult a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = ule __sa2_e_0, c\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = ugt __sa2_e_1, d\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_3 = uge __sa2_e_2, e\n") != null);
+}
+
+test "phase6: unsigned div/rem map to corpus udiv/urem" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 17 u/ 5 u% 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = udiv 17, 5\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = urem __sa2_e_0, 3\n") != null);
+}
+
+test "phase6: unsigned div/rem share multiplicative precedence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // (17 u/ 5) + 1 -> udiv first, then add
+    const got = try expandForTest(arena.allocator(), "    x = 17 u/ 5 + 1\n");
+    const p_div = std.mem.indexOf(u8, got, "    __sa2_e_0 = udiv 17, 5\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_1 = add __sa2_e_0, 1\n").?;
+    try std.testing.expect(p_div < p_add);
+}
+
+test "phase6: unsigned comparison binds looser than additive, tighter than equality" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // (a + 1) u< b == c -> add, ult, eq
+    const got = try expandForTest(arena.allocator(), "    x = a + 1 u< b == c\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add a, 1\n").?;
+    const p_ult = std.mem.indexOf(u8, got, "    __sa2_e_1 = ult __sa2_e_0, b\n").?;
+    const p_eq = std.mem.indexOf(u8, got, "    __sa2_e_2 = eq __sa2_e_1, c\n").?;
+    try std.testing.expect(p_add < p_ult and p_ult < p_eq);
+}
+
+test "phase6: unsigned comparison condition uses cmp + br (no truthiness)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if a u< b {
+        \\        return 1
+        \\    }
+        \\    return 2
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_cmp = std.mem.indexOf(u8, got, "    __sa2_e_0 = ult a, b\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_cmp < p_br);
+    // no `ne ..., 0` truthiness line for a comparison-root condition
+    try std.testing.expect(std.mem.indexOf(u8, got, " = ne __sa2_e_0, 0\n") == null);
+}
+
+test "phase6: unsigned arithmetic condition uses ne truthiness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if a u% b {
+        \\        return 1
+        \\    }
+        \\    return 2
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_rem = std.mem.indexOf(u8, got, "    __sa2_e_0 = urem a, b\n").?;
+    const p_ne = std.mem.indexOf(u8, got, "    __sa2_e_1 = ne __sa2_e_0, 0\n").?;
+    try std.testing.expect(p_rem < p_ne);
+}
+
+test "phase6: unsigned ops inside a ternary arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a u< b ? 17 u/ 5 : 17 u% 5\n");
+    // shared counter: cond ult=e0, slot=s1, then udiv=e2, else urem=e3, result=t4
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = udiv 17, 5\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_3 = urem 17, 5\n") != null);
+}
+
+test "phase6: unsigned temps are deterministic and u-prefixed identifiers pass through" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = a u< b\n    y = c u> d\n    z = ult\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+    try std.testing.expect(std.mem.indexOf(u8, one, "    __sa2_e_0 = ult a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, one, "    __sa2_e_1 = ugt c, d\n") != null);
+    // `ult` has no operator after `u`: it is an ordinary identifier, passed through.
+    try std.testing.expect(std.mem.indexOf(u8, one, "    z = ult\n") != null);
+}
+
+test "phase6: float operand in an unsigned expression is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.FloatOutOfScope,
+        expandForTest(arena.allocator(), "    x = a u< 1.5\n"));
+}
+
+// ---- phase 7 (segment 14): evaluation-order-safe folded shapes ------------
+// The rewrite channel now folds a temp across provably transparent lines
+// (SA2-DESIGN §31).  These tests pin the expander's side of that contract: a
+// folded expression lowers its operands strictly left-to-right, so moving the
+// producer to the consumer line does not reorder anything the expander emits.
+
+test "phase7: folded shift + unsigned-compare chain lowers operands left to right" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    grow = cap_is_zero | (((len + tombs) << 1) u>= cap)\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add len, tombs\n").?;
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_1 = shl __sa2_e_0, 1\n").?;
+    const p_uge = std.mem.indexOf(u8, got, "    __sa2_e_2 = uge __sa2_e_1, cap\n").?;
+    const p_or = std.mem.indexOf(u8, got, "    __sa2_e_3 = or cap_is_zero, __sa2_e_2\n").?;
+    const p_grow = std.mem.indexOf(u8, got, "    grow = __sa2_e_3\n").?;
+    try std.testing.expect(p_add < p_shl and p_shl < p_uge and p_uge < p_or and p_or < p_grow);
+}
+
+test "phase7: folded bitwise chain evaluates both operands before the outer op" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    h = (a ^ b) ^ (a >> k)\n");
+    const p_xor = std.mem.indexOf(u8, got, "    __sa2_e_0 = xor a, b\n").?;
+    const p_shr = std.mem.indexOf(u8, got, "    __sa2_e_1 = shr a, k\n").?;
+    const p_outer = std.mem.indexOf(u8, got, "    __sa2_e_2 = xor __sa2_e_0, __sa2_e_1\n").?;
+    try std.testing.expect(p_xor < p_shr and p_shr < p_outer);
+}
+
+test "phase7: two call primaries in one expression keep source evaluation order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = call @f(a) + call @g(b)\n");
+    const p_f = std.mem.indexOf(u8, got, "    __sa2_e_0 = call @f(a)\n").?;
+    const p_g = std.mem.indexOf(u8, got, "    __sa2_e_1 = call @g(b)\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_2 = add __sa2_e_0, __sa2_e_1\n").?;
+    try std.testing.expect(p_f < p_g and p_g < p_add);
+}
+
+test "phase7: a pure as-cast line passes through unchanged as a transparent line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    shift1 = 32 as u64\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    shift1 = 32 as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
+}
+
+// ---- phase 8 (segment 15): shared merge labels ----------------------------
+// The rewrite channel structures a br whose join label S is shared by >=2
+// incoming edges: the terminal arm moves into an `if` and the false path
+// falls through into S.  These tests pin the expander's side of that contract:
+// S is emitted verbatim (never consumed or duplicated), every incoming edge
+// to it still resolves, and a relocated terminating arm keeps its releases.
+
+test "phase8: terminating if arm keeps the synthetic join before a shared label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if c {
+        \\        !x
+        \\        return 1
+        \\    }
+        \\L_SHARED:
+        \\    br d -> L_A, L_B
+        \\L_A:
+        \\    jmp L_SHARED
+        \\L_B:
+        \\    return 2
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_end_0:\n").?;
+    const p_shared = std.mem.indexOf(u8, got, "L_SHARED:\n").?;
+    try std.testing.expect(p_end < p_shared); // synthetic join precedes reused label
+    try std.testing.expect(std.mem.indexOf(u8, got, "br c -> L_SA2_then_0, L_SA2_end_0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    jmp L_SHARED\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "br d -> L_A, L_B") != null);
+    const p_then = std.mem.indexOf(u8, got, "L_SA2_then_0:\n").?;
+    const p_ret = std.mem.indexOf(u8, got, "        return 1\n").?;
+    try std.testing.expect(p_then < p_ret and p_ret < p_end);
+}
+
+test "phase8: both edges into a shared join survive expansion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    br c -> L_T, L_SHARED
+        \\L_T:
+        \\    jmp L_SHARED
+        \\L_SHARED:
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "br c -> L_T, L_SHARED") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    jmp L_SHARED\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SHARED:\n") != null);
+    // Exactly one textual definition of the join label.
+    var count: usize = 0;
+    var it = std.mem.splitSequence(u8, got, "L_SHARED:\n");
+    while (it.next()) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 2), count); // one definition + split tail
+}
+
+test "phase8: indented internal labels in a structured loop body are preserved" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    while more {
+        \\    L_INNER:
+        \\        br c -> L_X, L_INNER
+        \\    L_X:
+        \\        more = 0
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_INNER:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br c -> L_X, L_INNER") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_X:\n") != null);
+}
+
+// ---- phase 9 (segment 17): widening gates for R1 / R5 ---------------------
+// The rewrite channel gained (a) signed opcode->infix spelling for consumers,
+// (b) literal multi-use folds, and (c) the mirror shared-join shape
+// `br cond -> T(shared), F(next)` -> `if cond == 0 { F }`.  These tests pin the
+// expander side: the spelled forms lower to the same corpus opcodes, the
+// duplicated literal keeps source operand order, and the mirrored if keeps a
+// single textual definition of the shared join label.
+
+test "phase9: signed infix lowers to the same corpus opcode as the SA spelling" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    x = a * b
+        \\    y = a == b
+        \\    return x
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_mul = std.mem.indexOf(u8, got, "__sa2_e_0 = mul a, b\n").?;
+    const p_eq = std.mem.indexOf(u8, got, "__sa2_e_1 = eq a, b\n").?;
+    try std.testing.expect(p_mul < p_eq);
+}
+
+test "phase9: a duplicated literal operand keeps left-to-right lowering" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The rewrite replaces `tmp = 0` by `(0)` at each consumer, so both
+    // operands of the comparison must land on the same SA instruction.
+    const src =
+        \\L_ENTRY:
+        \\    x = (0) u< n
+        \\    y = (0) * m
+        \\    return x
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_0 = ult 0, n\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_1 = mul 0, m\n") != null);
+}
+
+test "phase9: negated if arm preserves the shared join label verbatim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if done == 0 {
+        \\    L_BODY:
+        \\        x = mul a, 2
+        \\    }
+        \\L_SHARED:
+        \\    y = add x, 1
+        \\    return y
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_cmp = std.mem.indexOf(u8, got, "__sa2_e_0 = eq done, 0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "br __sa2_e_0 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_cmp < p_br);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_BODY:\n") != null);
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_end_0:\n").?;
+    const p_shared = std.mem.indexOf(u8, got, "L_SHARED:\n").?;
+    try std.testing.expect(p_end < p_shared); // reused join stays after the arm
+    var count: usize = 0;
+    var it = std.mem.splitSequence(u8, got, "L_SHARED:\n");
+    while (it.next()) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 2), count); // exactly one definition
+}

@@ -11,7 +11,7 @@ EXP="$OUT/sa2expand"
 
 mkdir -p "$OUT"
 if [[ ! -x "$EXP" ]]; then
-    zig build-exe "$HERE/expand.zig" -femit-bin="$EXP"
+    zig build-exe "$ROOT/src/sa2/expand.zig" -femit-bin="$EXP"
 fi
 
 names=(if_else_return nested_max no_else_slot while_count for_sum nested_break continue_skip)

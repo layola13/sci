@@ -26,6 +26,7 @@ const nextImportSourceCacheTickLocked = @import("importexpansion.zig").nextImpor
 const recordLayoutVersion = @import("renderwithtokenreplacements.zig").recordLayoutVersion;
 const storeImportSourceCacheEntry = @import("appendexpandedimportcachehit.zig").storeImportSourceCacheEntry;
 const importexpansion = @import("importexpansion.zig");
+const sa2 = @import("../sa2.zig"); // SA2 productization: .sa2 import expansion
 
 
 pub fn cloneRemappedInstruction(
@@ -160,6 +161,29 @@ pub fn readImportFile(
     return materialized;
 }
 
+/// Replace a resolved import's source buffer, releasing whatever the resolver
+/// owned (mmap or allocator slice). Used by the .sa2 import hook and by the
+/// pre-existing @target materialization below.
+fn replaceResolvedSource(
+    allocator: std.mem.Allocator,
+    result: *pkg_resolver.ResolvedImport,
+    source: []u8,
+) void {
+    if (result.mapped) |mapped| {
+        if (builtin.os.tag == .windows) {
+            std.heap.page_allocator.free(mapped);
+        } else {
+            std.posix.munmap(mapped);
+        }
+        result.mapped = null;
+    } else if (result.owned_source) |owned| {
+        allocator.free(owned);
+    }
+    result.source = source;
+    result.owned_source = source;
+    result.source_sha256 = null;
+}
+
 /// DEF-WASM32-STD-HYBRID-INPROCESS-FLATTEN / client-expansion materialization
 /// (fork H, H1 form): imported sources that carry target-conditional
 /// declaration blocks (`// @target-begin` sections, today sa_std/core/mem.sa
@@ -175,9 +199,18 @@ fn materializeImportedSource(
     resolved: pkg_resolver.ResolvedImport,
     resolve_ctx: ?ResolveContext,
 ) !pkg_resolver.ResolvedImport {
-    if (!decl_materialize.containsTargetBlocks(resolved.source)) return resolved;
     var result = resolved;
-    const materialized = try decl_materialize.materialize(allocator, resolved.source, declTargetFor(resolve_ctx));
+    // SA2 productization: the only @import-path hook. `.sa2` is expanded to SA
+    // text here (cached by source hash + expander version). Every other
+    // extension — including directly imported `.sa` / `.sai` / `.sal` — skips
+    // this branch and is returned byte-for-byte as before.
+    if (sa2.isSa2Import(result.entry_path)) {
+        const expanded = try sa2.expandImportedSa2(allocator, result.source, result.entry_path);
+        errdefer allocator.free(expanded);
+        replaceResolvedSource(allocator, &result, expanded);
+    }
+    if (!decl_materialize.containsTargetBlocks(result.source)) return result;
+    const materialized = try decl_materialize.materialize(allocator, result.source, declTargetFor(resolve_ctx));
     if (result.mapped) |mapped| {
         if (builtin.os.tag == .windows) {
             std.heap.page_allocator.free(mapped);

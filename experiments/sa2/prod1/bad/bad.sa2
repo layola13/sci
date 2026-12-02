@@ -1,0 +1,7 @@
+// Negative probe: a float operand is a hard SA2 boundary. The import-time
+// hook must fail loudly with module path + line + reason, never invent a
+// float instruction and never cache the failure.
+@bad() -> i32:
+L_ENTRY:
+    x = 1.5 + 2
+    return x
