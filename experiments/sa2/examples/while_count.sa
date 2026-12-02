@@ -1,0 +1,25 @@
+// Example 4 (handwritten): while counting 1..5, return the iteration count.
+// The condition register `more` is recomputed at the loop tail, before the
+// back-edge. Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    cnt_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store cnt_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    more = sle i, 5
+L_COND:
+    br more -> L_BODY, L_END
+L_BODY:
+    cnt = load cnt_slot+0 as i64
+    cnt_next = add cnt, 1
+    store cnt_slot+0, cnt_next as i64
+    i_next = add i, 1
+    store i_slot+0, i_next as i64
+    i = load i_slot+0 as i64
+    more = sle i, 5
+    jmp L_COND
+L_END:
+    cnt = load cnt_slot+0 as i64
+    return cnt

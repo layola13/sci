@@ -1,0 +1,37 @@
+// Example 6 (SA2 rewrite): nested loops, `break` targets the inner loop.
+// Each loop gets its own generated label family; the break must skip only the
+// inner back-edge and resume the outer body.
+// Expected exit code: 6.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    j_slot = stack_alloc 8
+    cnt_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store cnt_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    o_more = sle i, 3
+    while o_more {
+        store j_slot+0, 1 as i64
+        j = load j_slot+0 as i64
+        i_more = sle j, 5
+        while i_more {
+            hit = eq j, 3
+            if hit {
+                break
+            }
+            cnt = load cnt_slot+0 as i64
+            cnt_next = add cnt, 1
+            store cnt_slot+0, cnt_next as i64
+            j_next = add j, 1
+            store j_slot+0, j_next as i64
+            j = load j_slot+0 as i64
+            i_more = sle j, 5
+        }
+        i_next = add i, 1
+        store i_slot+0, i_next as i64
+        i = load i_slot+0 as i64
+        o_more = sle i, 3
+    }
+    cnt = load cnt_slot+0 as i64
+    return cnt

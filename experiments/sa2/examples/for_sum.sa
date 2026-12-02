@@ -1,0 +1,24 @@
+// Example 5 (handwritten): for-style sum of 1..5 = 15.
+// Expected exit code: 15.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store sum_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    more = sle i, 5
+L_COND:
+    br more -> L_BODY, L_END
+L_BODY:
+    sum = load sum_slot+0 as i64
+    sum_next = add sum, i
+    store sum_slot+0, sum_next as i64
+    i_next = add i, 1
+    store i_slot+0, i_next as i64
+    i = load i_slot+0 as i64
+    more = sle i, 5
+    jmp L_COND
+L_END:
+    sum = load sum_slot+0 as i64
+    return sum
