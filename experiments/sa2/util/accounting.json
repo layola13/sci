@@ -1,0 +1,122 @@
+{
+  "hashmap": {
+    "orig_lines": 2736,
+    "base_lines": 2718,
+    "final_lines": 2482,
+    "reduction": 254,
+    "reduction_pct": 9.28,
+    "verify": true,
+    "verify_detail": "ok",
+    "probe": [
+      32,
+      ""
+    ],
+    "r1": {
+      "pool": 293,
+      "used": 23,
+      "left": 270
+    },
+    "r2": {
+      "pool": 50,
+      "used": 40,
+      "left": 10,
+      "structured_in_final": 40,
+      "shapes": {
+        "if_single": 35,
+        "if_diamond": 1,
+        "loop_heads": 14,
+        "total": 50
+      }
+    },
+    "r3": {
+      "pool": 51,
+      "used": 50,
+      "left": 1
+    },
+    "r4": {
+      "pool": 2,
+      "used": 2,
+      "left": 0
+    }
+  },
+  "binary_heap": {
+    "orig_lines": 3004,
+    "base_lines": 3000,
+    "final_lines": 2968,
+    "reduction": 36,
+    "reduction_pct": 1.2,
+    "verify": true,
+    "verify_detail": "ok",
+    "probe": [
+      32,
+      ""
+    ],
+    "r1": {
+      "pool": 87,
+      "used": 7,
+      "left": 80
+    },
+    "r2": {
+      "pool": 28,
+      "used": 18,
+      "left": 10,
+      "structured_in_final": 18,
+      "shapes": {
+        "if_single": 22,
+        "if_diamond": 3,
+        "loop_heads": 3,
+        "total": 28
+      }
+    },
+    "r3": {
+      "pool": 7,
+      "used": 5,
+      "left": 2
+    },
+    "r4": {
+      "pool": 0,
+      "used": 0,
+      "left": 0
+    }
+  },
+  "vec_deque": {
+    "orig_lines": 4925,
+    "base_lines": 4907,
+    "final_lines": 4870,
+    "reduction": 55,
+    "reduction_pct": 1.12,
+    "verify": true,
+    "verify_detail": "ok",
+    "probe": [
+      32,
+      ""
+    ],
+    "r1": {
+      "pool": 230,
+      "used": 8,
+      "left": 222
+    },
+    "r2": {
+      "pool": 39,
+      "used": 33,
+      "left": 6,
+      "structured_in_final": 33,
+      "shapes": {
+        "if_single": 28,
+        "if_diamond": 1,
+        "loop_heads": 10,
+        "total": 39
+      }
+    },
+    "r3": {
+      "pool": 14,
+      "used": 14,
+      "left": 0
+    },
+    "r4": {
+      "pool": 0,
+      "used": 0,
+      "left": 0
+    }
+  }
+}

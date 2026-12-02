@@ -1,0 +1,700 @@
+#!/usr/bin/env python3
+"""SA2 segment-11 rewrite engine.
+
+Starts from experiments/sa2/harden2/<name>.sa2 and applies the four mandatory
+utilization rules, verifying every accepted candidate by expand + sa check +
+runtime probe.  Nothing is written to sa_std: the candidate .sa2 lives in
+experiments/sa2/util/ and expansion output goes to a temp file beside the
+original source (so relative @import paths resolve).
+
+Usage:
+  rewrite.py plan   <name>            # list candidate edits, apply none
+  rewrite.py run    <name> <out.sa2>  # apply accepted edits, write result
+"""
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
+EXP = os.path.join(ROOT, "experiments/sa2/out/sa2expand")
+SA = os.path.join(ROOT, "zig-out/bin/sa")
+UTIL = os.path.join(ROOT, "experiments/sa2/util")
+HARDEN2 = os.path.join(ROOT, "experiments/sa2/harden2")
+
+SRC = {
+    "hashmap": ("sa_std/collections/hashmap/hashmap.sa", "map_next_capacity(17)"),
+    "binary_heap": ("sa_std/collections/heap/binary_heap.sa", "binary_heap_next_capacity(17)"),
+    "vec_deque": ("sa_std/collections/deque/vec_deque.sa", "vec_deque_next_capacity(17)"),
+}
+
+LABEL = re.compile(r"^L[A-Za-z0-9_%]+:\s*$")
+BR = re.compile(r"^\s*br\s+(\S+)\s*->\s*(\S+)\s*,\s*(\S+)\s*$")
+JMP = re.compile(r"^\s*jmp\s+(\S+)\s*$")
+FUNC = re.compile(r"^@(?:export\s+)?([A-Za-z_]\w*)\s*\(")
+MACRO = re.compile(r"^\s*\[MACRO\]")
+END_MACRO = re.compile(r"^\s*\[END_MACRO\]")
+ASSIGN = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.*?)\s*$")
+BANG = re.compile(r"^\s*!([A-Za-z_]\w*)\s*$")
+TERM = re.compile(r"^\s*(return|ret|panic)\b")
+OPS = re.compile(r"(?<![<>=!])([+\-*/%]|==|!=|<=|>=|<|>)(?![=])")
+CALL = re.compile(r"\bcall\s+@[A-Za-z_]\w*\s*\(")
+
+OPS_SET = {"add", "sub", "mul", "sdiv", "srem", "eq", "ne", "slt", "sle",
+           "sgt", "sge", "udiv", "urem", "ult", "ule", "ugt", "uge", "and",
+           "or", "xor", "shl", "shr", "bitcast", "ptr_add", "load", "store",
+           "stack_alloc", "alloc", "call", "take", "neg", "not", "as", "zext", "sext"}
+
+
+def effective(s):
+    s = s.strip()
+    return bool(s) and not s.startswith("//") and not s.startswith("/*") and not s.startswith("*")
+
+
+def is_sa2_expr(s):
+    """True when s is writable as an SA2 phase-3/4 expression."""
+    s = s.strip()
+    if not s or s.startswith("//"):
+        return False
+    if any(x in s for x in ("load ", " as ", "%out", "%in", "take ", "bitcast ", "zext ", "sext ")):
+        return False
+    # reject legacy SA opcode form `op a, b`
+    m = re.match(r"^([A-Za-z_]\w*)\s+", s)
+    if m and m.group(1) in OPS_SET:
+        return False
+    # call(...) is an opaque primary; strip those out before tokenizing
+    masked = CALL.sub("CALLPRIMARY", s)
+    if re.search(r"[A-Za-z_]\w*\s+\w", masked):
+        return False
+    toks = re.findall(r"\d+|[A-Za-z_]\w*|==|!=|<=|>=|[+\-*/%<>()?:]", masked)
+    if "".join(toks).replace("CALLPRIMARY", "") == "":
+        return False
+    allowed = set("+-*/%<>()?:") | {"==", "!=", "<=", ">="}
+    for t in toks:
+        if re.match(r"^\d+$", t) or re.match(r"^[A-Za-z_]\w*$", t):
+            continue
+        if t not in allowed:
+            return False
+    return True
+
+
+def split_regions(lines):
+    funcs, macros = [], []
+    cur_name, cur = None, []
+    in_macro = False
+    for i, line in enumerate(lines):
+        if MACRO.match(line):
+            if cur_name is not None and cur:
+                (macros if in_macro else funcs).append((cur_name, cur))
+            in_macro = True
+            cur_name = line.strip()[MACRO.match(line).end():].strip().split()[0]
+            cur = [(i, line)]
+            continue
+        if in_macro:
+            cur.append((i, line))
+            if END_MACRO.match(line):
+                macros.append((cur_name, cur))
+                in_macro, cur_name, cur = False, None, []
+            continue
+        m = FUNC.match(line)
+        if m:
+            if cur_name is not None and cur:
+                funcs.append((cur_name, cur))
+            cur_name, cur = m.group(1), [(i, line)]
+        elif cur_name is not None:
+            cur.append((i, line))
+    if cur_name is not None and cur:
+        (macros if in_macro else funcs).append((cur_name, cur))
+    return funcs, macros
+
+
+def blocks(region):
+    out, cur_label, cur = [], None, []
+    for idx, text in region:
+        if LABEL.match(text):
+            if cur_label is not None or cur:
+                out.append((cur_label, cur))
+            cur_label, cur = text.strip().rstrip(":"), [(idx, text)]
+        else:
+            cur.append((idx, text))
+    if cur_label is not None or cur:
+        out.append((cur_label, cur))
+    return out
+
+
+def last_eff(body):
+    for idx, text in reversed(body):
+        if effective(text):
+            return idx, text
+    return None, None
+
+
+def exit_of(block):
+    idx, last = last_eff(block[1])
+    if last is None:
+        return ("empty", None)
+    jm = JMP.match(last.strip())
+    if jm:
+        return ("jmp", jm.group(1))
+    if TERM.match(last.strip()):
+        return ("term", None)
+    if BR.match(last.strip()):
+        return ("br", None)
+    return ("fall", None)
+
+
+def body_lines(block, drop_labels=True):
+    out = []
+    for idx, text in block[1]:
+        if LABEL.match(text):
+            continue
+        out.append(text)
+    return out
+
+
+class Harness:
+    def __init__(self, name):
+        self.name = name
+        self.src_rel, self.call = SRC[name]
+        self.src = os.path.join(ROOT, self.src_rel)
+        self.srcdir = os.path.dirname(self.src)
+        self.orig = open(self.src, encoding="utf-8", errors="replace").read().splitlines()
+
+    def probe(self, sa_path):
+        p = os.path.join(self.srcdir, "_util_probe_%s.sa" % self.name)
+        lines = open(sa_path, encoding="utf-8", errors="replace").read().splitlines()
+        probe = ["", "@main() -> i32:", "L_UTIL_PROBE:",
+                 "    r = call @%s" % self.call, "    return r", ""]
+        open(p, "w", encoding="utf-8").write("\n".join(lines + probe) + "\n")
+        try:
+            r = subprocess.run([SA, "run", p], capture_output=True)
+            return (r.returncode, r.stdout.decode("utf-8", "replace"))
+        finally:
+            if os.path.exists(p):
+                os.remove(p)
+
+    def baseline(self):
+        p = os.path.join(self.srcdir, "_util_orig_%s.sa" % self.name)
+        open(p, "w", encoding="utf-8").write("\n".join(self.orig) + "\n")
+        try:
+            return self.probe(p)
+        finally:
+            if os.path.exists(p):
+                os.remove(p)
+
+    def verify(self, lines, tag="cand"):
+        sa2 = os.path.join(UTIL, "_util_%s_%s.sa2" % (self.name, tag))
+        sa = os.path.join(self.srcdir, "_util_%s_%s.sa" % (self.name, tag))
+        open(sa2, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+        try:
+            r = subprocess.run([EXP, sa2, sa], capture_output=True, text=True)
+            if r.returncode != 0:
+                return False, "expand: " + r.stderr.strip().splitlines()[-1][:160]
+            r = subprocess.run([SA, "check", sa], capture_output=True, text=True)
+            chk = (r.stdout + r.stderr).splitlines()
+            if r.returncode != 0 or not chk or not chk[0].startswith("check ok"):
+                return False, "check: " + (chk[0][:160] if chk else "no output")
+            got = self.probe(sa)
+            want = self.baseline()
+            if got != want:
+                return False, "probe: got %s want %s" % (got, want)
+            return True, "ok"
+        finally:
+            for p in (sa2, sa):
+                if os.path.exists(p):
+                    os.remove(p)
+
+
+def candidate_edits(lines):
+    """Return list of (start, end, new_lines, meta) edits for structuring."""
+    funcs, _ = split_regions(lines)
+    edits = []
+    for fname, region in funcs:
+        bl = blocks(region)
+        labels = [lab for lab, _ in bl if lab]
+        pos = {lab: i for i, lab in enumerate(labels)}
+        # map label -> index in bl
+        bl_of = {}
+        k = 0
+        for i, (lab, body) in enumerate(bl):
+            if lab:
+                bl_of[lab] = i
+        for bi, (blab, bbody) in enumerate(bl):
+            if not bbody:
+                continue
+            bidx, blast = last_eff(bbody)
+            m = BR.match(blast.strip()) if blast else None
+            if not m:
+                continue
+            cond, T, F = m.groups()
+            if T not in bl_of or F not in bl_of:
+                continue
+            ti, fi = bl_of[T], bl_of[F]
+            # only consider arms that are the next two blocks after B
+            adjacent = sorted([ti, fi])
+            if not (bi + 1 in adjacent and bi + 2 in adjacent):
+                continue
+            et, etarg = exit_of(bl[ti])
+            ef, ftarg = exit_of(bl[fi])
+            # condition def immediately before br?
+            inline = None
+            if bi > 0:
+                bpos = [j for j, (idx, _) in enumerate(bbody) if idx == bidx]
+                prev = bbody[:bpos[0]] if bpos else bbody[:-1]
+                pidx, plast = last_eff(prev)
+                pm = ASSIGN.match(plast.strip()) if plast else None
+                if pm and pm.group(1) == cond and is_sa2_expr(pm.group(2)):
+                    inline = (pidx, pm.group(2))
+            # collect !cond lines in the involved blocks
+            bang_idxs = [idx for idx, txt in bl[ti][1] + bl[fi][1]
+                         if BANG.match(txt) and BANG.match(txt).group(1) == cond]
+            if inline and bang_idxs:
+                # only inline when every !cond is inside the two arms
+                pass
+            start = bl[bi][1][0][0] if bl[bi][1] else bidx
+            end = max(bl[ti][1][-1][0], bl[fi][1][-1][0]) + 1
+
+            def clean(block, drop_jmp_to=None, drop_cond_bang=False):
+                out = []
+                for idx, txt in block[1]:
+                    if LABEL.match(txt):
+                        continue
+                    jm = JMP.match(txt.strip())
+                    if jm and drop_jmp_to and jm.group(1) == drop_jmp_to:
+                        continue
+                    if BANG.match(txt) and BANG.match(txt).group(1) == cond and drop_cond_bang:
+                        continue
+                    out.append(txt)
+                return out
+
+            # ---- case A: both arms terminate ----
+            if et == "term" and ef == "term":
+                tb, fb = (bl[ti], bl[fi]) if ti < fi else (bl[fi], bl[ti])
+                # preserve source order: then = ti block, else = fi block
+                tb, fb = bl[ti], bl[fi]
+                drop = bool(inline)
+                pre = [txt for idx, txt in bbody if idx != bidx and
+                       not (inline and idx == inline[0])]
+                ctext = inline[1] if inline else cond
+                new = pre + ["    if %s {" % ctext]
+                new += ["    " + t if t.startswith("    ") else t for t in clean(tb, drop_cond_bang=drop)]
+                new += ["    } else {"]
+                new += ["    " + t if t.startswith("    ") else t for t in clean(fb, drop_cond_bang=drop)]
+                new += ["    }"]
+                edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                                "kind": "if-else-term", "inline": bool(inline)}))
+                continue
+            # ---- case B: true arm flows to F ----
+            if et in ("jmp", "fall") and etarg == F:
+                drop = bool(inline)
+                pre = [txt for idx, txt in bbody if idx != bidx and
+                       not (inline and idx == inline[0])]
+                ctext = inline[1] if inline else cond
+                new = pre + ["    if %s {" % ctext]
+                new += ["    " + t if t.startswith("    ") else t for t in clean(bl[ti], drop_jmp_to=F, drop_cond_bang=drop)]
+                new += ["    }"]
+                edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                                "kind": "if-single-T", "inline": bool(inline)}))
+                continue
+            # ---- case C: false arm flows to T ----
+            if ef in ("jmp", "fall") and ftarg == T:
+                pre = [txt for idx, txt in bbody if idx != bidx]
+                ctext = "%s == 0" % cond
+                new = pre + ["    if %s {" % ctext]
+                new += ["    " + t if t.startswith("    ") else t for t in clean(bl[fi], drop_jmp_to=T)]
+                new += ["    }"]
+                edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                                "kind": "if-single-F", "inline": False}))
+                continue
+            # ---- case D: diamond -> both arms to same join ----
+            if et in ("jmp", "fall") and ef in ("jmp", "fall") and etarg == ftarg:
+                join = etarg
+                if join in bl_of and bl_of[join] == max(ti, fi) + 1:
+                    drop = bool(inline)
+                    pre = [txt for idx, txt in bbody if idx != bidx and
+                           not (inline and idx == inline[0])]
+                    ctext = inline[1] if inline else cond
+                    new = pre + ["    if %s {" % ctext]
+                    new += ["    " + t if t.startswith("    ") else t for t in clean(bl[ti], drop_jmp_to=join, drop_cond_bang=drop)]
+                    new += ["    } else {"]
+                    new += ["    " + t if t.startswith("    ") else t for t in clean(bl[fi], drop_jmp_to=join, drop_cond_bang=drop)]
+                    new += ["    }"]
+                    edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                                    "kind": "if-else-diamond", "inline": bool(inline)}))
+    # de-overlap: keep edits that do not overlap; prefer earlier
+    edits.sort(key=lambda e: e[0])
+    chosen, last_end = [], -1
+    for e in edits:
+        if e[0] >= last_end:
+            chosen.append(e)
+            last_end = e[1]
+    return chosen
+
+
+def apply_edits(lines, edits):
+    out = list(lines)
+    for start, end, new, meta in sorted(edits, key=lambda e: -e[0]):
+        out[start:end] = new
+    return out
+
+
+def use_indices(lines, region, var, def_idx):
+    """Indices in region where var appears as an operand token."""
+    out = []
+    pat = re.compile(r"(?<![A-Za-z0-9_%])" + re.escape(var) + r"(?![A-Za-z0-9_%])")
+    for idx, text in region:
+        if idx == def_idx:
+            continue
+        s = text.strip()
+        if not effective(s) or s.startswith("//"):
+            continue
+        if LABEL.match(s) or BANG.match(text):
+            continue
+        jm = JMP.match(s)
+        br = BR.match(s)
+        if jm or br:
+            # jump targets are labels, but the condition token is an operand
+            if br:
+                if pat.search(br.group(1)):
+                    out.append(idx)
+            continue
+        if pat.search(s):
+            out.append(idx)
+    return out
+
+
+def generalized_candidates(lines):
+    """R2: wrap non-adjacent single-arm / loop label regions in structured form.
+
+    The wrapped region keeps its internal labels (indented), which SA accepts
+    and the expander passes through verbatim; only the outer skeleton becomes
+    `if` / `while`.  This is the mechanism that lets the big probe loops become
+    structured without flattening them.
+    """
+    funcs, _ = split_regions(lines)
+    edits = []
+    for fname, region in funcs:
+        bl = blocks(region)
+        bl_of = {}
+        for i, (lab, body) in enumerate(bl):
+            if lab:
+                bl_of[lab] = i
+        for bi, (blab, bbody) in enumerate(bl):
+            if not bbody or bi + 1 >= len(bl):
+                continue
+            bidx, blast = last_eff(bbody)
+            br = BR.match(blast.strip()) if blast else None
+            if not br:
+                continue
+            cond, T, F = br.groups()
+            if T not in bl_of or F not in bl_of:
+                continue
+            ti, fi = bl_of[T], bl_of[F]
+            nb = bl[bi + 1][0]
+            if not nb:
+                continue
+            # cond def immediately before br?
+            cdef = None
+            bpos = [j for j, (idx, _) in enumerate(bbody) if idx == bidx]
+            prev = bbody[:bpos[0]] if bpos else []
+            pidx, plast = last_eff(prev) if prev else (None, None)
+            pm = ASSIGN.match(plast.strip()) if plast else None
+            if pm and pm.group(1) == cond and is_sa2_expr(pm.group(2)):
+                cdef = (pidx, pm.group(2))
+            inline = bool(cdef)
+            ctext = cdef[1] if cdef else cond
+
+            def make(bstart, bend, skip_label, is_loop=False):
+                body = lines[bstart:bend]
+                while body and not effective(body[-1]):
+                    body = body[:-1]
+                if not body:
+                    return None
+                # pure cond-recompute line must be safe to duplicate
+                recompute = None
+                if is_loop and cdef:
+                    recompute = lines[cdef[0]].strip()
+                    if CALL.search(recompute) or "alloc" in recompute or "store" in recompute:
+                        return None
+                edit_start = cdef[0] if (inline and cdef) else bidx
+                pre = list(lines[edit_start:bstart])
+                br_pos = bidx - edit_start
+                kw = "while" if is_loop else "if"
+                cc = ("%s == 0" % ctext) if is_loop else ctext
+                pre[br_pos] = "    %s %s {" % (kw, cc)
+                indented = ["    " + t if t.strip() else t for t in body]
+                if inline:
+                    indented = [t for t in indented
+                                if not (BANG.match(t.strip()) and
+                                        BANG.match(t.strip()).group(1) == cond)]
+                new = pre + indented
+                if is_loop and recompute:
+                    new += ["    " + recompute]
+                new += ["    }"]
+                return (edit_start, bend, new, {"func": fname, "line": bidx + 1,
+                                                "kind": "loop" if is_loop else "if-single-gen",
+                                                "inline": inline, "T": T, "F": F})
+
+            # body is the block right after B; skip/join is a later block
+            if nb == F and ti > bi + 1:
+                bstart = bl[bi + 1][1][0][0]
+                bend = bl[ti][1][0][0]
+                # last effective line of body region must flow to T
+                body = lines[bstart:bend]
+                le = None
+                for k in range(len(body) - 1, -1, -1):
+                    if effective(body[k]):
+                        le = body[k].strip()
+                        break
+                jm = JMP.match(le) if le else None
+                if jm and jm.group(1) == T:
+                    e = make(bstart, bend, T)
+                    if e:
+                        edits.append(e)
+                elif jm and jm.group(1) == blab:
+                    e = make(bstart, bend, blab, is_loop=True)
+                    if e:
+                        edits.append(e)
+            elif nb == T and fi > bi + 1:
+                bstart = bl[bi + 1][1][0][0]
+                bend = bl[fi][1][0][0]
+                body = lines[bstart:bend]
+                le = None
+                for k in range(len(body) - 1, -1, -1):
+                    if effective(body[k]):
+                        le = body[k].strip()
+                        break
+                jm = JMP.match(le) if le else None
+                if jm and jm.group(1) == F:
+                    e = make(bstart, bend, F)
+                    if e:
+                        edits.append(e)
+                elif jm and jm.group(1) == blab:
+                    e = make(bstart, bend, blab, is_loop=True)
+                    if e:
+                        edits.append(e)
+    # de-overlap
+    edits.sort(key=lambda e: e[0])
+    chosen, last_end = [], -1
+    for e in edits:
+        if e[0] >= last_end:
+            chosen.append(e)
+            last_end = e[1]
+    return chosen
+
+
+def ternary_candidates(lines):
+    """R4: two arms storing the same slot with different values, then joining.
+
+    Replaced by a single `v = cond ? a : b` plus one store, keeping any common
+    release/cleanup lines (they must be textually identical in both arms).
+    """
+    store_re = re.compile(r"^\s*store\s+([A-Za-z_]\w*)\+([^\s,]+)\s*,\s*(.*?)\s+as\s+(\S+)\s*$")
+    funcs, _ = split_regions(lines)
+    edits = []
+    for fname, region in funcs:
+        bl = blocks(region)
+        bl_of = {lab: i for i, (lab, _) in enumerate(bl) if lab}
+        for bi, (blab, bbody) in enumerate(bl):
+            if not bbody:
+                continue
+            bidx, blast = last_eff(bbody)
+            br = BR.match(blast.strip()) if blast else None
+            if not br or bi + 2 >= len(bl):
+                continue
+            cond, T, F = br.groups()
+            if bl_of.get(T) != bi + 1 or bl_of.get(F) != bi + 2:
+                continue
+
+            def parse_arm(block):
+                eff = []
+                for idx, txt in block[1]:
+                    if effective(txt) and not LABEL.match(txt):
+                        eff.append((idx, txt))
+                if not eff:
+                    return None
+                last = eff[-1][1].strip()
+                jm = JMP.match(last)
+                if not jm:
+                    return None
+                eff = eff[:-1]
+                stores = [(idx, store_re.match(txt)) for idx, txt in eff]
+                stores = [(idx, m) for idx, m in stores if m]
+                if len(stores) != 1:
+                    return None
+                sidx, sm = stores[0]
+                common = [txt.strip() for idx, txt in eff if idx != sidx]
+                return sm.group(1), sm.group(3), sm.group(4), common, jm.group(1)
+
+            at = parse_arm(bl[bi + 1])
+            af = parse_arm(bl[bi + 2])
+            if not at or not af:
+                continue
+            st, vt, ty, ct, jt = at
+            sf, vf, tyf, cf, jf = af
+            if st != sf or ty != tyf or ct != cf or jt != jf:
+                continue
+            if st not in [m.group(1) for _, t in region
+                          for m in [re.match(r"^\s*([A-Za-z_]\w*)\s*=\s*stack_alloc\b", t)] if m]:
+                continue
+            if not (re.match(r"^[A-Za-z_]\w*$|^\d+$", vt.strip()) and
+                    re.match(r"^[A-Za-z_]\w*$|^\d+$", vf.strip())):
+                continue
+            # fresh result name
+            k = 0
+            while True:
+                vname = "util_sel_%d_%d" % (bidx + 1, k)
+                if not any(vname in t for _, t in region):
+                    break
+                k += 1
+            start = bidx
+            end = bl[bi + 2][1][-1][0] + 1
+            # trailing common cleanup from the true arm (same as false arm)
+            new = ["    %s = %s ? %s : %s" % (vname, cond, vt.strip(), vf.strip()),
+                   "    store %s+0, %s as %s" % (st, vname, ty)]
+            new += ["    " + c for c in ct]
+            new += ["    jmp %s" % jt]
+            edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                            "kind": "ternary", "slot": st,
+                                            "vname": vname}))
+    edits.sort(key=lambda e: e[0])
+    chosen, last_end = [], -1
+    for e in edits:
+        if e[0] >= last_end:
+            chosen.append(e)
+            last_end = e[1]
+    return chosen
+
+
+def fold_candidates(lines):
+    """R1: single-def / single-use temps folded into the consumer expression."""
+    funcs, _ = split_regions(lines)
+    edits = []
+    for fname, region in funcs:
+        defs = {}
+        for idx, text in region:
+            m = ASSIGN.match(text)
+            if m and effective(text) and not LABEL.match(text):
+                defs.setdefault(m.group(1), []).append(idx)
+        for var, dlist in defs.items():
+            if len(dlist) != 1 or var in OPS_SET:
+                continue
+            di = dlist[0]
+            dm = ASSIGN.match(lines[di].strip())
+            if not dm or not is_sa2_expr(dm.group(2)):
+                continue
+            uses = use_indices(lines, region, var, di)
+            if len(uses) != 1:
+                continue
+            ui = uses[0]
+            um = ASSIGN.match(lines[ui].strip())
+            if not um or um.group(1) == var:
+                continue
+            rhs = um.group(2)
+            if not is_sa2_expr(rhs):
+                continue
+            # adjacency ignoring `!` releases (generated temps need no release)
+            # keeps evaluation order fixed.
+            if any(effective(lines[k]) and not BANG.match(lines[k])
+                   for k in range(di + 1, ui)):
+                continue
+            # operand boundary: replace whole-token var
+            newrhs = re.sub(r"(?<![A-Za-z0-9_%])" + re.escape(var) + r"(?![A-Za-z0-9_%])",
+                            "(" + dm.group(2) + ")", rhs)
+            bang_idxs = [idx for idx, text in region
+                         if BANG.match(text) and BANG.match(text).group(1) == var]
+            newlines = []
+            for idx, text in region:
+                if idx == di:
+                    continue
+                idx2 = idx
+                if idx in bang_idxs:
+                    continue
+                if idx == ui:
+                    indent = text[:len(text) - len(text.lstrip())]
+                    text = indent + um.group(1) + " = " + newrhs
+                newlines.append((idx2, text))
+            # map back to a contiguous edit over the whole function region
+            start = region[0][0]
+            end = region[-1][0] + 1
+            orig = [lines[i] for i in range(start, end)]
+            new = [t for i, t in newlines]
+            edits.append((start, end, new, {"func": fname, "var": var,
+                                            "def": di + 1, "use": ui + 1,
+                                            "kind": "fold"}))
+    return edits
+
+
+def bang_candidates(lines):
+    """R3: eligible `!x` (x declared by alloc/call) that can be dropped."""
+    funcs, _ = split_regions(lines)
+    edits = []
+    for fname, region in funcs:
+        eligible = set()
+        for idx, text in region:
+            m = ASSIGN.match(text)
+            if m and effective(text):
+                rhs = m.group(2)
+                if rhs.startswith("alloc ") or rhs.startswith("call "):
+                    eligible.add(m.group(1))
+        for idx, text in region:
+            bm = BANG.match(text)
+            if bm and bm.group(1) in eligible:
+                new = list(lines)
+                del new[idx]
+                edits.append((idx, idx + 1, [], {"func": fname, "var": bm.group(1),
+                                                 "line": idx + 1, "kind": "bang"}))
+    return edits
+
+
+def run_pass(h, lines, cand_fn, tag, stats):
+    """Apply a pass greedily: batch first, fall back to one-at-a-time."""
+    cur = list(lines)
+    while True:
+        cands = cand_fn(cur)
+        if not cands:
+            break
+        trial = apply_edits(cur, cands)
+        good, why = h.verify(trial, tag)
+        if good:
+            stats[tag] += len(cands)
+            cur = trial
+            continue
+        progressed = False
+        for c in cands:
+            trial2 = cur[:c[0]] + c[2] + cur[c[1]:]
+            good2, why2 = h.verify(trial2, tag)
+            if good2:
+                cur = trial2
+                stats[tag] += 1
+                progressed = True
+                break
+        if not progressed:
+            break
+    return cur
+
+
+def main():
+    cmd = sys.argv[1]
+    name = sys.argv[2]
+    h = Harness(name)
+    base = open(os.path.join(HARDEN2, name + ".sa2"), encoding="utf-8").read().splitlines()
+    print("name", name, "base_lines", len(base), "probe", h.baseline())
+    stats = {"structure": 0, "general": 0, "ternary": 0, "fold": 0, "bang": 0}
+    cur = base
+    if cmd in ("run", "all"):
+        cur = run_pass(h, cur, ternary_candidates, "ternary", stats)
+        cur = run_pass(h, cur, candidate_edits, "structure", stats)
+        cur = run_pass(h, cur, generalized_candidates, "general", stats)
+        cur = run_pass(h, cur, fold_candidates, "fold", stats)
+        cur = run_pass(h, cur, bang_candidates, "bang", stats)
+    good, why = h.verify(cur, "final")
+    print("stats", stats, "final_lines", len(cur), "verify", good, why)
+    if cmd in ("run", "all") and good and len(sys.argv) > 3:
+        outpath = sys.argv[3]
+        open(outpath, "w", encoding="utf-8").write("\n".join(cur) + "\n")
+        print("wrote", outpath)
+
+
+if __name__ == "__main__":
+    main()
