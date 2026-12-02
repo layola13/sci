@@ -1,10 +1,12 @@
-//! SA2 expander prototype (phase 1 + loops + phase 2 scope-exit auto-!).
+//! SA2 expander prototype (phase 1 + loops + phase 2 scope-exit auto-!
+//! + phase 3 integer expressions).
 //!
 //! Reads .sa2 text and writes .sa text. Everything except structured
 //! `if <cond> { ... } [else { ... }]`, `while <cond> { ... }`,
-//! `for <cond> { ... }`, `break` and `continue` is passed through verbatim.
-//! No type inference, no closures, no string sugar, no new semantics.
-//! `while` and `for` share one expansion: labels + `br` + `jmp`.
+//! `for <cond> { ... }`, `break`, `continue` and integer expressions is
+//! passed through verbatim. No type inference, no closures, no string sugar,
+//! no new semantics. `while` and `for` share one expansion: labels + `br` +
+//! `jmp`.
 //!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
@@ -12,7 +14,15 @@
 //! reverse declaration order / innermost-scope-first. A name already released
 //! or moved on that path is not emitted again. There is no last-use analysis:
 //! scope exit is the only release point the expander knows.
-//! See SA2-DESIGN.md.
+//!
+//! Phase 3 lowers infix integer expressions in assignment RHS / structured
+//! conditions to the canonical SA integer instructions used by sa_std
+//! (`add`, `sub`, `mul`, `sdiv`, `srem`, `eq`, `ne`, `slt`, `sle`, `sgt`,
+//! `sge`). C precedence and parentheses are honoured; compound assignments
+//! `+=` / `-=` / `*=` become `x = x op e`. Every generated register uses a
+//! deterministic `__sa2_e_N` name. Floats and any form that cannot be mapped
+//! to a real corpus instruction are hard errors (boundaries), never silent
+//! fallbacks. See SA2-DESIGN.md.
 
 const std = @import("std");
 
@@ -45,20 +55,23 @@ fn writeFile(path: []const u8, bytes: []const u8) !void {
 }
 
 const IfNode = struct {
-    cond: []const u8,
+    cond: []const u8, // boolean register fed to `br`
+    cond_prelude: []const u8, // generated instruction lines evaluating the condition
     indent: []const u8,
     then_nodes: []Node,
     else_nodes: ?[]Node,
 };
 
 const LoopNode = struct {
-    cond: []const u8,
+    cond: []const u8, // boolean register fed to `br`
+    cond_prelude: []const u8, // generated instruction lines evaluating the condition
     indent: []const u8,
     body_nodes: []Node,
 };
 
 const Node = union(enum) {
-    raw: []const u8,
+    raw: []const u8, // original SA line, subject to phase-2 scope tracking
+    generated: []const u8, // expander-generated SA line, emitted verbatim
     if_node: IfNode,
     loop_node: LoopNode,
     break_node: []const u8, // indent of the `break` line
@@ -69,6 +82,7 @@ const Ctx = struct {
     line_no: usize = 0,
     msg: []const u8 = "",
     loop_depth: usize = 0,
+    expr_counter: usize = 0, // deterministic temp-name allocator for phase 3
 };
 
 // ---- Phase 2: scope-exit auto-! state ------------------------------------
@@ -241,6 +255,462 @@ fn isIdentifier(s: []const u8) bool {
     return true;
 }
 
+// ---- Phase 3: integer expression sugar -----------------------------------
+//
+// Grammar (C precedence, lowest to highest):
+//   expr        := equality
+//   equality    := relational (('==' | '!=') relational)*
+//   relational  := additive (('<' | '<=' | '>' | '>=') additive)*
+//   additive    := multiplicative (('+' | '-') multiplicative)*
+//   multiplicative := unary (('*' | '/' | '%') unary)*
+//   unary       := '-' unary | primary
+//   primary     := INT | IDENT | call | '(' expr ')'
+//   call        := 'call' '@' IDENT '(' <raw balanced args> ')'
+//
+// Every operator maps to a fixed SA instruction name that is actually used
+// by handwritten sa_std. Signed forms are chosen once (no type inference);
+// users needing unsigned forms write plain SA, which is passed through.
+// A form with no mapping is a hard error, never an invented instruction.
+
+const Op = enum { add, sub, mul, div, rem, eq, ne, lt, le, gt, ge };
+
+fn isCompareOp(op: Op) bool {
+    return switch (op) {
+        .eq, .ne, .lt, .le, .gt, .ge => true,
+        else => false,
+    };
+}
+
+/// Canonical SA instruction for an operator. All names are verified against
+/// the sa_std corpus; there is deliberately no fallback (no guessed mnemonics).
+fn opInstr(op: Op) []const u8 {
+    return switch (op) {
+        .add => "add",
+        .sub => "sub",
+        .mul => "mul",
+        .div => "sdiv",
+        .rem => "srem",
+        .eq => "eq",
+        .ne => "ne",
+        .lt => "slt",
+        .le => "sle",
+        .gt => "sgt",
+        .ge => "sge",
+    };
+}
+
+const Expr = union(enum) {
+    int: []const u8,
+    ident: []const u8,
+    call: []const u8, // opaque `call @f(args)` text
+    bin: struct { op: Op, lhs: *Expr, rhs: *Expr },
+    neg: *Expr,
+};
+
+const Tok = union(enum) {
+    int: []const u8,
+    ident: []const u8,
+    call: []const u8,
+    op: Op,
+    lparen,
+    rparen,
+    eof,
+    bad,
+};
+
+const ExprError = error{ BadExpression, OutOfMemory };
+
+const ExprParser = struct {
+    allocator: std.mem.Allocator,
+    src: []const u8,
+    pos: usize = 0,
+    saw_op: bool = false, // true once any operator or parenthesis was consumed
+    float_seen: bool = false,
+
+    fn atIntStart(c: u8) bool {
+        return c >= '0' and c <= '9';
+    }
+    // `%` is the remainder operator, so it is deliberately NOT an identifier
+    // character here. SA's `%`-prefixed macro locals inside an expression are
+    // a boundary; plain SA lines containing them still pass through verbatim.
+    fn atIdentStart(c: u8) bool {
+        return std.ascii.isAlphabetic(c) or c == '_';
+    }
+    fn atIdentCont(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '_';
+    }
+
+    fn skipSpace(self: *ExprParser) void {
+        while (self.pos < self.src.len and (self.src[self.pos] == ' ' or self.src[self.pos] == '\t')) self.pos += 1;
+    }
+
+    fn next(self: *ExprParser) Tok {
+        self.skipSpace();
+        if (self.pos >= self.src.len) return .eof;
+        const c = self.src[self.pos];
+        if (atIntStart(c)) {
+            const start = self.pos;
+            while (self.pos < self.src.len and atIntStart(self.src[self.pos])) self.pos += 1;
+            if (self.pos < self.src.len and self.src[self.pos] == '.') {
+                self.float_seen = true; // e.g. 1.5 -> boundary
+                return .bad;
+            }
+            return .{ .int = self.src[start..self.pos] };
+        }
+        if (c == '.') {
+            self.float_seen = true;
+            return .bad;
+        }
+        if (atIdentStart(c)) {
+            const start = self.pos;
+            while (self.pos < self.src.len and atIdentCont(self.src[self.pos])) self.pos += 1;
+            const word = self.src[start..self.pos];
+            if (std.mem.eql(u8, word, "call")) {
+                // Recognise the whole `call @name(args)` as one opaque primary.
+                const save = self.pos;
+                self.skipSpace();
+                if (self.pos < self.src.len and self.src[self.pos] == '@') {
+                    self.pos += 1;
+                    if (self.pos >= self.src.len or !atIdentStart(self.src[self.pos])) {
+                        self.pos = save;
+                        return .bad;
+                    }
+                    self.pos += 1;
+                    while (self.pos < self.src.len and atIdentCont(self.src[self.pos])) self.pos += 1;
+                    self.skipSpace();
+                    if (self.pos >= self.src.len or self.src[self.pos] != '(') {
+                        self.pos = save;
+                        return .bad;
+                    }
+                    var depth: usize = 1;
+                    self.pos += 1;
+                    while (self.pos < self.src.len and depth > 0) {
+                        const d = self.src[self.pos];
+                        if (d == '(') depth += 1 else if (d == ')') depth -= 1;
+                        self.pos += 1;
+                    }
+                    if (depth != 0) {
+                        self.pos = save;
+                        return .bad;
+                    }
+                    return .{ .call = self.src[start..self.pos] };
+                }
+                self.pos = save;
+            }
+            return .{ .ident = word };
+        }
+        if (self.pos + 1 < self.src.len) {
+            const two = self.src[self.pos .. self.pos + 2];
+            if (std.mem.eql(u8, two, "==")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .eq };
+            }
+            if (std.mem.eql(u8, two, "!=")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .ne };
+            }
+            if (std.mem.eql(u8, two, "<=")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .le };
+            }
+            if (std.mem.eql(u8, two, ">=")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .ge };
+            }
+        }
+        self.pos += 1;
+        return switch (c) {
+            '+' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .add };
+            },
+            '-' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .sub };
+            },
+            '*' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .mul };
+            },
+            '/' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .div };
+            },
+            '%' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .rem };
+            },
+            '<' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .lt };
+            },
+            '>' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .gt };
+            },
+            '(' => .lparen,
+            ')' => .rparen,
+            else => .bad,
+        };
+    }
+
+    fn peek(self: *ExprParser) Tok {
+        const save = self.pos;
+        const saw = self.saw_op;
+        const fl = self.float_seen;
+        const t = self.next();
+        self.pos = save;
+        self.saw_op = saw;
+        self.float_seen = fl;
+        return t;
+    }
+
+    fn newExpr(self: *ExprParser, e: Expr) !*Expr {
+        const p = try self.allocator.create(Expr);
+        p.* = e;
+        return p;
+    }
+
+    fn parsePrimary(self: *ExprParser) ExprError!*Expr {
+        const t = self.next();
+        return switch (t) {
+            .int => |s| try self.newExpr(.{ .int = s }),
+            .ident => |s| try self.newExpr(.{ .ident = s }),
+            .call => |s| try self.newExpr(.{ .call = s }),
+            .lparen => blk: {
+                self.saw_op = true;
+                const inner = try self.parseExpr();
+                if (self.next() != .rparen) return error.BadExpression;
+                break :blk inner;
+            },
+            else => error.BadExpression,
+        };
+    }
+
+    fn parseUnary(self: *ExprParser) ExprError!*Expr {
+        switch (self.peek()) {
+            .op => |op| {
+                if (op == .sub) {
+                    _ = self.next(); // consume unary minus
+                    // Fold `-<literal>` into a single negative literal, which
+                    // SA accepts directly (e.g. `add a, -2`).
+                    switch (self.peek()) {
+                        .int => |s| {
+                            _ = self.next();
+                            const lit = try std.fmt.allocPrint(self.allocator, "-{s}", .{s});
+                            return try self.newExpr(.{ .int = lit });
+                        },
+                        else => {},
+                    }
+                    const child = try self.parseUnary();
+                    return try self.newExpr(.{ .neg = child });
+                }
+                return error.BadExpression; // unary `+` and others are not in scope
+            },
+            else => {},
+        }
+        return try self.parsePrimary();
+    }
+
+    fn parseMul(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseUnary();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .mul and op != .div and op != .rem) break;
+                    _ = self.next();
+                    const rhs = try self.parseUnary();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseAdd(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseMul();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .add and op != .sub) break;
+                    _ = self.next();
+                    const rhs = try self.parseMul();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseRelational(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseAdd();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .lt and op != .le and op != .gt and op != .ge) break;
+                    _ = self.next();
+                    const rhs = try self.parseAdd();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseExpr(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseRelational();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .eq and op != .ne) break;
+                    _ = self.next();
+                    const rhs = try self.parseRelational();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+};
+
+/// Parse `src` as a full expression. Returns null when `src` is not an
+/// expression the expander owns (plain SA operands are passed through), and a
+/// hard error for forms that are explicitly out of scope (floats).
+fn parseExpression(allocator: std.mem.Allocator, src: []const u8) !?*Expr {
+    var p = ExprParser{ .allocator = allocator, .src = src };
+    const e = p.parseExpr() catch {
+        if (p.float_seen) return error.FloatOutOfScope;
+        return null;
+    };
+    if (p.float_seen) return error.FloatOutOfScope;
+    switch (p.next()) {
+        .eof => {},
+        else => return null, // trailing tokens -> not our expression; pass through
+    }
+    if (!p.saw_op) return null; // a bare literal/identifier/call is plain SA
+    return e;
+}
+
+fn newTemp(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    const name = try std.fmt.allocPrint(allocator, "__sa2_e_{d}", .{ctx.expr_counter});
+    ctx.expr_counter += 1;
+    return name;
+}
+
+/// Lower `expr` to SA instructions in `out`, returning the operand register
+/// (or literal) holding the result. Emitted lines bypass phase-2 tracking:
+/// generated temps are implementation details, never auto-released.
+fn evalExpr(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    expr: *Expr,
+    indent: []const u8,
+    ctx: *Ctx,
+) ![]const u8 {
+    switch (expr.*) {
+        .int => |s| return s,
+        .ident => |s| return s,
+        .call => |s| {
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = {s}", .{ indent, tmp, s });
+            return tmp;
+        },
+        .neg => |child| {
+            const operand = try evalExpr(out, allocator, child, indent, ctx);
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = sub 0, {s}", .{ indent, tmp, operand });
+            return tmp;
+        },
+        .bin => |b| {
+            const instr = opInstr(b.op);
+            const lhs = try evalExpr(out, allocator, b.lhs, indent, ctx);
+            const rhs = try evalExpr(out, allocator, b.rhs, indent, ctx);
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = {s} {s}, {s}", .{ indent, tmp, instr, lhs, rhs });
+            return tmp;
+        },
+    }
+}
+
+const CondExpansion = struct {
+    prelude: []const u8,
+    reg: []const u8,
+};
+
+/// Expand a structured condition into instruction lines plus the boolean
+/// register to branch on. A comparison root lowers to `<cmp> + br` directly;
+/// any other root lowers to arithmetic then `ne <v>, 0` (the truthiness form
+/// used by sa_std, e.g. `has_rem = ne rem, 0`).
+fn expandCondition(
+    allocator: std.mem.Allocator,
+    cond_text: []const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) !CondExpansion {
+    if (isIdentifier(cond_text)) return .{ .prelude = "", .reg = cond_text };
+    const expr = (try parseExpression(allocator, cond_text)) orelse return error.BadCondition;
+    var buf = std.array_list.Managed(u8).init(allocator);
+    const reg0 = try evalExpr(&buf, allocator, expr, indent, ctx);
+    const is_cmp = switch (expr.*) {
+        .bin => |b| isCompareOp(b.op),
+        else => false,
+    };
+    if (is_cmp) return .{ .prelude = try buf.toOwnedSlice(), .reg = reg0 };
+    const reg = try newTemp(allocator, ctx);
+    try appendLine(&buf, allocator, "{s}{s} = ne {s}, 0", .{ indent, reg, reg0 });
+    return .{ .prelude = try buf.toOwnedSlice(), .reg = reg };
+}
+
+/// Expand an assignment line that carries an infix expression. Compound
+/// assignments (`+=`, `-=`, `*=`) are first rewritten to `x = x op e`.
+/// Returns null for lines that are not expressions owned by the expander.
+fn expandAssignment(allocator: std.mem.Allocator, line: []const u8, ctx: *Ctx) !?[]const u8 {
+    const t = trim(line);
+    const indent = leadingWhitespace(line);
+    // A comment may mention `x += 1` as prose; never treat it as code.
+    if (std.mem.startsWith(u8, t, "//")) return null;
+    var work = t;
+
+    const comps = [_]struct { tok: []const u8, sym: []const u8 }{
+        .{ .tok = "+=", .sym = "+" },
+        .{ .tok = "-=", .sym = "-" },
+        .{ .tok = "*=", .sym = "*" },
+    };
+    for (comps) |c| {
+        if (std.mem.indexOf(u8, work, c.tok)) |p| {
+            const name = trim(work[0..p]);
+            if (!isIdentifier(name)) return error.BadCompoundAssign;
+            const rhs = trim(work[p + c.tok.len ..]);
+            if (rhs.len == 0) return error.BadCompoundAssign;
+            work = try std.fmt.allocPrint(allocator, "{s} = {s} {s} {s}", .{ name, name, c.sym, rhs });
+            break;
+        }
+    }
+
+    const eq = std.mem.indexOfScalar(u8, work, '=') orelse return null;
+    if (eq > 0) {
+        const prev = work[eq - 1];
+        if (prev == '=' or prev == '!' or prev == '<' or prev == '>') return null;
+    }
+    const name = trim(work[0..eq]);
+    if (!isIdentifier(name)) return null;
+    const rhs = trim(work[eq + 1 ..]);
+
+    const expr = (try parseExpression(allocator, rhs)) orelse return null;
+    var buf = std.array_list.Managed(u8).init(allocator);
+    const operand = try evalExpr(&buf, allocator, expr, indent, ctx);
+    try appendLine(&buf, allocator, "{s}{s} = {s}", .{ indent, name, operand });
+    return try buf.toOwnedSlice();
+}
+
 /// Returns the byte length of the `while ` / `for ` prefix when `t` opens a
 /// loop line, else null. `while(` / `for(` are deliberately recognised so they
 /// can be rejected with a clear "malformed loop" error instead of passing
@@ -269,11 +739,11 @@ fn parseLoop(
     if (!std.mem.endsWith(u8, t, "{")) {
         return fail(ctx, line_no, "loop line must end with '{'", error.BadLoopLine);
     }
-    const cond = trim(t[prefix_len .. t.len - 1]);
-    if (!isIdentifier(cond)) {
-        return fail(ctx, line_no, "condition must be a single identifier (no expressions)", error.BadCondition);
-    }
+    const cond_text = trim(t[prefix_len .. t.len - 1]);
     const indent = leadingWhitespace(lines[idx.*]);
+    const cond_exp = expandCondition(allocator, cond_text, indent, ctx) catch |err| {
+        return fail(ctx, line_no, "invalid loop condition (float/unmappable form is a boundary)", err);
+    };
 
     idx.* += 1;
     ctx.loop_depth += 1;
@@ -289,7 +759,8 @@ fn parseLoop(
     idx.* += 1;
 
     return .{ .loop_node = .{
-        .cond = cond,
+        .cond = cond_exp.reg,
+        .cond_prelude = cond_exp.prelude,
         .indent = indent,
         .body_nodes = body_nodes,
     } };
@@ -350,11 +821,11 @@ fn parseBlock(
             if (!std.mem.endsWith(u8, t, "{")) {
                 return fail(ctx, line_no, "'if' line must end with '{'", error.BadIfLine);
             }
-            const cond = trim(t[3 .. t.len - 1]);
-            if (!isIdentifier(cond)) {
-                return fail(ctx, line_no, "condition must be a single identifier (no expressions)", error.BadCondition);
-            }
+            const cond_text = trim(t[3 .. t.len - 1]);
             const indent = leadingWhitespace(line);
+            const cond_exp = expandCondition(allocator, cond_text, indent, ctx) catch |err| {
+                return fail(ctx, line_no, "invalid if condition (float/unmappable form is a boundary)", err);
+            };
 
             idx.* += 1;
             const then_nodes = try parseBlock(allocator, lines, idx, ctx, true);
@@ -384,7 +855,8 @@ fn parseBlock(
             idx.* += 1; // consume the closing '}'
             try nodes.append(.{
                 .if_node = .{
-                    .cond = cond,
+                    .cond = cond_exp.reg,
+                    .cond_prelude = cond_exp.prelude,
                     .indent = indent,
                     .then_nodes = then_nodes,
                     .else_nodes = else_nodes,
@@ -393,7 +865,21 @@ fn parseBlock(
             continue;
         }
 
-        try nodes.append(.{ .raw = line });
+        // Phase 3: lower an infix expression on an assignment RHS (including
+        // `+=` / `-=` / `*=`) into plain SA lines. Non-expression lines are
+        // still passed through verbatim.
+        const expanded = expandAssignment(allocator, line, ctx) catch |err| {
+            return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
+        };
+        if (expanded) |snippet| {
+            var sit = std.mem.splitScalar(u8, snippet, '\n');
+            while (sit.next()) |gl| {
+                if (gl.len == 0) continue;
+                try nodes.append(.{ .generated = gl });
+            }
+        } else {
+            try nodes.append(.{ .raw = line });
+        }
         idx.* += 1;
     }
 
@@ -437,6 +923,12 @@ fn emitNodes(
 ) !void {
     for (nodes) |node| {
         switch (node) {
+            .generated => |line| {
+                // Phase-3 instruction lines: emitted verbatim, never tracked
+                // for phase-2 auto-! (they are implementation-detail temps).
+                try out.appendSlice(line);
+                try out.append('\n');
+            },
             .raw => |line| {
                 const t = trim(line);
                 const indent = leadingWhitespace(line);
@@ -487,6 +979,9 @@ fn emitNodes(
                 const then_scope = state.scopes.pop().?;
                 try dropScopeNames(allocator, state, &then_scope);
                 const then_consumed = state.consumed;
+
+                // Condition instructions run once, before the branch.
+                try out.appendSlice(ifn.cond_prelude);
 
                 // ---- else arm / merge ----
                 if (ifn.else_nodes) |else_nodes| {
@@ -557,6 +1052,9 @@ fn emitNodes(
                 state.consumed = consumed_before;
 
                 try appendLine(out, allocator, "L_SA2_loop_{d}_cond:", .{n});
+                // Condition instructions are re-evaluated at the loop head on
+                // every iteration (the temps are redefined there each time).
+                try out.appendSlice(lp.cond_prelude);
                 try appendLine(out, allocator, "{s}br {s} -> L_SA2_loop_{d}_body, L_SA2_loop_{d}_end", .{ lp.indent, lp.cond, n, n });
                 try appendLine(out, allocator, "L_SA2_loop_{d}_body:", .{n});
                 try out.appendSlice(body_buf.items);
@@ -618,8 +1116,10 @@ pub fn main(init: std.process.Init) void {
         std.debug.print("error: read {s}: {s}\n", .{ input, @errorName(err) });
         std.process.exit(1);
     };
-    if (std.mem.indexOf(u8, source, "L_SA2_") != null) {
-        std.debug.print("error: reserved prefix 'L_SA2_' found in input\n", .{});
+    if (std.mem.indexOf(u8, source, "L_SA2_") != null or
+        std.mem.indexOf(u8, source, "__sa2_") != null)
+    {
+        std.debug.print("error: reserved prefix 'L_SA2_' or '__sa2_' found in input\n", .{});
         std.process.exit(1);
     }
 
@@ -989,4 +1489,185 @@ test "phase2: stack_alloc is exempt from auto-!" {
     ;
     const got = try expandForTest(a, src);
     try std.testing.expect(std.mem.indexOf(u8, got, "!slot") == null);
+}
+
+// ---- phase 3: integer expression tests ----
+
+test "phase3: multiplicative precedes additive" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 2 + 3 * 4\n");
+    const p_mul = std.mem.indexOf(u8, got, "    __sa2_e_0 = mul 3, 4\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_1 = add 2, __sa2_e_0\n").?;
+    const p_x = std.mem.indexOf(u8, got, "    x = __sa2_e_1\n").?;
+    try std.testing.expect(p_mul < p_add and p_add < p_x);
+}
+
+test "phase3: parentheses override precedence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = (2 + 3) * 4\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add 2, 3\n").?;
+    const p_mul = std.mem.indexOf(u8, got, "    __sa2_e_1 = mul __sa2_e_0, 4\n").?;
+    try std.testing.expect(p_add < p_mul);
+}
+
+test "phase3: relational binds looser than additive" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 1 + 2 < 4\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = add 1, 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = slt __sa2_e_0, 4\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: equality binds looser than relational" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a < b == 1\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = slt a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = eq __sa2_e_0, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: division and remainder map to corpus sdiv/srem" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 7 / 2 % 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = sdiv 7, 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = srem __sa2_e_0, 3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: unary minus folds into a negative literal" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = -2 + 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = add -2, 3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_0\n") != null);
+}
+
+test "phase3: compound assignment rewrites then expands" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x += 2 * 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = mul 2, 3\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = add x, __sa2_e_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = __sa2_e_1\n") != null);
+}
+
+test "phase3: call operand is lowered to a temp before use" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = call @f() + 1\n");
+    const p_call = std.mem.indexOf(u8, got, "    __sa2_e_0 = call @f()\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_1 = add __sa2_e_0, 1\n").?;
+    try std.testing.expect(p_call < p_add);
+}
+
+test "phase3: if comparison condition expands to cmp + br" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if a < b {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_cmp = std.mem.indexOf(u8, got, "    __sa2_e_0 = slt a, b\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_cmp < p_br);
+}
+
+test "phase3: loop condition is re-evaluated at the loop head" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    while i < n - 1 {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_head = std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n").?;
+    const p_sub = std.mem.indexOf(u8, got, "    __sa2_e_0 = sub n, 1\n").?;
+    const p_cmp = std.mem.indexOf(u8, got, "    __sa2_e_1 = slt i, __sa2_e_0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_1 -> L_SA2_loop_0_body, L_SA2_loop_0_end").?;
+    try std.testing.expect(p_head < p_sub and p_sub < p_cmp and p_cmp < p_br);
+}
+
+test "phase3: arithmetic-only condition uses ne truthiness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if x - 1 {
+        \\        return 7
+        \\    }
+        \\    return 9
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = sub x, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br __sa2_e_1 -> L_SA2_then_0, L_SA2_end_0").? >
+        std.mem.indexOf(u8, got, "    __sa2_e_1 = ne __sa2_e_0, 0\n").?);
+}
+
+test "phase3: temp names are deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = 2 + 3 * 4\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "phase3: plain SA assignment passes through unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = add a, b\n");
+    try std.testing.expectEqualStrings("    x = add a, b\n\n", got); // trailing empty line passes through
+}
+
+test "phase3: generated temps are never auto-released" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    x = call @f() + 1
+        \\    return x
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, trim(line), "!x")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 0), count);
+}
+
+test "phase3: float literal is a hard boundary error" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x = 1.5 + 2\n";
+    try std.testing.expectError(error.FloatOutOfScope, expandForTest(arena.allocator(), src));
+}
+
+test "phase3: malformed compound assignment is a hard error" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x += \n";
+    try std.testing.expectError(error.BadCompoundAssign, expandForTest(arena.allocator(), src));
 }

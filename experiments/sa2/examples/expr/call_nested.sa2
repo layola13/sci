@@ -1,0 +1,11 @@
+// EXPR-6 (SA2): a call nested inside a parenthesised expression.
+// @f() = 5 -> (5 + 1) * 2 = 12.
+// Expected exit code: 12.
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    x = (call @f() + 1) * 2
+    return x

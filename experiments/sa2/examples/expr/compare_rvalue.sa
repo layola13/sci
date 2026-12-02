@@ -1,0 +1,11 @@
+// EXPR-7 (handwritten): `slt` / `sge` already produce values in sa_std.
+// Expected exit code: 8.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 6
+    b = add 0, 4
+    x = slt a, b
+    y = sge a, b
+    t0 = add x, y
+    r = add t0, 7
+    return r

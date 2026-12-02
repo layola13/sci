@@ -1,0 +1,29 @@
+// EXPR-3 (handwritten): loop condition lowered to sub + slt at the loop head.
+// Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    store i_slot+0, 0 as i64
+    store sum_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    n = add 0, 4
+L_COND:
+    t0 = sub n, 1
+    t1 = slt i, t0
+    br t1 -> L_BODY, L_END
+L_BODY:
+    sum = load sum_slot+0 as i64
+    t2 = mul i, i
+    square = t2
+    t3 = add sum, square
+    sum_next = t3
+    store sum_slot+0, sum_next as i64
+    t4 = add i, 1
+    i_next = t4
+    store i_slot+0, i_next as i64
+    i = load i_slot+0 as i64
+    jmp L_COND
+L_END:
+    out = load sum_slot+0 as i64
+    return out

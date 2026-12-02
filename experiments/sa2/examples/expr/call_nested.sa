@@ -1,0 +1,12 @@
+// EXPR-6 (handwritten): call result lowered into a temp, then add/mul.
+// Expected exit code: 12.
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    t0 = call @f()
+    t1 = add t0, 1
+    x = mul t1, 2
+    return x

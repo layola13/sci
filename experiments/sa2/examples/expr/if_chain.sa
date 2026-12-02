@@ -1,0 +1,24 @@
+// EXPR-4 (handwritten): the same nested if/else chain with explicit slt + br.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 3
+    b = add 0, 2
+    c = add 0, 1
+    t0 = slt a, b
+    br t0 -> L_THEN0, L_ELSE0
+L_THEN0:
+    t1 = mul b, 2
+    r = add a, t1
+    return r
+L_ELSE0:
+    t2 = slt b, c
+    br t2 -> L_THEN1, L_ELSE1
+L_THEN1:
+    t3 = mul c, 2
+    r = add b, t3
+    return r
+L_ELSE1:
+    t4 = mul a, 2
+    r = add c, t4
+    return r

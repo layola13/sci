@@ -1,0 +1,6 @@
+// EXPR-2 (SA2): parentheses override precedence -> (2+3)*(4+1) = 25.
+// Expected exit code: 25.
+@main() -> i32:
+L_ENTRY:
+    x = (2 + 3) * (4 + 1)
+    return x
