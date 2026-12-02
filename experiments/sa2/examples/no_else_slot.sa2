@@ -1,0 +1,13 @@
+// Example 3 (SA2 rewrite): if without else; the hoisted SA stack slot is
+// passed through verbatim (no new value-merging semantics added).
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 1 as i64
+    cond = 1
+    if cond {
+        store slot+0, 7 as i64
+    }
+    v = load slot+0 as i64
+    return v

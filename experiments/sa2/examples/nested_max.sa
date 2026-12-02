@@ -1,0 +1,22 @@
+// Example 2 (handwritten): nested if/else selecting max(a,b,c) = 9.
+// No cross-arm value merge; each leaf returns directly.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    a = 7
+    b = 3
+    c = 9
+    ab_gt = sgt a, b
+    br ab_gt -> L_PICK_A, L_PICK_B
+L_PICK_A:
+    ac_gt = sgt a, c
+    br ac_gt -> L_A, L_C
+L_PICK_B:
+    bc_gt = sgt b, c
+    br bc_gt -> L_B, L_C
+L_A:
+    return a
+L_B:
+    return b
+L_C:
+    return c
