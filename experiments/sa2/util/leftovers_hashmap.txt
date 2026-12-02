@@ -1,13 +1,13 @@
 RULE	FUNC	LINE	REASON
-R1	map_hash_ptr	11	call temp with intervening instructions: evaluation order cannot be preserved
+R1	map_hash_ptr	11	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_ptr_seed	17	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_ptr_seed	19	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_ptr_seed	20	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_ptr_seed	21	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_hash_ptr_seed	19	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_ptr_seed	20	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_ptr_seed	21	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_ptr_seed	23	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_ptr_seed	25	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_ptr_seed	27	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_ptr_seed	28	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_hash_ptr_seed	28	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_table_probe	50	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_table_probe	54	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_table_probe	55	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -17,7 +17,7 @@ R1	map_table_probe	72	consumer not an SA2 expression assignment/br (bitwise/unsi
 R1	map_table_probe	73	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_table_probe	77	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_table_probe	78	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_table_probe	83	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	83	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_table_probe	84	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_table_probe	110	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_table_probe	111	foldable by shape but expansion failed sa check or probe; kept as boundary
@@ -27,67 +27,67 @@ R1	map_table_insert	167	consumer not an SA2 expression assignment/br (bitwise/un
 R1	map_table_insert	168	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_next_capacity	187	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_next_capacity	191	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_rehash	220	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_rehash	220	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_rehash	240	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_rehash	245	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_rehash	249	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_rehash	251	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_rehash	252	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_rehash	256	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_rehash	257	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_rehash	256	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_rehash	257	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_rehash	258	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_rehash	260	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_rehash	261	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_rehash	271	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_probe_existing	308	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_probe_existing	312	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_probe_existing	313	call temp with intervening instructions: evaluation order cannot be preserved
+R1	map_probe_existing	313	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_probe_existing	317	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_probe_existing	318	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_probe_existing	322	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_probe_existing	323	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_probe_existing	324	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_with_capacity	384	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_with_capacity	384	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_with_capacity_seed	391	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_with_capacity_seed	395	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_try_with_capacity	410	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_len	419	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_capacity	425	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_reserve	431	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_reserve	432	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_len	419	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_capacity	425	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_reserve	431	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_reserve	432	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_reserve	440	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_reserve	444	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_shrink_to	476	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_shrink_to	476	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_shrink_to	477	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_shrink_to	489	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_shrink_to	505	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_shrink_to_fit	536	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_shrink_to_fit	536	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_shrink_to_fit	537	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_shrink_to_fit	542	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_shrink_to_fit	565	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_shrink_to_fit	566	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_is_empty	597	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_is_empty	598	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_is_empty	599	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_contains_key	606	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_is_empty	599	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_contains_key	606	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_contains_key	608	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_contains_key	612	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_contains_key	613	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_map_contains_key	614	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_contains_key	613	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_contains_key	614	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_contains_key	617	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_contains_key	618	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_contains_key	619	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_contains_key	619	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_clear	641	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_clear	649	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_free	669	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_free	670	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put	687	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_put	688	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_put	688	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_put	690	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put	691	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put	733	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_put	738	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_put	739	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_put	738	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_put	739	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_put	740	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put	742	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put	750	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -96,21 +96,21 @@ R1	sa_map_put	755	consumer not an SA2 expression assignment/br (bitwise/unsigned
 R1	sa_map_put	761	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get	813	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_get	817	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_get	818	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_get	818	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_get	822	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get	823	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_get	827	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get	828	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get	829	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_get	830	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_get	830	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_try_get	866	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_try_get	867	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_try_get	871	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_try_get	872	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_try_get_key_value	895	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_try_get_key_value	896	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_try_get_key_value	901	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_try_get_key_value	902	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_try_get_key_value	901	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_try_get_key_value	902	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_get_mut_ptr	930	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get_mut_ptr	931	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_get_mut_ptr	935	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -120,12 +120,12 @@ R1	sa_map_try_get_disjoint_mut_ptrs	962	consumer not an SA2 expression assignmen
 R1	sa_map_try_get_disjoint_mut_ptrs	963	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_try_get_disjoint_mut_ptrs	967	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_try_get_disjoint_mut_ptrs	968	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_insert	1025	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_insert	1025	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_try_insert	1036	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_try_insert	1037	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_keys_vec	1073	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_keys_vec	1075	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_keys_vec	1076	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_keys_vec	1075	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_keys_vec	1076	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_keys_vec	1083	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_keys_vec	1087	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_keys_vec	1089	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -134,8 +134,8 @@ R1	sa_map_keys_vec	1094	consumer not an SA2 expression assignment/br (bitwise/un
 R1	sa_map_keys_vec	1095	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_keys_vec	1102	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_values_vec	1124	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_values_vec	1126	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_values_vec	1127	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_values_vec	1126	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_values_vec	1127	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_values_vec	1134	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_values_vec	1138	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_values_vec	1140	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -144,8 +144,8 @@ R1	sa_map_values_vec	1145	consumer not an SA2 expression assignment/br (bitwise/
 R1	sa_map_values_vec	1146	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_values_vec	1153	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_value_mut_ptrs_vec	1175	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_value_mut_ptrs_vec	1177	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_value_mut_ptrs_vec	1178	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1177	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_value_mut_ptrs_vec	1178	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_value_mut_ptrs_vec	1185	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_value_mut_ptrs_vec	1189	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_value_mut_ptrs_vec	1191	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -154,69 +154,69 @@ R1	sa_map_value_mut_ptrs_vec	1196	consumer not an SA2 expression assignment/br (
 R1	sa_map_value_mut_ptrs_vec	1197	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_value_mut_ptrs_vec	1204	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_iter_vec	1226	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_vec	1235	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_vec	1236	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_iter_vec	1235	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_vec	1236	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_iter_vec	1243	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_iter_vec	1247	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_iter_vec	1249	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_iter_vec	1250	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_iter_vec	1254	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_vec	1255	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_vec	1256	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_iter_vec	1257	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_vec	1254	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_vec	1255	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_vec	1256	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_vec	1257	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_iter_vec	1267	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_iter_mut_ptrs_vec	1291	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_mut_ptrs_vec	1300	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_mut_ptrs_vec	1301	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1300	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_mut_ptrs_vec	1301	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_iter_mut_ptrs_vec	1308	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_iter_mut_ptrs_vec	1312	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_iter_mut_ptrs_vec	1314	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_iter_mut_ptrs_vec	1315	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_iter_mut_ptrs_vec	1319	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_mut_ptrs_vec	1320	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_iter_mut_ptrs_vec	1321	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_iter_mut_ptrs_vec	1322	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_mut_ptrs_vec	1319	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_mut_ptrs_vec	1320	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_mut_ptrs_vec	1321	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_iter_mut_ptrs_vec	1322	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_iter_mut_ptrs_vec	1332	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_remove_entry	1356	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_remove_entry	1357	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_del	1384	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del	1385	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_del	1384	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del	1385	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_del	1386	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_del	1390	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_del	1391	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_del	1391	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_del	1395	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del	1396	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_del	1400	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del	1401	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del	1403	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del	1404	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del	1405	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	1996	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	1997	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	1998	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_del	1403	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del	1404	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del	1405	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_str_seed	1996	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_str_seed	1997	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_str_seed	1998	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_str_seed	2008	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_hash_str_seed	2012	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_hash_str_seed	2013	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	2014	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_hash_str_seed	2014	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_str_seed	2015	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_str_seed	2016	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_str_seed	2017	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_str_seed	2019	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	2034	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	2035	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	2036	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_hash_str_seed	2034	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_str_seed	2035	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_hash_str_seed	2036	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_str_seed	2037	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_str_seed	2039	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_hash_str_seed	2041	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_hash_str_seed	2042	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_hash_str_seed	2042	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_str_key_eq	2063	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_str_key_eq	2064	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_str_key_eq	2076	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	map_str_key_eq	2077	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_str_key_eq	2076	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_str_key_eq	2077	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_str_key_eq	2084	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_str_key_eq	2088	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_str_key_eq	2089	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_str_key_eq	2090	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	map_str_key_eq	2088	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_str_key_eq	2089	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	map_str_key_eq	2090	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_str_key_eq	2091	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_str_key_eq	2092	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_str_key_eq	2096	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -235,7 +235,7 @@ R1	map_table_probe_str	2232	foldable by shape but expansion failed sa check or p
 R1	map_table_probe_str	2268	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_probe_existing_str	2289	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_probe_existing_str	2293	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	map_probe_existing_str	2294	call temp with intervening instructions: evaluation order cannot be preserved
+R1	map_probe_existing_str	2294	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_probe_existing_str	2298	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	map_probe_existing_str	2299	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	map_probe_existing_str	2303	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -247,51 +247,51 @@ R1	sa_map_try_get_str	2354	foldable by shape but expansion failed sa check or pr
 R1	sa_map_try_get_str	2355	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get_str	2379	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_get_str	2383	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_get_str	2384	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_get_str	2384	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_get_str	2388	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get_str	2389	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_get_str	2393	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get_str	2394	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_get_str	2395	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_get_str	2396	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_contains_key_str	2431	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_get_str	2396	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_contains_key_str	2431	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_contains_key_str	2433	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_contains_key_str	2437	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_contains_key_str	2438	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_map_contains_key_str	2439	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_contains_key_str	2438	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_contains_key_str	2439	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_contains_key_str	2442	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_contains_key_str	2443	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_contains_key_str	2444	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_contains_key_str	2444	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_put_str	2469	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_put_str	2470	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_put_str	2470	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_put_str	2472	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put_str	2473	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put_str	2515	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_put_str	2520	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_put_str	2521	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_put_str	2520	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_put_str	2521	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_put_str	2522	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put_str	2524	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put_str	2532	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put_str	2533	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put_str	2537	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put_str	2543	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_insert_str	2593	call temp with intervening instructions: evaluation order cannot be preserved
-R1	sa_map_del_str	2605	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del_str	2606	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_insert_str	2593	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del_str	2605	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del_str	2606	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_del_str	2607	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_del_str	2611	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_del_str	2612	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_del_str	2612	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_del_str	2616	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del_str	2617	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_del_str	2621	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del_str	2622	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del_str	2624	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del_str	2625	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_del_str	2626	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_del_str	2624	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del_str	2625	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del_str	2626	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_remove_entry_str	2676	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_remove_entry_str	2677	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_map_remove_entry_str	2682	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_remove_entry_str	2683	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_map_remove_entry_str	2682	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_remove_entry_str	2683	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R2	map_next_capacity	171	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	map_rehash	206	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	map_rehash	224	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
@@ -300,39 +300,39 @@ R2	sa_map_reserve	391	shared join / loop-carried condition / non-adjacent arms: 
 R2	sa_map_shrink_to	434	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	sa_map_clear	581	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	sa_map_free	609	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	628	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	631	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	640	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	679	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_try_get_disjoint_mut_ptrs	845	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_try_get_disjoint_mut_ptrs	850	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_keys_vec	960	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_keys_vec	967	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_values_vec	1011	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_value_mut_ptrs_vec	1048	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_vec	1076	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_vec	1092	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_mut_ptrs_vec	1127	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_mut_ptrs_vec	1143	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_hash_str_seed	1818	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1866	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1886	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1894	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	627	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	630	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	639	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	678	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	843	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	848	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	958	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	965	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_values_vec	1009	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_value_mut_ptrs_vec	1046	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_vec	1074	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_vec	1090	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_mut_ptrs_vec	1125	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_mut_ptrs_vec	1141	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_hash_str_seed	1816	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1864	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1884	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1892	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2236	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	sa_map_put_str	2239	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2242	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2251	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2290	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2248	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2287	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R3	sa_map_try_with_capacity	369	eligible bang still present (not at a verifiable exit path)
 R4	map_table_probe	40	stack slot still used as loop-carried merge, not a diamond
 R4	map_table_probe	41	stack slot still used as loop-carried merge, not a diamond
 R4	map_rehash	219	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_keys_vec	953	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_values_vec	1004	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_value_mut_ptrs_vec	1041	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_iter_vec	1085	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_iter_mut_ptrs_vec	1136	stack slot still used as loop-carried merge, not a diamond
-R4	map_hash_str_seed	1808	stack slot still used as loop-carried merge, not a diamond
-R4	map_hash_str_seed	1809	stack slot still used as loop-carried merge, not a diamond
-R4	map_str_key_eq	1879	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe_str	1947	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe_str	1948	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_keys_vec	951	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_values_vec	1002	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_value_mut_ptrs_vec	1039	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_vec	1083	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_mut_ptrs_vec	1134	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1806	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1807	stack slot still used as loop-carried merge, not a diamond
+R4	map_str_key_eq	1877	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1945	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1946	stack slot still used as loop-carried merge, not a diamond

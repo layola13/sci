@@ -622,9 +622,8 @@ L_ENTRY:
     cap = load map+HashMap_cap as u64
     len = load map+HashMap_len as u64
     tombs = load map+HashMap_tombs as u64
-    used_twice = (len + tombs) << 1
     cap_is_zero = cap == 0
-    grow = cap_is_zero | (used_twice u>= cap)
+    grow = cap_is_zero | (((len + tombs) << 1) u>= cap)
     br grow -> L_PUT_GROW, L_PUT_PROBE_DIRECT
 
 L_PUT_GROW:
@@ -702,7 +701,6 @@ L_PUT_END:
     !cap
     !len
     !tombs
-    !used_twice
     !grow
     !slots
     !map
@@ -2233,9 +2231,8 @@ L_ENTRY:
     cap = load map+HashMap_cap as u64
     len = load map+HashMap_len as u64
     tombs = load map+HashMap_tombs as u64
-    used_twice = (len + tombs) << 1
     cap_is_zero = cap == 0
-    grow = cap_is_zero | (used_twice u>= cap)
+    grow = cap_is_zero | (((len + tombs) << 1) u>= cap)
     br grow -> L_PUT_STR_GROW, L_PUT_STR_PROBE_DIRECT
 
 L_PUT_STR_GROW:
@@ -2313,7 +2310,6 @@ L_PUT_STR_END:
     !cap
     !len
     !tombs
-    !used_twice
     !grow
     !slots
     !map

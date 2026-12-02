@@ -82,8 +82,8 @@ def leftover_ledger(name, orig, final):
     out = []
     # R1 leftovers: single-def/single-use temps still present
     for x in fa["r1"]:
-        if x["call"] and "eval order" in x["reason"]:
-            why = "call temp with intervening instructions: evaluation order cannot be preserved"
+        if "eval order" in x["reason"]:
+            why = "eval order: intervening write/call/state-op/control-flow; kept unfolded"
         elif not x["foldable"]:
             why = "consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)"
         else:

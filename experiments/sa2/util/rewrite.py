@@ -83,6 +83,80 @@ def sa2_expr_text(s):
     return t if is_sa2_expr(t) else None
 
 
+# ---- Segment 14: evaluation-order-safe temp-chain folding -----------------
+#
+# Folding `p = E` into a later `c = F(p, ...)` moves E from the producer line
+# to the consumer line.  That is safe iff every line strictly between them is
+# *transparent*: moving E across it cannot change E's value nor when E runs.
+# An intervening line is transparent only when ALL of these hold:
+#
+#   1. it is not a control-flow boundary (label / br / jmp / return / ret /
+#      panic / structured if/while/for/else / brace) — folding across a
+#      boundary moves the computation into a different basic block;
+#   2. it contains no `call` and no state-changing opcode (store / alloc /
+#      stack_alloc / load / transfer / take / phi) — a call can observe or
+#      mutate state, and a store/load can change the memory E reads;
+#   3. if it is an assignment `x = ...`, x is not an operand of E — a
+#      redefinition of an operand would change E's value;
+#   4. if it is a release `!x`, x is not an operand of E — releasing an
+#      operand before E is computed would be a use-after-release;
+#   5. its RHS is a recognised pure form (SA2 infix expression, or a plain
+#      literal/identifier with an optional `as <type>` cast).  A blank line or
+#      comment is also transparent.
+#
+# Anything not explicitly vetted is NOT transparent: we keep the pair
+# unfolded instead of guessing.  This predicate is the static half of the
+# guarantee; every accepted fold still goes through full verification
+# (expand + sa check + behavior probe).
+
+CTRL_FLOW = re.compile(r"^\s*(if|while|for|else)\b|^\s*[{}]\s*$|^\s*L[A-Za-z0-9_%]+:\s*$")
+STATE_OP = re.compile(
+    r"\b(store|alloc|stack_alloc|load|transfer|take|phi|br_null|panic|ret|return|br|jmp|call)\b"
+)
+PURE_CAST = re.compile(r"^-?\w+(?:\s+as\s+\w+)?$")
+
+
+def producer_operands(def_text):
+    """Registers read by a producer RHS (SA2 infix / mapped opcode form).
+
+    Returns None when the producer shape is not recognised; the caller must
+    then refuse to fold (no guessing).
+    """
+    t = sa2_expr_text(def_text)
+    if t is None:
+        return None
+    t = UOP.sub(" ", t)              # `u<` is an operator, not the register `u`
+    t = CALL.sub("CALLPRIMARY", t)
+    return {tok for tok in re.findall(r"[A-Za-z_]\w*", t)
+            if tok not in ("as", "CALLPRIMARY")}
+
+
+def transparent_between(lines, di, ui, operands):
+    """True when no line in (di, ui) can change E's value or when E executes."""
+    for k in range(di + 1, ui):
+        text = lines[k]
+        if not effective(text):
+            continue
+        if CTRL_FLOW.match(text) or STATE_OP.search(text):
+            return False
+        bm = BANG.match(text)
+        if bm:
+            if bm.group(1) in operands:
+                return False
+            continue
+        am = ASSIGN.match(text)
+        if am:
+            if am.group(1) in operands:
+                return False
+            rhs = am.group(2).strip()
+            if sa2_expr_text(rhs) is None and not PURE_CAST.match(rhs):
+                return False
+            continue
+        # Unrecognised effective line: keep unfolded, never guess.
+        return False
+    return True
+
+
 def effective(s):
     s = s.strip()
     return bool(s) and not s.startswith("//") and not s.startswith("/*") and not s.startswith("*")
@@ -659,11 +733,18 @@ def fold_candidates(lines):
             cons_text = sa2_expr_text(um.group(2))
             if cons_text is None:
                 continue
-            # adjacency ignoring `!` releases (generated temps need no release)
-            # keeps evaluation order fixed.
-            if any(effective(lines[k]) and not BANG.match(lines[k])
-                   for k in range(di + 1, ui)):
-                continue
+            # Segment 14: adjacent pairs keep the original behavior; a gap is
+            # folded only when every intervening line is provably transparent
+            # (§31 of SA2-DESIGN.md).  A call at either end is a state change,
+            # so a non-adjacent call chain is never folded.  Full verify gates
+            # every candidate either way.
+            gap = ui - di - 1
+            if gap > 0:
+                if CALL.search(dm.group(2)) or CALL.search(um.group(2)):
+                    continue
+                operands = producer_operands(dm.group(2))
+                if operands is None or not transparent_between(lines, di, ui, operands):
+                    continue
             # operand boundary: replace whole-token var
             newrhs = re.sub(r"(?<![A-Za-z0-9_%])" + re.escape(var) + r"(?![A-Za-z0-9_%])",
                             "(" + def_text + ")", cons_text)

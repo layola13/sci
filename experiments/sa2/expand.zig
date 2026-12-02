@@ -2294,3 +2294,50 @@ test "phase6: float operand in an unsigned expression is a hard boundary" {
     try std.testing.expectError(error.FloatOutOfScope,
         expandForTest(arena.allocator(), "    x = a u< 1.5\n"));
 }
+
+// ---- phase 7 (segment 14): evaluation-order-safe folded shapes ------------
+// The rewrite channel now folds a temp across provably transparent lines
+// (SA2-DESIGN §31).  These tests pin the expander's side of that contract: a
+// folded expression lowers its operands strictly left-to-right, so moving the
+// producer to the consumer line does not reorder anything the expander emits.
+
+test "phase7: folded shift + unsigned-compare chain lowers operands left to right" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    grow = cap_is_zero | (((len + tombs) << 1) u>= cap)\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add len, tombs\n").?;
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_1 = shl __sa2_e_0, 1\n").?;
+    const p_uge = std.mem.indexOf(u8, got, "    __sa2_e_2 = uge __sa2_e_1, cap\n").?;
+    const p_or = std.mem.indexOf(u8, got, "    __sa2_e_3 = or cap_is_zero, __sa2_e_2\n").?;
+    const p_grow = std.mem.indexOf(u8, got, "    grow = __sa2_e_3\n").?;
+    try std.testing.expect(p_add < p_shl and p_shl < p_uge and p_uge < p_or and p_or < p_grow);
+}
+
+test "phase7: folded bitwise chain evaluates both operands before the outer op" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    h = (a ^ b) ^ (a >> k)\n");
+    const p_xor = std.mem.indexOf(u8, got, "    __sa2_e_0 = xor a, b\n").?;
+    const p_shr = std.mem.indexOf(u8, got, "    __sa2_e_1 = shr a, k\n").?;
+    const p_outer = std.mem.indexOf(u8, got, "    __sa2_e_2 = xor __sa2_e_0, __sa2_e_1\n").?;
+    try std.testing.expect(p_xor < p_shr and p_shr < p_outer);
+}
+
+test "phase7: two call primaries in one expression keep source evaluation order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = call @f(a) + call @g(b)\n");
+    const p_f = std.mem.indexOf(u8, got, "    __sa2_e_0 = call @f(a)\n").?;
+    const p_g = std.mem.indexOf(u8, got, "    __sa2_e_1 = call @g(b)\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_2 = add __sa2_e_0, __sa2_e_1\n").?;
+    try std.testing.expect(p_f < p_g and p_g < p_add);
+}
+
+test "phase7: a pure as-cast line passes through unchanged as a transparent line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    shift1 = 32 as u64\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    shift1 = 32 as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
+}
