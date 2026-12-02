@@ -428,16 +428,27 @@ fn vecLengthsEqual(
         const header_idx = findLabelDef(insts, target) orelse continue;
         if (header_idx >= i) continue; // forward jump, not a back edge
         // Candidate build loop: body is [header_idx, i].
-        if (countLenIncrements(insts, header_idx, i, check_base, vec_len_offset) == 1 and
-            countLenIncrements(insts, header_idx, i, head_base, vec_len_offset) == 1)
+        const c_check = countLenIncrements(insts, header_idx, i, check_base, vec_len_offset);
+        const c_head = countLenIncrements(insts, header_idx, i, head_base, vec_len_offset);
+        std.debug.print("vecLengthsEqual: candidate loop header={d} backedge={d} check_base={d} head_base={d} c_check={d} c_head={d}\n", .{ header_idx, i, check_base, head_base, c_check, c_head });
+        {
+            var k = header_idx;
+            while (k < i and k < header_idx + 40) : (k += 1) {
+                const st = storeOperands(insts[k]) orelse continue;
+                std.debug.print("  store idx={d} base={d} offset={d}\n", .{ k, st.base, st.offset });
+            }
+        }
+        if (c_check == 1 and c_head == 1)
         {
             // Both Vecs incremented exactly once per iteration of L.
             // Now verify: (a) both started at 0 before L, (b) no other
             // store to either len field in [L end, check).
-            if (vecLenIsZeroBefore(insts, 0, header_idx, check_base, vec_len_offset) and
-                vecLenIsZeroBefore(insts, 0, header_idx, head_base, vec_len_offset) and
-                noLenStoreBetween(insts, i, check_load_idx, check_base, vec_len_offset) and
-                noLenStoreBetween(insts, i, check_load_idx, head_base, vec_len_offset))
+            const z_check = vecLenIsZeroBefore(insts, 0, header_idx, check_base, vec_len_offset);
+            const z_head = vecLenIsZeroBefore(insts, 0, header_idx, head_base, vec_len_offset);
+            const n_check = noLenStoreBetween(insts, i, check_load_idx, check_base, vec_len_offset);
+            const n_head = noLenStoreBetween(insts, i, check_load_idx, head_base, vec_len_offset);
+            std.debug.print("vecLengthsEqual: zero check={} head={} noStore check={} head={}\n", .{ z_check, z_head, n_check, n_head });
+            if (z_check and z_head and n_check and n_head)
             {
                 return true;
             }
