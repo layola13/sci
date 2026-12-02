@@ -1,0 +1,15 @@
+// BITWISE-5 (handwritten): 3? (8>>2) : 1 -> 2.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    slot = stack_alloc 8
+    br a -> L_THEN, L_ELSE
+L_THEN:
+    t0 = shr 8, 2
+    store slot+0, t0 as i64
+    jmp L_END
+L_ELSE:
+    store slot+0, 1 as i64
+L_END:
+    x = load slot+0 as i64
+    return x

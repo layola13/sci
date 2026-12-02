@@ -1,0 +1,12 @@
+// BITWISE-4 (handwritten): 6&4=4 (nonzero) -> then arm -> exit 1.
+@main() -> i32:
+L_ENTRY:
+    a = 6
+    b = 4
+    t0 = and a, b
+    t1 = ne t0, 0
+    br t1 -> L_THEN, L_ELSE
+L_THEN:
+    return 1
+L_ELSE:
+    return 2

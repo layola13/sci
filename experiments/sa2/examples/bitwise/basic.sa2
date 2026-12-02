@@ -1,0 +1,10 @@
+// BITWISE-1 (SA2): '&' > '^' > '|'; 12&10=8, 8^3=11, 11|1=11.
+// Expected exit code: 11.
+@main() -> i32:
+L_ENTRY:
+    a = 12
+    b = 10
+    c = 3
+    d = 1
+    x = a & b ^ c | d
+    return x

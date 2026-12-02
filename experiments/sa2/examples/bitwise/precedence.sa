@@ -1,0 +1,15 @@
+// BITWISE-3 (handwritten): (5+3)<<1=16; (5&3)==1 -> 1; 16+1=17.
+// Expected exit code: 17.
+@main() -> i32:
+L_ENTRY:
+    a = 5
+    b = 3
+    t0 = add a, b
+    t1 = shl t0, 1
+    x = t1
+    t2 = and a, b
+    t3 = eq t2, 1
+    y = t3
+    t4 = add x, y
+    z = t4
+    return z

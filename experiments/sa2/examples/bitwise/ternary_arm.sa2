@@ -1,0 +1,7 @@
+// BITWISE-5 (SA2): bitwise ops inside a ternary arm (phase-4 integration).
+// 3? (8>>2) : 1 -> 2.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    x = a ? 8 >> 2 : 1
+    return x

@@ -1,0 +1,9 @@
+// BITWISE-2 (handwritten): 3<<2=12, 12>>1=6.
+// Expected exit code: 6.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    t0 = shl a, 2
+    t1 = shr t0, 1
+    x = t1
+    return x

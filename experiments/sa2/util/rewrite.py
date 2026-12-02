@@ -37,13 +37,36 @@ END_MACRO = re.compile(r"^\s*\[END_MACRO\]")
 ASSIGN = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.*?)\s*$")
 BANG = re.compile(r"^\s*!([A-Za-z_]\w*)\s*$")
 TERM = re.compile(r"^\s*(return|ret|panic)\b")
-OPS = re.compile(r"(?<![<>=!])([+\-*/%]|==|!=|<=|>=|<|>)(?![=])")
+OPS = re.compile(r"(?<![<>=!])([+\-*/%&^|]|<<|>>|==|!=|<=|>=|<|>)(?![=])")
 CALL = re.compile(r"\bcall\s+@[A-Za-z_]\w*\s*\(")
 
 OPS_SET = {"add", "sub", "mul", "sdiv", "srem", "eq", "ne", "slt", "sle",
            "sgt", "sge", "udiv", "urem", "ult", "ule", "ugt", "uge", "and",
            "or", "xor", "shl", "shr", "bitcast", "ptr_add", "load", "store",
            "stack_alloc", "alloc", "call", "take", "neg", "not", "as", "zext", "sext"}
+
+# Segment 12: bitwise SA opcode forms that now have an SA2 expression-layer
+# counterpart (verified against sa_std in expand.zig opInstr / SA2-DESIGN §25).
+# Only these five are translated; every other opcode stays verbatim.
+BITWISE_INFIX = {"and": "&", "or": "|", "xor": "^", "shl": "<<", "shr": ">>"}
+BITWISE_OPCODE = re.compile(r"^(and|or|xor|shl|shr)\s+(\S+)\s*,\s*(\S+)\s*$")
+
+
+def opcode_to_infix(s):
+    """`op a, b` -> `a <sym> b` for the five mapped bitwise ops; else None."""
+    m = BITWISE_OPCODE.match(s.strip())
+    if not m:
+        return None
+    return "%s %s %s" % (m.group(2), BITWISE_INFIX[m.group(1)], m.group(3))
+
+
+def sa2_expr_text(s):
+    """Return an SA2 spelling of `s` (bitwise opcode -> infix), or None."""
+    t = s.strip()
+    bi = opcode_to_infix(t)
+    if bi is not None:
+        return bi
+    return t if is_sa2_expr(t) else None
 
 
 def effective(s):
@@ -66,10 +89,12 @@ def is_sa2_expr(s):
     masked = CALL.sub("CALLPRIMARY", s)
     if re.search(r"[A-Za-z_]\w*\s+\w", masked):
         return False
-    toks = re.findall(r"\d+|[A-Za-z_]\w*|==|!=|<=|>=|[+\-*/%<>()?:]", masked)
+    # `<<`/`>>` must precede the single-char `<`/`>` alternatives so shifts
+    # stay one token (same C-style lexing rule as expand.zig).
+    toks = re.findall(r"\d+|[A-Za-z_]\w*|<<|>>|==|!=|<=|>=|[+\-*/%<>()?:&|^]", masked)
     if "".join(toks).replace("CALLPRIMARY", "") == "":
         return False
-    allowed = set("+-*/%<>()?:") | {"==", "!=", "<=", ">="}
+    allowed = set("+-*/%<>()?:&|^") | {"==", "!=", "<=", ">=", "<<", ">>"}
     for t in toks:
         if re.match(r"^\d+$", t) or re.match(r"^[A-Za-z_]\w*$", t):
             continue
@@ -243,8 +268,12 @@ def candidate_edits(lines):
                 prev = bbody[:bpos[0]] if bpos else bbody[:-1]
                 pidx, plast = last_eff(prev)
                 pm = ASSIGN.match(plast.strip()) if plast else None
-                if pm and pm.group(1) == cond and is_sa2_expr(pm.group(2)):
-                    inline = (pidx, pm.group(2))
+                if pm and pm.group(1) == cond:
+                    # Segment 12: a bitwise opcode def can be inlined as an
+                    # SA2 infix condition just like an arithmetic def.
+                    ctext = sa2_expr_text(pm.group(2))
+                    if ctext is not None:
+                        inline = (pidx, ctext)
             # collect !cond lines in the involved blocks
             bang_idxs = [idx for idx, txt in bl[ti][1] + bl[fi][1]
                          if BANG.match(txt) and BANG.match(txt).group(1) == cond]
@@ -355,11 +384,12 @@ def use_indices(lines, region, var, def_idx):
         if jm or br:
             # jump targets are labels, but the condition token is an operand
             if br:
-                if pat.search(br.group(1)):
-                    out.append(idx)
+                out.extend([idx] * len(pat.findall(br.group(1))))
             continue
-        if pat.search(s):
-            out.append(idx)
+        # Count occurrences, not lines: folding a temp that appears twice on
+        # one line would duplicate its definition expression (redundant work
+        # in the expanded .sa even though check/probe still pass).
+        out.extend([idx] * len(pat.findall(s)))
     return out
 
 
@@ -399,8 +429,15 @@ def generalized_candidates(lines):
             prev = bbody[:bpos[0]] if bpos else []
             pidx, plast = last_eff(prev) if prev else (None, None)
             pm = ASSIGN.match(plast.strip()) if plast else None
-            if pm and pm.group(1) == cond and is_sa2_expr(pm.group(2)):
-                cdef = (pidx, pm.group(2))
+            cdef = None
+            if pm and pm.group(1) == cond:
+                # Segment 12: a bitwise opcode def is inlinable as an SA2
+                # infix condition. A loop's cond-recompute line may still
+                # assign the removed var (dead but harmless); verification
+                # gates every candidate, so no special-casing is needed.
+                ctext = sa2_expr_text(pm.group(2))
+                if ctext is not None:
+                    cdef = (pidx, ctext)
             inline = bool(cdef)
             ctext = cdef[1] if cdef else cond
 
@@ -581,7 +618,13 @@ def fold_candidates(lines):
                 continue
             di = dlist[0]
             dm = ASSIGN.match(lines[di].strip())
-            if not dm or not is_sa2_expr(dm.group(2)):
+            if not dm:
+                continue
+            # Segment 12: bitwise opcode forms (`xor a, b`, `shr a, k`, ...)
+            # are now first-class SA2 infix expressions; translate before the
+            # expression check and before folding into the consumer.
+            def_text = sa2_expr_text(dm.group(2))
+            if def_text is None:
                 continue
             uses = use_indices(lines, region, var, di)
             if len(uses) != 1:
@@ -590,8 +633,8 @@ def fold_candidates(lines):
             um = ASSIGN.match(lines[ui].strip())
             if not um or um.group(1) == var:
                 continue
-            rhs = um.group(2)
-            if not is_sa2_expr(rhs):
+            cons_text = sa2_expr_text(um.group(2))
+            if cons_text is None:
                 continue
             # adjacency ignoring `!` releases (generated temps need no release)
             # keeps evaluation order fixed.
@@ -600,7 +643,7 @@ def fold_candidates(lines):
                 continue
             # operand boundary: replace whole-token var
             newrhs = re.sub(r"(?<![A-Za-z0-9_%])" + re.escape(var) + r"(?![A-Za-z0-9_%])",
-                            "(" + dm.group(2) + ")", rhs)
+                            "(" + def_text + ")", cons_text)
             bang_idxs = [idx for idx, text in region
                          if BANG.match(text) and BANG.match(text).group(1) == var]
             newlines = []

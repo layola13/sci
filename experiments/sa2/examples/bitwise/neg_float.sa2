@@ -1,0 +1,5 @@
+// BITWISE-NEG: float operand in a shift is a hard boundary.
+@main() -> i32:
+L_ENTRY:
+    x = a << 1.5
+    return x

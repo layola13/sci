@@ -1,0 +1,13 @@
+// BITWISE-1 (handwritten): 12&10=8, 8^3=11, 11|1=11.
+// Expected exit code: 11.
+@main() -> i32:
+L_ENTRY:
+    a = 12
+    b = 10
+    c = 3
+    d = 1
+    t0 = and a, b
+    t1 = xor t0, c
+    t2 = or t1, d
+    x = t2
+    return x
