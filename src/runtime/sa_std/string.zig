@@ -249,3 +249,15 @@ pub export fn sa_string_from_code_point(code: i32) u64 {
     const owned = std.heap.page_allocator.dupe(u8, buf[0..n]) catch return 0;
     return openOwnedBuffer(owned) catch return 0;
 }
+
+// Copy semantics (Muse 28027, Str batch I3, option A): Go string([]byte)
+// copies the bytes into a fresh owned buffer; the returned handle owns
+// the copy, so later mutation of the source slice cannot change the
+// string. Same dupe + openOwnedBuffer shape as sa_string_from_code_point.
+// Empty input (len 0) yields a valid empty owned buffer: constBytes
+// returns an empty slice without dereferencing ptr.
+pub export fn sa_string_from_bytes(ptr: ?[*]const u8, len: u64) u64 {
+    const bytes = constBytes(ptr, len) catch return 0;
+    const owned = std.heap.page_allocator.dupe(u8, bytes) catch return 0;
+    return openOwnedBuffer(owned) catch return 0;
+}
