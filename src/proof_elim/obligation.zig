@@ -412,11 +412,15 @@ fn vecLengthsEqual(
 ) bool {
     // The two loads must be Vec_len loads at the same offset (caller
     // already checked bound_offset == head.bound_offset).
+    _ = func_start; // scan goes to function start (0), not the loop header
     _ = head_load_idx;
-    // Scan backward from the check for a loop (backward jmp) whose body
-    // increments both len fields by 1, once each.
+    // Scan backward from the check to the FUNCTION start (index 0) for
+    // a loop (backward jmp) whose body increments both len fields by 1,
+    // once each. NOTE: func_start is the xform loop header, NOT the
+    // function start -- the build loop is BEFORE it, so scanning only to
+    // func_start would never find the build loop.
     var i = check_load_idx;
-    while (i > func_start) {
+    while (i > 0) {
         i -= 1;
         const inst = insts[i];
         if (inst.kind != .jmp) continue;
@@ -430,8 +434,8 @@ fn vecLengthsEqual(
             // Both Vecs incremented exactly once per iteration of L.
             // Now verify: (a) both started at 0 before L, (b) no other
             // store to either len field in [L end, check).
-            if (vecLenIsZeroBefore(insts, func_start, header_idx, check_base, vec_len_offset) and
-                vecLenIsZeroBefore(insts, func_start, header_idx, head_base, vec_len_offset) and
+            if (vecLenIsZeroBefore(insts, 0, header_idx, check_base, vec_len_offset) and
+                vecLenIsZeroBefore(insts, 0, header_idx, head_base, vec_len_offset) and
                 noLenStoreBetween(insts, i, check_load_idx, check_base, vec_len_offset) and
                 noLenStoreBetween(insts, i, check_load_idx, head_base, vec_len_offset))
             {
