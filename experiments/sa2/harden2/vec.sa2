@@ -1,0 +1,1426 @@
+// sa_std/alloc/vec.sa -- Vec runtime (handle = 24B {ptr+0, cap+8, len+16}).
+//
+// GROWTH CONTRACT (Class-A batch, GAP-BULKAPPEND closure; read before
+// choosing a growth entry):
+//   * sa_vec_reserve is EXACT one-shot sizing: it grows the buffer to
+//     precisely len + additional and memsets the whole new buffer.
+//     Use it only when the final size is known up front. NEVER use it
+//     for incremental growth -- repeated exact reserve copies the
+//     whole buffer on every call (O(n^2); measured 600 s timeout in
+//     the knife-2 component probe).
+//   * Incremental growth goes through sa_vec_reserve_grow /
+//     sa_vec_extend / sa_vec_extend_vec: geometric sequence
+//     (0 -> 4, then doubling; new_cap = max(needed, geo)), grown in
+//     place via realloc when possible (no copy, no free on the
+//     growth path -- Vec fix line, commit 1), and NO zero-fill
+//     promise for the capacity region [len, cap) -- the same
+//     observable surface the push growth path has always had (push
+//     never zeroed either). sa_vec_extend / sa_vec_extend_vec keep
+//     their own malloc+copy growth (out of scope for commit 1).
+//   * sa_vec_push grows on the same geometric sequence (0 -> 4,
+//     doubling) since this batch (Jev F3 ruling A: one sequence on
+//     host, device and the new primitives).
+//   * Needed/byte arithmetic overflow traps loudly (reserve_grow and
+//     extend use panic 1215-1225; device-side counterpart: trap 17
+//     VEC_GROW).
+
+@import "../core/mem.sa"
+@import "../core/slice.sal"
+@import "../core/slice.sa"
+@import "../num.sa"
+@import "vec.sal"
+
+@export sa_vec_new() -> ^ptr:
+    vec = alloc Vec_SIZE
+    store vec+Vec_ptr, 0 as ptr
+    store vec+Vec_cap, 0 as u64
+    store vec+Vec_len, 0 as u64
+    return vec
+
+@export sa_vec_with_capacity(cap: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    vec = alloc Vec_SIZE
+    EXPAND NUM_U64_CHECKED_MUL bytes_ok, bytes, cap, elem_size
+    br bytes_ok -> L_SIZE_OK, L_SIZE_OVERFLOW
+L_SIZE_OVERFLOW:
+    panic(1201)
+L_SIZE_OK:
+    has_bytes = bytes != 0
+    if has_bytes {
+      buf = alloc bytes
+      call @sa_mem_set(&buf, 0, bytes)
+      store vec+Vec_ptr, buf as ptr
+      store vec+Vec_cap, cap as u64
+      store vec+Vec_len, 0 as u64
+      ^buf
+      !bytes
+      !bytes_ok
+      !has_bytes
+      !cap
+      !elem_size
+      return vec
+    }
+    store vec+Vec_ptr, 0 as ptr
+    store vec+Vec_cap, cap as u64
+    store vec+Vec_len, 0 as u64
+    !bytes
+    !bytes_ok
+    !has_bytes
+    !cap
+    !elem_size
+    return vec
+
+// Vec fix line, commit 2: no-zero preallocation.
+// sa_vec_with_capacity_nozero allocates a Vec with the requested capacity
+// WITHOUT zeroing the data buffer (unlike sa_vec_with_capacity, which
+// memsets the whole buffer). Returns len=0; the capacity region [0, cap)
+// is uninitialized and NEVER readable through the Vec API (len=0, and
+// push writes each slot before bumping len; direct-write callers must
+// set len only after filling). Use only when the caller fills every slot
+// before reading. The growth path (push -> sa_vec_reserve_grow -> realloc)
+// does not zero either, so the no-zero property holds for the lifetime
+// of the Vec. Callers that need zeroed memory must use sa_vec_with_capacity.
+@export sa_vec_with_capacity_nozero(cap: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    vec = alloc Vec_SIZE
+    EXPAND NUM_U64_CHECKED_MUL bytes_ok, bytes, cap, elem_size
+    br bytes_ok -> L_SIZE_OK, L_SIZE_OVERFLOW
+L_SIZE_OVERFLOW:
+    panic(1201)
+L_SIZE_OK:
+    has_bytes = bytes != 0
+    if has_bytes {
+      buf = alloc bytes
+      store vec+Vec_ptr, buf as ptr
+      store vec+Vec_cap, cap as u64
+      store vec+Vec_len, 0 as u64
+      ^buf
+      !bytes
+      !bytes_ok
+      !has_bytes
+      !cap
+      !elem_size
+      return vec
+    }
+    store vec+Vec_ptr, 0 as ptr
+    store vec+Vec_cap, cap as u64
+    store vec+Vec_len, 0 as u64
+    !bytes
+    !bytes_ok
+    !has_bytes
+    !cap
+    !elem_size
+    return vec
+
+@export sa_vec_len(&vec: ptr) -> u64:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    !vec
+    return len
+
+@export sa_vec_capacity(&vec: ptr) -> u64:
+L_ENTRY:
+    cap = load vec+Vec_cap as u64
+    !vec
+    return cap
+
+@export sa_vec_is_empty(&vec: ptr) -> i32:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    empty = len == 0
+    result = empty as i32
+    !len
+    !vec
+    return result
+
+@export sa_vec_clear(&vec: ptr) -> void:
+L_ENTRY:
+    store vec+Vec_len, 0 as u64
+    !vec
+    return
+
+@export sa_vec_truncate(&vec: ptr, new_len: u64) -> void:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    should_shrink = ult new_len, len
+    if should_shrink {
+      store vec+Vec_len, new_len as u64
+      !should_shrink
+      !len
+      !new_len
+      !vec
+      return
+    }
+    !should_shrink
+    !len
+    !new_len
+    !vec
+    return
+
+@export sa_vec_reserve(^vec: ptr, additional: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    EXPAND NUM_U64_CHECKED_ADD needed_ok, needed, len, additional
+    br needed_ok -> L_RESERVE_NEED_OK, L_RESERVE_OVERFLOW
+
+L_RESERVE_OVERFLOW:
+    panic(1202)
+
+L_RESERVE_NEED_OK:
+    has_room = uge cap, needed
+    br has_room -> L_RESERVE_DONE, L_RESERVE_GROW
+
+L_RESERVE_GROW:
+    old_buf = take vec+Vec_ptr
+    EXPAND NUM_U64_CHECKED_MUL new_bytes_ok, new_bytes, needed, elem_size
+    br new_bytes_ok -> L_RESERVE_ALLOC, L_RESERVE_ALLOC_OVERFLOW
+
+L_RESERVE_ALLOC_OVERFLOW:
+    panic(1203)
+
+L_RESERVE_ALLOC:
+    new_buf = alloc new_bytes
+    call @sa_mem_set(&new_buf, 0, new_bytes)
+    EXPAND NUM_U64_CHECKED_MUL copy_bytes_ok, copy_bytes, len, elem_size
+    br copy_bytes_ok -> L_RESERVE_COPY, L_RESERVE_COPY_OVERFLOW
+
+L_RESERVE_COPY_OVERFLOW:
+    panic(1204)
+
+L_RESERVE_COPY:
+    call @sa_mem_copy(&new_buf, &old_buf, copy_bytes)
+    store vec+Vec_ptr, new_buf as ptr
+    store vec+Vec_cap, needed as u64
+    !copy_bytes_ok
+    !copy_bytes
+    !new_bytes_ok
+    !new_bytes
+    call @sa_mem_free(^old_buf)
+    ^new_buf
+    !has_room
+    !needed
+    !needed_ok
+    !cap
+    !len
+    !elem_size
+    !additional
+    return vec
+
+L_RESERVE_DONE:
+    !has_room
+    !needed
+    !needed_ok
+    !cap
+    !len
+    !elem_size
+    !additional
+    return vec
+
+// VECFIX phase 1: the value store dispatches on elem_size -- a
+// compact scalar element (1/2/4 bytes) is stored at its own width;
+// anything else keeps the historical single-word store. elem_size
+// has always been the buffer's byte stride (growth/copy arithmetic
+// below), and std callers already rely on the compact reading
+// (string byte pushes at elem_size 1, UTF-16 unit pushes at 2).
+@export sa_vec_push(^vec: ptr, value: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    buf = load vec+Vec_ptr as ptr
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    needs_grow = len == cap
+    br needs_grow -> L_GROW, L_REUSE
+L_GROW:
+    cap_is_zero = cap == 0
+    br cap_is_zero -> L_GROW_FROM_ZERO, L_GROW_DOUBLE
+
+L_GROW_FROM_ZERO:
+    next_cap = 0 + 4
+    next_cap_ok = 0 + 1
+    jmp L_GROW_ALLOC
+
+L_GROW_DOUBLE:
+    EXPAND NUM_U64_CHECKED_ADD next_cap_ok, next_cap, cap, cap
+    br next_cap_ok -> L_GROW_ALLOC, L_GROW_CAP_OVERFLOW
+
+L_GROW_CAP_OVERFLOW:
+    panic(1205)
+
+L_GROW_ALLOC:
+    EXPAND NUM_U64_CHECKED_MUL next_cap_bytes_ok, next_cap_bytes, next_cap, elem_size
+    br next_cap_bytes_ok -> L_GROW_REALLOC, L_GROW_BYTES_OVERFLOW
+
+L_GROW_BYTES_OVERFLOW:
+    panic(1206)
+
+L_GROW_REALLOC:
+    // Vec fix line, commit 1: growth is realloc, not malloc+memcpy+free.
+    // sa_mem_realloc preserves the live range in place when it can and
+    // moves it when it must; there is no copy and no free on this path.
+    // On realloc failure sa_mem_realloc panics(1704) with the old buffer
+    // intact -- vec+Vec_ptr is only overwritten after a successful
+    // return, so a failed growth never loses or corrupts the buffer.
+    // realloc(NULL, size) == malloc(size), so a fresh (null) buffer
+    // grows cleanly.
+    next_ptr = call @sa_mem_realloc(^buf, next_cap_bytes)
+    store vec+Vec_ptr, next_ptr as ptr
+    store vec+Vec_cap, next_cap as u64
+    jmp L_WRITE_GROW
+L_REUSE:
+    // (Vec fix line, commit 3, variant (a)): buf is a LOAD now, so the
+    // header field was never consumed and needs no restore. The
+    // per-iteration header write-back is dropped; this block is a
+    // pass-through to the write path.
+    jmp L_WRITE_REUSE
+L_WRITE_GROW:
+    write_off = len * elem_size
+    write_ptr = ptr_add next_ptr, write_off
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_GROW_W1, L_GROW_N1
+L_GROW_N1:
+    br w_is2 -> L_GROW_W2, L_GROW_N2
+L_GROW_N2:
+    br w_is4 -> L_GROW_W4, L_GROW_W8
+L_GROW_W1:
+    store write_ptr+0, value as u8
+    jmp L_GROW_WDONE
+L_GROW_W2:
+    store write_ptr+0, value as u16
+    jmp L_GROW_WDONE
+L_GROW_W4:
+    store write_ptr+0, value as u32
+    jmp L_GROW_WDONE
+L_GROW_W8:
+    store write_ptr+0, value as u64
+    jmp L_GROW_WDONE
+L_GROW_WDONE:
+    !w_is1
+    !w_is2
+    !w_is4
+    next_len = len + 1
+    store vec+Vec_len, next_len as u64
+    !write_ptr
+    !write_off
+    !next_len
+    !next_cap_bytes_ok
+    !next_cap_bytes
+    !next_cap_ok
+    !next_cap
+    !cap_is_zero
+    !value
+    !elem_size
+    !cap
+    !len
+    !needs_grow
+    return vec
+L_WRITE_REUSE:
+    write_off = len * elem_size
+    write_ptr = ptr_add buf, write_off
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_REUSE_W1, L_REUSE_N1
+L_REUSE_N1:
+    br w_is2 -> L_REUSE_W2, L_REUSE_N2
+L_REUSE_N2:
+    br w_is4 -> L_REUSE_W4, L_REUSE_W8
+L_REUSE_W1:
+    store write_ptr+0, value as u8
+    jmp L_REUSE_WDONE
+L_REUSE_W2:
+    store write_ptr+0, value as u16
+    jmp L_REUSE_WDONE
+L_REUSE_W4:
+    store write_ptr+0, value as u32
+    jmp L_REUSE_WDONE
+L_REUSE_W8:
+    store write_ptr+0, value as u64
+    jmp L_REUSE_WDONE
+L_REUSE_WDONE:
+    !w_is1
+    !w_is2
+    !w_is4
+    next_len = len + 1
+    store vec+Vec_len, next_len as u64
+    !write_ptr
+    !write_off
+    !next_len
+    !buf
+    !value
+    !elem_size
+    !cap
+    !len
+    !needs_grow
+    return vec
+
+// Unchecked push (Vec fix line, commit 3, variant (b)).
+// Same as sa_vec_push but WITHOUT the capacity check: the caller
+// guarantees len < cap, so the push never grows. The buffer pointer
+// is loaded (not taken) exactly as in sa_vec_push after variant (a);
+// there is no reuse-path header write-back.
+// Calling this with len >= cap writes past the buffer (memory
+// corruption). Only callers that preallocate exactly and push a known
+// count may use it (e.g. the memsteady presize/nozero fill loops,
+// which preallocate 262144 and push exactly 262144 times).
+// The elem_size dispatch and the len bump are identical to
+// sa_vec_push's reuse path.
+@export sa_vec_push_unchecked(^vec: ptr, value: u64, elem_size: u64) -> ^ptr:
+L_U_ENTRY:
+    buf = load vec+Vec_ptr as ptr
+    len = load vec+Vec_len as u64
+    write_off = len * elem_size
+    write_ptr = ptr_add buf, write_off
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_U_W1, L_U_N1
+L_U_N1:
+    br w_is2 -> L_U_W2, L_U_N2
+L_U_N2:
+    br w_is4 -> L_U_W4, L_U_W8
+L_U_W1:
+    store write_ptr+0, value as u8
+    jmp L_U_WDONE
+L_U_W2:
+    store write_ptr+0, value as u16
+    jmp L_U_WDONE
+L_U_W4:
+    store write_ptr+0, value as u32
+    jmp L_U_WDONE
+L_U_W8:
+    store write_ptr+0, value as u64
+    jmp L_U_WDONE
+L_U_WDONE:
+    !w_is1
+    !w_is2
+    !w_is4
+    next_len = len + 1
+    store vec+Vec_len, next_len as u64
+    !write_ptr
+    !write_off
+    !next_len
+    !buf
+    !value
+    !elem_size
+    !len
+    return vec
+
+// Task 144 (P1 shape (b), D1): borrow-form push that HANDS BACK the
+// old buffer to the caller instead of freeing it (the 137 borrow twin
+// leaks: its `!buf` lowers to nothing, and a real free inside the callee
+// traps 1022 because buf is an interior pointer of the borrowed header).
+// Returns the old buffer when the push grew, null (0) when it reused the
+// capacity. The caller frees the returned value with @sa_mem_free, which
+// is a safe no-op on null (core_export.zig: `if (ptr) |p| std.c.free(p)`).
+// Vec fix line, commit 1: growth is realloc now, so the grow path ALSO
+// returns null -- realloc consumed the old buffer (grew it in place or
+// moved it), so there is no old buffer to hand back. The caller-side
+// free stays a no-op on null; VEC_PUSH_STACK_B is unaffected.
+// The returned value is a plain active pointer (ret_cap .move), so the
+// caller-side free is verifier-legal; the borrow itself is released
+// (`!vec`) before either return, as in sa_vec_push_borrow.
+// NOTE: the returned old buffer is derived with `load` (old_buf), NOT
+// with the `take` that produces buf. A `take` from a borrowed header
+// attaches buf as an interior child of vec, so `!vec` (clearBorrow)
+// consumes it and `return buf` traps UseAfterMove (1009). A `load` of
+// the same field sets regFlagRawPointer and attaches NO interior child,
+// so it survives `!vec` and the return skips the consume logic entirely.
+@export sa_vec_push_borrow_ret(&vec: ptr, value: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    buf = load vec+Vec_ptr as ptr
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    needs_grow = len == cap
+    br needs_grow -> L_GROW, L_REUSE
+L_GROW:
+    cap_is_zero = cap == 0
+    br cap_is_zero -> L_GROW_FROM_ZERO, L_GROW_DOUBLE
+
+L_GROW_FROM_ZERO:
+    next_cap = 0 + 4
+    next_cap_ok = 0 + 1
+    jmp L_GROW_ALLOC
+
+L_GROW_DOUBLE:
+    EXPAND NUM_U64_CHECKED_ADD next_cap_ok, next_cap, cap, cap
+    br next_cap_ok -> L_GROW_ALLOC, L_GROW_CAP_OVERFLOW
+
+L_GROW_CAP_OVERFLOW:
+    panic(1205)
+
+L_GROW_ALLOC:
+    EXPAND NUM_U64_CHECKED_MUL next_cap_bytes_ok, next_cap_bytes, next_cap, elem_size
+    br next_cap_bytes_ok -> L_GROW_REALLOC, L_GROW_BYTES_OVERFLOW
+
+L_GROW_BYTES_OVERFLOW:
+    panic(1206)
+
+L_GROW_REALLOC:
+    // Vec fix line, commit 1: growth is realloc (see sa_vec_push).
+    // There is no old buffer to hand back: realloc consumed it (grew
+    // it in place or moved it), so the grow path returns null like
+    // the reuse path -- the caller-side free is a no-op on null.
+    next_ptr = call @sa_mem_realloc(^buf, next_cap_bytes)
+    store vec+Vec_ptr, next_ptr as ptr
+    store vec+Vec_cap, next_cap as u64
+    jmp L_WRITE_GROW
+L_REUSE:
+    // (Vec fix line, commit 3, variant (a)): buf is a LOAD now, so the
+    // header field was never consumed and needs no restore. The
+    // per-iteration header write-back is dropped; this block is a
+    // pass-through to the write path.
+    jmp L_WRITE_REUSE
+L_WRITE_GROW:
+    write_off = len * elem_size
+    write_ptr = ptr_add next_ptr, write_off
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_GROW_W1, L_GROW_N1
+L_GROW_N1:
+    br w_is2 -> L_GROW_W2, L_GROW_N2
+L_GROW_N2:
+    br w_is4 -> L_GROW_W4, L_GROW_W8
+L_GROW_W1:
+    store write_ptr+0, value as u8
+    jmp L_GROW_WDONE
+L_GROW_W2:
+    store write_ptr+0, value as u16
+    jmp L_GROW_WDONE
+L_GROW_W4:
+    store write_ptr+0, value as u32
+    jmp L_GROW_WDONE
+L_GROW_W8:
+    store write_ptr+0, value as u64
+    jmp L_GROW_WDONE
+L_GROW_WDONE:
+    !w_is1
+    !w_is2
+    !w_is4
+    next_len = len + 1
+    store vec+Vec_len, next_len as u64
+    !write_ptr
+    !write_off
+    !next_len
+    !next_cap_bytes_ok
+    !next_cap_bytes
+    !next_cap_ok
+    !next_cap
+    !cap_is_zero
+    !value
+    !elem_size
+    !cap
+    !len
+    !needs_grow
+    !vec
+    grow_null = 0 as ptr
+    return grow_null
+L_WRITE_REUSE:
+    write_off = len * elem_size
+    write_ptr = ptr_add buf, write_off
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_REUSE_W1, L_REUSE_N1
+L_REUSE_N1:
+    br w_is2 -> L_REUSE_W2, L_REUSE_N2
+L_REUSE_N2:
+    br w_is4 -> L_REUSE_W4, L_REUSE_W8
+L_REUSE_W1:
+    store write_ptr+0, value as u8
+    jmp L_REUSE_WDONE
+L_REUSE_W2:
+    store write_ptr+0, value as u16
+    jmp L_REUSE_WDONE
+L_REUSE_W4:
+    store write_ptr+0, value as u32
+    jmp L_REUSE_WDONE
+L_REUSE_W8:
+    store write_ptr+0, value as u64
+    jmp L_REUSE_WDONE
+L_REUSE_WDONE:
+    !w_is1
+    !w_is2
+    !w_is4
+    next_len = len + 1
+    store vec+Vec_len, next_len as u64
+    !write_ptr
+    !write_off
+    !next_len
+    !buf
+    !value
+    !elem_size
+    !cap
+    !len
+    !needs_grow
+    !vec
+    null_ptr = 0 as ptr
+    return null_ptr
+
+@export sa_vec_try_pop(&vec: ptr, &out_value_slot: ptr) -> i32:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    empty = len == 0
+    br empty -> L_EMPTY, L_READY
+L_READY:
+    buf = load vec+Vec_ptr as ptr
+    last_index = len - 1
+    last_off = last_index * 8
+    last_ptr = ptr_add buf, last_off
+    value = load last_ptr+0 as u64
+    next_len = len - 1
+    store out_value_slot+0, value as u64
+    store vec+Vec_len, next_len as u64
+    !last_ptr
+    !last_off
+    !last_index
+    !value
+    !next_len
+    !buf
+    !len
+    !empty
+    !out_value_slot
+    !vec
+    return 1
+L_EMPTY:
+    store out_value_slot+0, 0 as ptr
+    !len
+    !empty
+    !out_value_slot
+    !vec
+    return 0
+
+// VECFIX phase 1: sized twin of sa_vec_try_pop for compact-stride
+// buffers. The legacy 2-arg entry above keeps the word stride for
+// word-layout callers (the Rust compiler's text backend among them);
+// this entry walks at elem_size, zeroes the out slot, and moves the
+// element at its own width (the caller's typed load or cast applies
+// the element type's sign extension).
+@export sa_vec_try_pop_sized(&vec: ptr, &out_value_slot: ptr, elem_size: u64) -> i32:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    empty = len == 0
+    br empty -> L_EMPTY, L_READY
+L_READY:
+    buf = load vec+Vec_ptr as ptr
+    last_index = len - 1
+    last_off = last_index * elem_size
+    last_ptr = ptr_add buf, last_off
+    store out_value_slot+0, 0 as u64
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_POP_W1, L_POP_N1
+L_POP_N1:
+    br w_is2 -> L_POP_W2, L_POP_N2
+L_POP_N2:
+    br w_is4 -> L_POP_W4, L_POP_W8
+L_POP_W1:
+    value = load last_ptr+0 as u8
+    store out_value_slot+0, value as u8
+    jmp L_POP_DONE
+L_POP_W2:
+    value = load last_ptr+0 as u16
+    store out_value_slot+0, value as u16
+    jmp L_POP_DONE
+L_POP_W4:
+    value = load last_ptr+0 as u32
+    store out_value_slot+0, value as u32
+    jmp L_POP_DONE
+L_POP_W8:
+    value = load last_ptr+0 as u64
+    store out_value_slot+0, value as u64
+    jmp L_POP_DONE
+L_POP_DONE:
+    next_len = len - 1
+    store vec+Vec_len, next_len as u64
+    !last_ptr
+    !last_off
+    !last_index
+    !value
+    !w_is1
+    !w_is2
+    !w_is4
+    !next_len
+    !buf
+    !len
+    !empty
+    !elem_size
+    !out_value_slot
+    !vec
+    return 1
+L_EMPTY:
+    store out_value_slot+0, 0 as ptr
+    !len
+    !empty
+    !elem_size
+    !out_value_slot
+    !vec
+    return 0
+
+@export sa_vec_extend_from_slice(^vec: ptr, &slice: ptr, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    add_len = load slice+Slice_len as u64
+    add_zero = add_len == 0
+    br add_zero -> L_DONE, L_GROW
+
+L_GROW:
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    EXPAND NUM_U64_CHECKED_ADD needed_ok, needed, len, add_len
+    br needed_ok -> L_EXTEND_NEEDED_OK, L_EXTEND_NEEDED_OVERFLOW
+
+L_EXTEND_NEEDED_OVERFLOW:
+    panic(1208)
+
+L_EXTEND_NEEDED_OK:
+    has_room = uge cap, needed
+    br has_room -> L_COPY, L_REALLOC
+
+L_REALLOC:
+    old_buf = take vec+Vec_ptr
+    EXPAND NUM_U64_CHECKED_MUL new_bytes_ok, new_bytes, needed, elem_size
+    br new_bytes_ok -> L_EXTEND_ALLOC, L_EXTEND_ALLOC_OVERFLOW
+
+L_EXTEND_ALLOC_OVERFLOW:
+    panic(1209)
+
+L_EXTEND_ALLOC:
+    new_buf = alloc new_bytes
+    call @sa_mem_set(&new_buf, 0, new_bytes)
+    EXPAND NUM_U64_CHECKED_MUL copy_old_bytes_ok, copy_old_bytes, len, elem_size
+    br copy_old_bytes_ok -> L_EXTEND_COPY_OLD, L_EXTEND_COPY_OLD_OVERFLOW
+
+L_EXTEND_COPY_OLD_OVERFLOW:
+    panic(1210)
+
+L_EXTEND_COPY_OLD:
+    call @sa_mem_copy(&new_buf, &old_buf, copy_old_bytes)
+    store vec+Vec_ptr, new_buf as ptr
+    store vec+Vec_cap, needed as u64
+    ^new_buf
+    !copy_old_bytes_ok
+    !copy_old_bytes
+    !new_bytes_ok
+    !new_bytes
+    call @sa_mem_free(^old_buf)
+
+L_COPY:
+    dst_buf = load vec+Vec_ptr as ptr
+    src_buf = load slice+Slice_ptr as ptr
+    EXPAND NUM_U64_CHECKED_MUL dst_off_ok, dst_off, len, elem_size
+    br dst_off_ok -> L_EXTEND_COPY_ADD_SIZE, L_EXTEND_DST_OVERFLOW
+
+L_EXTEND_DST_OVERFLOW:
+    panic(1211)
+
+L_EXTEND_COPY_ADD_SIZE:
+    dst_ptr = ptr_add dst_buf, dst_off
+    EXPAND NUM_U64_CHECKED_MUL copy_add_bytes_ok, copy_add_bytes, add_len, elem_size
+    br copy_add_bytes_ok -> L_EXTEND_COPY_ADD, L_EXTEND_COPY_ADD_OVERFLOW
+
+L_EXTEND_COPY_ADD_OVERFLOW:
+    panic(1212)
+
+L_EXTEND_COPY_ADD:
+    call @sa_mem_copy(&dst_ptr, &src_buf, copy_add_bytes)
+    store vec+Vec_len, needed as u64
+    !copy_add_bytes_ok
+    !copy_add_bytes
+    !dst_ptr
+    !dst_off_ok
+    !dst_off
+    !src_buf
+    !dst_buf
+    !has_room
+    !needed
+    !needed_ok
+    !cap
+    !len
+    !add_len
+    !add_zero
+    !elem_size
+    !slice
+    return vec
+
+L_DONE:
+    !add_len
+    !add_zero
+    !elem_size
+    !slice
+    return vec
+
+@export sa_vec_append(^dst_vec: ptr, &src_vec: ptr, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    src_slice = alloc Slice_SIZE
+    src_ptr = load src_vec+Vec_ptr as ptr
+    src_len = load src_vec+Vec_len as u64
+    EXPAND SLICE_NEW src_slice, src_ptr, src_len
+    dst_vec = call @sa_vec_extend_from_slice(^dst_vec, &src_slice, elem_size)
+    store src_vec+Vec_len, 0 as u64
+    !src_slice
+    !src_ptr
+    !src_len
+    !elem_size
+    !src_vec
+    return dst_vec
+
+@export sa_vec_try_swap_remove(&vec: ptr, index: u64, &out_value_slot: ptr) -> i32:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    in_bounds = ult index, len
+
+    if in_bounds {
+      buf = load vec+Vec_ptr as ptr
+      last_index = len - 1
+      remove_off = index * 8
+      remove_ptr = ptr_add buf, remove_off
+      removed = load remove_ptr+0 as u64
+      last_off = last_index * 8
+      last_ptr = ptr_add buf, last_off
+      last_value = load last_ptr+0 as u64
+      store remove_ptr+0, last_value as u64
+      next_len = len - 1
+      store out_value_slot+0, removed as u64
+      store vec+Vec_len, next_len as u64
+      !next_len
+      !last_value
+      !last_ptr
+      !last_off
+      !removed
+      !remove_ptr
+      !remove_off
+      !last_index
+      !buf
+      !in_bounds
+      !len
+      !index
+      !out_value_slot
+      !vec
+      return 1
+
+    }
+    store out_value_slot+0, 0 as ptr
+    !in_bounds
+    !len
+    !index
+    !out_value_slot
+    !vec
+    return 0
+
+// VECFIX phase 1: sized twin of sa_vec_try_swap_remove, same
+// contract split as sa_vec_try_pop_sized (legacy entry = word
+// stride; this entry = elem_size stride, width-exact moves).
+@export sa_vec_try_swap_remove_sized(&vec: ptr, index: u64, &out_value_slot: ptr, elem_size: u64) -> i32:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    in_bounds = ult index, len
+    br in_bounds -> L_READY, L_MISS
+L_READY:
+    buf = load vec+Vec_ptr as ptr
+    last_index = len - 1
+    remove_off = index * elem_size
+    remove_ptr = ptr_add buf, remove_off
+    last_off = last_index * elem_size
+    last_ptr = ptr_add buf, last_off
+    store out_value_slot+0, 0 as u64
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_SWAP_W1, L_SWAP_N1
+L_SWAP_N1:
+    br w_is2 -> L_SWAP_W2, L_SWAP_N2
+L_SWAP_N2:
+    br w_is4 -> L_SWAP_W4, L_SWAP_W8
+L_SWAP_W1:
+    removed = load remove_ptr+0 as u8
+    last_value = load last_ptr+0 as u8
+    store remove_ptr+0, last_value as u8
+    store out_value_slot+0, removed as u8
+    jmp L_SWAP_DONE
+L_SWAP_W2:
+    removed = load remove_ptr+0 as u16
+    last_value = load last_ptr+0 as u16
+    store remove_ptr+0, last_value as u16
+    store out_value_slot+0, removed as u16
+    jmp L_SWAP_DONE
+L_SWAP_W4:
+    removed = load remove_ptr+0 as u32
+    last_value = load last_ptr+0 as u32
+    store remove_ptr+0, last_value as u32
+    store out_value_slot+0, removed as u32
+    jmp L_SWAP_DONE
+L_SWAP_W8:
+    removed = load remove_ptr+0 as u64
+    last_value = load last_ptr+0 as u64
+    store remove_ptr+0, last_value as u64
+    store out_value_slot+0, removed as u64
+    jmp L_SWAP_DONE
+L_SWAP_DONE:
+    next_len = len - 1
+    store vec+Vec_len, next_len as u64
+    !next_len
+    !last_value
+    !last_ptr
+    !last_off
+    !removed
+    !remove_ptr
+    !remove_off
+    !last_index
+    !buf
+    !w_is1
+    !w_is2
+    !w_is4
+    !in_bounds
+    !len
+    !elem_size
+    !index
+    !out_value_slot
+    !vec
+    return 1
+L_MISS:
+    store out_value_slot+0, 0 as ptr
+    !in_bounds
+    !len
+    !elem_size
+    !index
+    !out_value_slot
+    !vec
+    return 0
+
+@export sa_vec_try_remove(&vec: ptr, index: u64, &out_value_slot: ptr, elem_size: u64) -> i32:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    in_bounds = ult index, len
+    br in_bounds -> L_READY, L_MISS
+
+L_READY:
+    buf = load vec+Vec_ptr as ptr
+    remove_off = index * elem_size
+    remove_ptr = ptr_add buf, remove_off
+    w_is1 = elem_size == 1
+    w_is2 = elem_size == 2
+    w_is4 = elem_size == 4
+    br w_is1 -> L_REM_W1, L_REM_N1
+L_REM_N1:
+    br w_is2 -> L_REM_W2, L_REM_N2
+L_REM_N2:
+    br w_is4 -> L_REM_W4, L_REM_W8
+L_REM_W1:
+    removed = load remove_ptr+0 as u8
+    jmp L_REMOVE_LOADED
+L_REM_W2:
+    removed = load remove_ptr+0 as u16
+    jmp L_REMOVE_LOADED
+L_REM_W4:
+    removed = load remove_ptr+0 as u32
+    jmp L_REMOVE_LOADED
+L_REM_W8:
+    removed = load remove_ptr+0 as u64
+    jmp L_REMOVE_LOADED
+L_REMOVE_LOADED:
+    !w_is1
+    !w_is2
+    !w_is4
+    trailing = len - index
+    trailing_after = trailing - 1
+    move_bytes = trailing_after * elem_size
+    move_zero = move_bytes == 0
+    br move_zero -> L_STORE_RESULT, L_SHIFT_INIT
+
+L_SHIFT_INIT:
+    src_ptr = ptr_add remove_ptr, elem_size
+    move_off_slot = stack_alloc 8
+    store move_off_slot+0, 0 as u64
+    jmp L_SHIFT_HEAD
+
+L_SHIFT_HEAD:
+    move_off = load move_off_slot+0 as u64
+    done = move_off == move_bytes
+    br done -> L_STORE_RESULT, L_SHIFT_BODY
+
+L_SHIFT_BODY:
+    src_byte_ptr = ptr_add src_ptr, move_off
+    dst_byte_ptr = ptr_add remove_ptr, move_off
+    byte = load src_byte_ptr+0 as u8
+    store dst_byte_ptr+0, byte as u8
+    next_move_off = move_off + 1
+    store move_off_slot+0, next_move_off as u64
+    !next_move_off
+    !byte
+    !dst_byte_ptr
+    !src_byte_ptr
+    !done
+    !move_off
+    jmp L_SHIFT_HEAD
+
+L_STORE_RESULT:
+    next_len = len - 1
+    store out_value_slot+0, removed as u64
+    store vec+Vec_len, next_len as u64
+    !next_len
+    !move_zero
+    !move_bytes
+    !trailing_after
+    !trailing
+    !removed
+    !remove_ptr
+    !remove_off
+    !buf
+    !in_bounds
+    !len
+    !elem_size
+    !index
+    !out_value_slot
+    !vec
+    return 1
+
+L_MISS:
+    store out_value_slot+0, 0 as ptr
+    !in_bounds
+    !len
+    !elem_size
+    !index
+    !out_value_slot
+    !vec
+    return 0
+
+@export sa_vec_try_split_off(^vec: ptr, index: u64, elem_size: u64, &out_vec_slot: ptr) -> ^ptr:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    in_bounds = ule index, len
+    br in_bounds -> L_READY, L_MISS
+
+L_READY:
+    tail_len = len - index
+    out_vec = call @sa_vec_with_capacity(tail_len, elem_size)
+    tail_zero = tail_len == 0
+    br tail_zero -> L_STORE_VEC, L_COPY_TAIL
+
+L_COPY_TAIL:
+    src_buf = load vec+Vec_ptr as ptr
+    src_off = index * elem_size
+    src_ptr = ptr_add src_buf, src_off
+    dst_buf = load out_vec+Vec_ptr as ptr
+    copy_bytes = tail_len * elem_size
+    call @sa_mem_copy(&dst_buf, &src_ptr, copy_bytes)
+    !copy_bytes
+    !dst_buf
+    !src_ptr
+    !src_off
+    !src_buf
+
+L_STORE_VEC:
+    store out_vec+Vec_len, tail_len as u64
+    store vec+Vec_len, index as u64
+    store out_vec_slot+0, out_vec as ptr
+    !tail_zero
+    !tail_len
+    !out_vec
+    !in_bounds
+    !len
+    !elem_size
+    !index
+    !out_vec_slot
+    return vec
+
+L_MISS:
+    store out_vec_slot+0, 0 as ptr
+    !in_bounds
+    !len
+    !elem_size
+    !index
+    !out_vec_slot
+    return vec
+
+@export sa_vec_shrink_to(^vec: ptr, min_cap: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    keep_len = uge len, min_cap
+    br keep_len -> L_TARGET_LEN, L_TARGET_MIN
+
+L_TARGET_LEN:
+    target_cap = len + 0
+    jmp L_CHECK
+
+L_TARGET_MIN:
+    target_cap = min_cap + 0
+
+L_CHECK:
+    needs_shrink = ult target_cap, cap
+    br needs_shrink -> L_SHRINK, L_DONE
+
+L_SHRINK:
+    target_zero = target_cap == 0
+
+    if target_zero {
+      old_buf = take vec+Vec_ptr
+      store vec+Vec_ptr, 0 as ptr
+      store vec+Vec_cap, 0 as u64
+      call @sa_mem_free(^old_buf)
+      !target_zero
+      !needs_shrink
+      !target_cap
+      !keep_len
+      !cap
+      !len
+      !elem_size
+      !min_cap
+      return vec
+
+    }
+    old_buf = take vec+Vec_ptr
+    EXPAND NUM_U64_CHECKED_MUL shrink_new_bytes_ok, new_bytes, target_cap, elem_size
+    br shrink_new_bytes_ok -> L_SHRINK_ALLOC, L_SHRINK_ALLOC_OVERFLOW
+
+L_SHRINK_ALLOC_OVERFLOW:
+    panic(1213)
+
+L_SHRINK_ALLOC:
+    new_buf = alloc new_bytes
+    call @sa_mem_set(&new_buf, 0, new_bytes)
+    EXPAND NUM_U64_CHECKED_MUL shrink_copy_bytes_ok, copy_bytes, len, elem_size
+    br shrink_copy_bytes_ok -> L_SHRINK_COPY, L_SHRINK_COPY_OVERFLOW
+
+L_SHRINK_COPY_OVERFLOW:
+    panic(1214)
+
+L_SHRINK_COPY:
+    call @sa_mem_copy(&new_buf, &old_buf, copy_bytes)
+    store vec+Vec_ptr, new_buf as ptr
+    store vec+Vec_cap, target_cap as u64
+    !shrink_copy_bytes_ok
+    !copy_bytes
+    !shrink_new_bytes_ok
+    !new_bytes
+    call @sa_mem_free(^old_buf)
+    ^new_buf
+    !target_zero
+    !needs_shrink
+    !target_cap
+    !keep_len
+    !cap
+    !len
+    !elem_size
+    !min_cap
+    return vec
+
+L_DONE:
+    !needs_shrink
+    !target_cap
+    !keep_len
+    !cap
+    !len
+    !elem_size
+    !min_cap
+    return vec
+
+@export sa_vec_shrink_to_fit(^vec: ptr, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    vec = call @sa_vec_shrink_to(^vec, len, elem_size)
+    !len
+    !elem_size
+    return vec
+
+@export sa_vec_resize(^vec: ptr, new_len: u64, fill_value: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    should_shrink = ule new_len, len
+
+    if should_shrink {
+      store vec+Vec_len, new_len as u64
+      !should_shrink
+      !len
+      !fill_value
+      !elem_size
+      !new_len
+      return vec
+
+    }
+    additional = new_len - len
+    vec = call @sa_vec_reserve(^vec, additional, elem_size)
+    remaining_slot = stack_alloc 8
+    store remaining_slot+0, additional as u64
+    jmp L_GROW_HEAD
+
+L_GROW_HEAD:
+    remaining = load remaining_slot+0 as u64
+    done = remaining == 0
+    br done -> L_GROW_DONE, L_GROW_BODY
+
+L_GROW_BODY:
+    vec = call @sa_vec_push(^vec, fill_value, elem_size)
+    next_remaining = remaining - 1
+    store remaining_slot+0, next_remaining as u64
+    !next_remaining
+    !done
+    !remaining
+    jmp L_GROW_HEAD
+
+L_GROW_DONE:
+    !done
+    !remaining
+    !should_shrink
+    !additional
+    !len
+    !fill_value
+    !elem_size
+    !new_len
+    return vec
+
+// Geometric-growth reserve (Class-A batch, GAP-BULKAPPEND): ensures
+// cap >= len + min_additional, growing on the geometric sequence
+// 0 -> 4 -> doubling (new_cap = max(needed, geo)). Unlike
+// sa_vec_reserve (exact fit + whole-buffer memset), this copies the
+// live range exactly once and makes NO promise about the contents
+// of [len, cap) -- callers must write every element they expose
+// through set_len, exactly as with push-grown capacity.
+@export sa_vec_reserve_grow(^vec: ptr, min_additional: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    EXPAND NUM_U64_CHECKED_ADD needed_ok, needed, len, min_additional
+    br needed_ok -> L_NEED_OK, L_OVERFLOW
+
+L_OVERFLOW:
+    panic(1215)
+
+L_NEED_OK:
+    has_room = uge cap, needed
+    br has_room -> L_DONE, L_GROW
+
+L_GROW:
+    cap_is_zero = cap == 0
+    br cap_is_zero -> L_GROW_FROM_ZERO, L_GROW_DOUBLE
+
+L_GROW_FROM_ZERO:
+    cand = 0 + 4
+    geo_ok = 0 + 1
+    jmp L_GROW_MAX
+
+L_GROW_DOUBLE:
+    EXPAND NUM_U64_CHECKED_ADD geo_ok, cand, cap, cap
+    br geo_ok -> L_GROW_MAX, L_GROW_CAP_OVERFLOW
+
+L_GROW_CAP_OVERFLOW:
+    panic(1216)
+
+L_GROW_MAX:
+    geo_wins = ugt cand, needed
+    br geo_wins -> L_CAP_GEO, L_CAP_NEEDED
+
+L_CAP_GEO:
+    new_cap = cand + 0
+    jmp L_GROW_ALLOC
+
+L_CAP_NEEDED:
+    new_cap = needed + 0
+    jmp L_GROW_ALLOC
+
+L_GROW_ALLOC:
+    old_buf = take vec+Vec_ptr
+    EXPAND NUM_U64_CHECKED_MUL new_bytes_ok, new_bytes, new_cap, elem_size
+    br new_bytes_ok -> L_REALLOC, L_BYTES_OVERFLOW
+
+L_BYTES_OVERFLOW:
+    panic(1217)
+
+L_REALLOC:
+    // Vec fix line, commit 1: growth is realloc (see sa_vec_push).
+    new_buf = call @sa_mem_realloc(^old_buf, new_bytes)
+    store vec+Vec_ptr, new_buf as ptr
+    store vec+Vec_cap, new_cap as u64
+    !new_bytes_ok
+    !new_bytes
+    ^new_buf
+    !geo_wins
+    !new_cap
+    !cand
+    !geo_ok
+    !cap_is_zero
+    !has_room
+    !needed
+    !needed_ok
+    !cap
+    !len
+    !elem_size
+    !min_additional
+    return vec
+
+L_DONE:
+    !has_room
+    !needed
+    !needed_ok
+    !cap
+    !len
+    !elem_size
+    !min_additional
+    return vec
+
+// Bulk append from a raw element image (Class-A batch,
+// GAP-BULKAPPEND): appends count elements whose image at src_ptr
+// uses the same elem_size stride as the Vec's own slots, in a
+// single memcpy-bound copy (@sa_mem_copy_nonoverlapping; the
+// byte-loop @sa_mem_copy cannot meet the bulk rate on compiled
+// backends). Growth, when needed,
+// is the geometric sequence of sa_vec_reserve_grow. The appended
+// range is written in full by the copy; nothing uninitialized is
+// exposed. src_ptr must not point into vec's own buffer (use
+// sa_vec_extend_vec for Vec sources, which rejects self-append).
+@export sa_vec_extend(^vec: ptr, src_ptr: ptr, count: u64, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    count_zero = count == 0
+    br count_zero -> L_DONE, L_CHECK
+
+L_CHECK:
+    len = load vec+Vec_len as u64
+    cap = load vec+Vec_cap as u64
+    EXPAND NUM_U64_CHECKED_ADD needed_ok, needed, len, count
+    br needed_ok -> L_NEED_OK, L_OVERFLOW
+
+L_OVERFLOW:
+    panic(1219)
+
+L_NEED_OK:
+    has_room = uge cap, needed
+    br has_room -> L_COPY, L_REALLOC
+
+L_REALLOC:
+    cap_is_zero = cap == 0
+    br cap_is_zero -> L_FROM_ZERO, L_DOUBLE
+
+L_FROM_ZERO:
+    cand = 0 + 4
+    geo_ok = 0 + 1
+    jmp L_MAX
+
+L_DOUBLE:
+    EXPAND NUM_U64_CHECKED_ADD geo_ok, cand, cap, cap
+    br geo_ok -> L_MAX, L_CAP_OVERFLOW
+
+L_CAP_OVERFLOW:
+    panic(1220)
+
+L_MAX:
+    geo_wins = ugt cand, needed
+    br geo_wins -> L_CAP_GEO, L_CAP_NEEDED
+
+L_CAP_GEO:
+    new_cap = cand + 0
+    jmp L_ALLOC
+
+L_CAP_NEEDED:
+    new_cap = needed + 0
+    jmp L_ALLOC
+
+L_ALLOC:
+    old_buf = take vec+Vec_ptr
+    EXPAND NUM_U64_CHECKED_MUL new_bytes_ok, new_bytes, new_cap, elem_size
+    br new_bytes_ok -> L_ALLOC_NEW, L_BYTES_OVERFLOW
+
+L_BYTES_OVERFLOW:
+    panic(1221)
+
+L_ALLOC_NEW:
+    new_buf = alloc new_bytes
+    EXPAND NUM_U64_CHECKED_MUL copy_old_ok, copy_old_bytes, len, elem_size
+    br copy_old_ok -> L_COPY_OLD, L_COPY_OLD_OVERFLOW
+
+L_COPY_OLD_OVERFLOW:
+    panic(1222)
+
+L_COPY_OLD:
+    call @sa_mem_copy_nonoverlapping(&new_buf, &old_buf, copy_old_bytes)
+    store vec+Vec_ptr, new_buf as ptr
+    store vec+Vec_cap, new_cap as u64
+    !copy_old_ok
+    !copy_old_bytes
+    !new_bytes_ok
+    !new_bytes
+    call @sa_mem_free(^old_buf)
+    ^new_buf
+    !geo_wins
+    !new_cap
+    !cand
+    !geo_ok
+    !cap_is_zero
+
+L_COPY:
+    dst_buf = load vec+Vec_ptr as ptr
+    EXPAND NUM_U64_CHECKED_MUL dst_off_ok, dst_off, len, elem_size
+    br dst_off_ok -> L_COPY_ADD_SIZE, L_DST_OVERFLOW
+
+L_DST_OVERFLOW:
+    panic(1223)
+
+L_COPY_ADD_SIZE:
+    dst_ptr = ptr_add dst_buf, dst_off
+    EXPAND NUM_U64_CHECKED_MUL add_bytes_ok, add_bytes, count, elem_size
+    br add_bytes_ok -> L_COPY_ADD, L_ADD_OVERFLOW
+
+L_ADD_OVERFLOW:
+    panic(1224)
+
+L_COPY_ADD:
+    call @sa_mem_copy_nonoverlapping(&dst_ptr, &src_ptr, add_bytes)
+    store vec+Vec_len, needed as u64
+    !add_bytes_ok
+    !add_bytes
+    !dst_ptr
+    !dst_off_ok
+    !dst_off
+    !dst_buf
+    !has_room
+    !needed
+    !needed_ok
+    !cap
+    !len
+    !count_zero
+    !count
+    !elem_size
+    !src_ptr
+    return vec
+
+L_DONE:
+    !count_zero
+    !count
+    !elem_size
+    !src_ptr
+    return vec
+
+// Bulk append of another Vec's elements (Class-A batch,
+// GAP-BULKAPPEND). Self-append (dst and src are the same handle)
+// is rejected loudly with panic(1225): growth could reallocate the
+// shared buffer mid-copy and corrupt the source image. Distinct
+// handles never share a buffer under the ownership discipline, so
+// the handle identity check is the whole aliasing story.
+@export sa_vec_extend_vec(^vec: ptr, &src_vec: ptr, elem_size: u64) -> ^ptr:
+L_ENTRY:
+    same = vec == src_vec
+
+    if same {
+      panic(1225)
+
+    }
+    src_ptr = load src_vec+Vec_ptr as ptr
+    count = load src_vec+Vec_len as u64
+    vec = call @sa_vec_extend(^vec, src_ptr, count, elem_size)
+    !src_ptr
+    !count
+    !same
+    !elem_size
+    !src_vec
+    return vec
+
+@extern sa_mem_free(^ptr: ptr) -> void
+
+@export sa_vec_free(^vec: ptr) -> void:
+    inner_ptr = take vec+Vec_ptr
+    call @sa_mem_free(^inner_ptr)
+    call @sa_mem_free(^vec)
+    return
+
