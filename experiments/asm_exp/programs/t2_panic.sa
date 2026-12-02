@@ -1,0 +1,12 @@
+// T2 extra form: panic(code) terminates with the given exit code.
+// Expected: stdout "P", exit code 77.
+
+@import "sa_std/io/print.sai"
+
+@const P = utf8:"P"
+
+@main() -> i32:
+L_ENTRY:
+    call @sa_print_bytes(&P, 1)
+    panic(77)
+    return 0

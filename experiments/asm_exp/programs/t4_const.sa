@@ -1,0 +1,39 @@
+// T4 form: @const literal kinds from common/const_decl.zig (5 kinds).
+// Already supported: utf8 / vtable. Added here: struct{hex:\xNN},
+// repeat:N of 0xXX, bare hex:\xNN, and a numeric @const fallback.
+// Instances: demos/rosetta/29_const_data/main.sa:3, docs/whitepaper.md:147.
+// Expected stdout: 6,0,42,
+// Expected exit code: 0.
+
+@import "sa_std/io/print.sai"
+
+@const VALUES = struct { a: 4 = hex:\x01\x00\x00\x00, b: 4 = hex:\x02\x00\x00\x00, c: 4 = hex:\x03\x00\x00\x00 }
+@const ZEROS = repeat:8 of 0x00
+@const RAW = hex:\x2a\x00\x00\x00
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    v = &VALUES
+    a = load v+0 as i32
+    b = load v+4 as i32
+    c = load v+8 as i32
+    s = add a, b
+    t = add s, c
+    call @show(t)
+    z = &ZEROS
+    q = load z+0 as i64
+    call @show(q)
+    r = &RAW
+    w = load r+0 as i32
+    call @show(w)
+    call @sa_print_bytes(&NL, 1)
+    return 0

@@ -1,0 +1,47 @@
+// Reconstructed std_test corpus for T2 "vtable @const" gate.
+// VTable declarations mirror tests/unit_test_arc_barrier123.sa; the body is
+// reduced to the emitter's supported subset (see RESULT.md "覆盖子集").
+// Expected: stdout "3\n", exit code 3 (release count = 3).
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SLA_FNPTR_VT_barrier_worker = vtable { call = @sla__barrier_worker }
+@const SLA_FNPTR_VT_barrier_release_count = vtable { call = @sla__barrier_release_count }
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@sla__barrier_worker(^barrier: ptr) -> i32:
+L_ENTRY:
+    tmp_0 = add 1, 1
+    tmp_1 = add tmp_0, 1
+    EXPAND ARC_GET tmp_2, barrier
+    !tmp_2
+    !tmp_0
+    %tmp_3 = add tmp_1, 0
+    !%tmp_3
+    !barrier
+    return tmp_1
+
+@sla__barrier_release_count() -> i32:
+L_ENTRY:
+    count = call @sla__barrier_worker(0)
+    return count
+
+@main() -> i32:
+L_ENTRY:
+    result = call @sla__barrier_release_count()
+    call @sa_print_i64(result)
+    call @sa_print_bytes(&%NL, 1)
+    return result

@@ -2,6 +2,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sio = @import("sio");
 const pkg_resolver = @import("../pkg/resolver.zig");
+const tree_digest_cache = @import("../pkg/tree_digest_cache.zig");
 const cacheBytes = @import("cache.zig").cacheBytes;
 const cacheCompilerVersion = @import("cache.zig").cacheCompilerVersion;
 const cacheKeyNormalizedPath = @import("cache.zig").cacheKeyNormalizedPath;
@@ -151,6 +152,23 @@ pub fn stdTreeStatLessThan(_: void, a: SourceTreeFileStat, b: SourceTreeFileStat
     return std.mem.order(u8, a.path, b.path) == .lt;
 }
 
+/// Borrowed fingerprint view of a std-tree file list, for the disk cache
+/// (Knife-2 option C). Paths are borrowed from `files`; the caller keeps
+/// them alive until the digest is returned. Allocation failure is an
+/// error — the caller catches it, skips the disk cache and computes
+/// plainly, so the cache never fails a build.
+fn diskStatsFromFiles(allocator: std.mem.Allocator, files: []const SourceTreeFileStat) ![]tree_digest_cache.TreeDigestFileStat {
+    const stats = try allocator.alloc(tree_digest_cache.TreeDigestFileStat, files.len);
+    for (files, 0..) |file, i| {
+        stats[i] = .{
+            .path = file.path,
+            .mtime_ns = file.mtime.toNanoseconds(),
+            .size = file.size,
+        };
+    }
+    return stats;
+}
+
 /// Content digest of the std source tree at std_root, or null when the
 /// tree is absent/empty (callers then feed nothing, mirroring the old
 /// missing-archive behavior). Memoized per process: a memo entry is
@@ -189,16 +207,37 @@ pub fn stdTreeDigest(allocator: std.mem.Allocator, std_root: []const u8) !?[32]u
         }
     }
 
-    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
-    for (files.items) |file| {
-        const full_path = try std.fs.path.join(allocator, &.{ root_real, file.path });
-        defer allocator.free(full_path);
-        cacheBytes(&hasher, file.path);
-        try hashFileContentsInto(&hasher, full_path);
-        hasher.update(&[_]u8{0});
-    }
+    // Knife-2 option C: disk cache. The fingerprint is the same file list
+    // the memo above validates against (sorted relative paths + mtime +
+    // size), so a disk hit is exactly as trustworthy as a memo hit; the
+    // memo stays as the in-process fast path. A corrupt / half-written /
+    // fingerprint-mismatched entry is a miss, never an error; a failed
+    // disk-cache allocation skips the disk layer and computes plainly.
+    const disk_stats: ?[]tree_digest_cache.TreeDigestFileStat = diskStatsFromFiles(allocator, files.items) catch null;
+    defer if (disk_stats) |stats| allocator.free(stats);
+
     var digest: [32]u8 = undefined;
-    hasher.final(&digest);
+    var disk_hit = false;
+    if (disk_stats) |stats| {
+        if (tree_digest_cache.treeDigestDiskLookup(allocator, tree_digest_cache.tree_digest_namespace_std, root_real, stats)) |cached| {
+            digest = cached;
+            disk_hit = true;
+        }
+    }
+    if (!disk_hit) {
+        var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+        for (files.items) |file| {
+            const full_path = try std.fs.path.join(allocator, &.{ root_real, file.path });
+            defer allocator.free(full_path);
+            cacheBytes(&hasher, file.path);
+            try hashFileContentsInto(&hasher, full_path);
+            hasher.update(&[_]u8{0});
+        }
+        hasher.final(&digest);
+        if (disk_stats) |stats| {
+            tree_digest_cache.treeDigestDiskStore(allocator, tree_digest_cache.tree_digest_namespace_std, root_real, stats, digest);
+        }
+    }
 
     {
         lockStdTreeDigestCache();

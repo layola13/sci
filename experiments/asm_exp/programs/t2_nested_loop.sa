@@ -1,0 +1,58 @@
+// T2 form: nested loops (two stack-resident counters, branch + jmp back-edge).
+// sum over i=1..3, j=1..4 of i*j = 6*10 = 60.
+// Expected: stdout "60\n", exit code 60.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    j_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store sum_slot+0, 0 as i64
+    jmp L_OUTER_COND
+L_OUTER_COND:
+    i = load i_slot+0 as i64
+    o_more = sle i, 3
+    br o_more -> L_OUTER_BODY, L_DONE
+L_OUTER_BODY:
+    store j_slot+0, 1 as i64
+    jmp L_INNER_COND
+L_INNER_COND:
+    j = load j_slot+0 as i64
+    i_more = sle j, 4
+    br i_more -> L_INNER_BODY, L_OUTER_NEXT
+L_INNER_BODY:
+    j = load j_slot+0 as i64
+    i = load i_slot+0 as i64
+    prod = mul i, j
+    sum = load sum_slot+0 as i64
+    sum_next = add sum, prod
+    store sum_slot+0, sum_next as i64
+    j_next = add j, 1
+    store j_slot+0, j_next as i64
+    jmp L_INNER_COND
+L_OUTER_NEXT:
+    i_next = add i, 1
+    store i_slot+0, i_next as i64
+    jmp L_OUTER_COND
+L_DONE:
+    total = load sum_slot+0 as i64
+    call @sa_print_i64(total)
+    call @sa_print_bytes(&NL, 1)
+    return total

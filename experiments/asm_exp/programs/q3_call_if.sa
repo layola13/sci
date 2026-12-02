@@ -1,0 +1,36 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@add(a: i64, b: i64) -> i64:
+L_ENTRY:
+    r = add a, b
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    x = call @add(20, 22)
+    cond = sgt x, 40
+    br cond -> L_TRUE, L_FALSE
+L_TRUE:
+    call @sa_print_i64(x)
+    call @sa_print_bytes(&NL, 1)
+    !cond
+    !x
+    return 11
+L_FALSE:
+    !cond
+    !x
+    return 22

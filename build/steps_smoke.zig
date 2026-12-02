@@ -117,6 +117,19 @@ pub fn buildSmokeTests(ctx: *BuildCtx) void {
     const pkg_core_test_step = b.step("pkg-core-test", "Run package core module tests");
     pkg_core_test_step.dependOn(&run_pkg_core_tests.step);
 
+    // asm backend unit tests: emit_x86 has no LLVM/C++ dependency, so this
+    // step is intentionally NOT attached to the default `test` step.
+    const asm_tests_module = b.createModule(.{
+        .root_source_file = b.path("src/emit_x86/mod.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const asm_tests = b.addTest(.{ .root_module = asm_tests_module });
+    const run_asm_tests = b.addRunArtifact(asm_tests);
+    run_asm_tests.setCwd(repo_root_lazy);
+    const asm_test_step = b.step("asm-backend-test", "Run x86 asm emitter unit tests (no LLVM)");
+    asm_test_step.dependOn(&run_asm_tests.step);
+
     const pkg_sum_perf_tests_module = b.createModule(.{
         .root_source_file = b.path("src/pkg/sum_perf_test.zig"),
         .target = target,

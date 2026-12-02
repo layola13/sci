@@ -1,0 +1,21 @@
+// T2 extra form: br_null v -> L_NULL, L_NONNULL.
+// Expected: stdout "BN\n", exit code 0.
+
+@import "sa_std/io/print.sai"
+
+@const OUT = utf8:"BN\n"
+
+@main() -> i32:
+L_ENTRY:
+    zero = 0 as i64
+    br_null zero -> L_ISNULL, L_FAIL0
+L_ISNULL:
+    one = 1 as i64
+    br_null one -> L_FAIL1, L_DONE
+L_FAIL0:
+    panic(1)
+L_FAIL1:
+    panic(2)
+L_DONE:
+    call @sa_print_bytes(&OUT, 3)
+    return 0

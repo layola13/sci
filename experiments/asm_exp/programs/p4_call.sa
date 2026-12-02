@@ -1,0 +1,9 @@
+@twice(x: i64) -> i64:
+L_ENTRY:
+    y = add x, x
+    return y
+
+@main() -> i32:
+L_ENTRY:
+    r = call @twice(21)
+    return r

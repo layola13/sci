@@ -1,0 +1,58 @@
+// T2 extra family: atomic_load / atomic_store / atomic_rmw_* / cmpxchg.
+// Single-thread semantics: RMW returns the previous value; cmpxchg returns
+// (observed value, success flag).
+// Expected stdout: 10,10,15,12,8,9,10,7,1,99,0,99,
+// Expected exit code: 99.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 32
+    atomic_store s+0, 10 as i64 seq_cst
+    v = atomic_load s+0 as i64 acquire
+    o1 = atomic_rmw_add s+0, 5 as i64 acq_rel
+    o2 = atomic_rmw_sub s+0, 3 as i64 acq_rel
+    o3 = atomic_rmw_and s+0, 10 as i64 acq_rel
+    o4 = atomic_rmw_or s+0, 1 as i64 acq_rel
+    o5 = atomic_rmw_xor s+0, 3 as i64 acq_rel
+    o6 = atomic_rmw_xchg s+0, 7 as i64 acq_rel
+    prev, ok = cmpxchg s+0, 7, 99 as i64 seq_cst seq_cst
+    prev2, ok2 = cmpxchg s+0, 7, 55 as i64 seq_cst seq_cst
+    final = atomic_load s+0 as i64 acquire
+    call @show(v)
+    call @show(o1)
+    call @show(o2)
+    call @show(o3)
+    call @show(o4)
+    call @show(o5)
+    call @show(o6)
+    call @show(prev)
+    call @show(ok)
+    call @show(prev2)
+    call @show(ok2)
+    call @show(final)
+    call @sa_print_bytes(&NL, 1)
+    return final

@@ -11,9 +11,10 @@ const isFunctionSigDeclared = @import("emitparsedline.zig").isFunctionSigDeclare
 const packageNamespacePrefix = @import("injectimportedfile.zig").packageNamespacePrefix;
 const readImportFile = @import("injectimportedfile.zig").readImportFile;
 
-
 pub fn clearImportSourceCacheForTest() void {
-    while (!importexpansion.import_source_cache_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    while (!importexpansion.import_source_cache_mutex.tryLock()) {
+        std.Thread.yield() catch {};
+    }
     defer importexpansion.import_source_cache_mutex.unlock();
     if (importexpansion.import_source_cache) |*cache| {
         var it = cache.iterator();
@@ -29,7 +30,9 @@ pub fn clearImportSourceCacheForTest() void {
 }
 
 fn importSourceCacheHasEntryPathForTest(path: []const u8) bool {
-    while (!importexpansion.import_source_cache_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    while (!importexpansion.import_source_cache_mutex.tryLock()) {
+        std.Thread.yield() catch {};
+    }
     defer importexpansion.import_source_cache_mutex.unlock();
     const cache = if (importexpansion.import_source_cache) |*cache| cache else return false;
     var it = cache.iterator();
@@ -40,7 +43,9 @@ fn importSourceCacheHasEntryPathForTest(path: []const u8) bool {
 }
 
 pub fn clearExpandedImportCacheForTest() void {
-    while (!importexpansion.expanded_import_cache_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    while (!importexpansion.expanded_import_cache_mutex.tryLock()) {
+        std.Thread.yield() catch {};
+    }
     defer importexpansion.expanded_import_cache_mutex.unlock();
     if (importexpansion.expanded_import_cache) |*cache| {
         var it = cache.iterator();
@@ -55,6 +60,8 @@ pub fn clearExpandedImportCacheForTest() void {
     importexpansion.test_expanded_import_cache_max_entries = null;
     importexpansion.test_expanded_import_cache_hits = 0;
     importexpansion.test_expanded_import_cache_stores = 0;
+    importexpansion.test_expanded_import_disk_hits = 0;
+    importexpansion.test_expanded_import_disk_stores = 0;
 }
 
 test "expanded import cache reuses expanded std fragments across flatten calls" {
@@ -628,4 +635,510 @@ test "flattenFile rejects import cycles" {
     defer std.testing.allocator.free(source_path);
 
     try std.testing.expectError(error.ImportCycle, flattenFile(std.testing.allocator, source_path, source));
+}
+
+// --- Persistent expanded-import cache tests (口径② a 片) ------------------
+// The disk dir is pointed at a fresh tmp subdir per test via
+// SA_STD_FLATTEN_CACHE_DIR and restored afterwards, so no test touches
+// the real ~/.cache and no two tests share disk state.
+
+const buildExpandedImportDiskKey = @import("importexpansion.zig").buildExpandedImportDiskKey;
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+extern "c" fn utimensat(dirfd: c_int, pathname: [*:0]const u8, times: ?[*]const DiskTestTimespec, flags: c_int) c_int;
+
+const DiskTestTimespec = extern struct { sec: i64, nsec: i64 };
+
+fn setDiskCacheDirForTest(dir: []const u8) !?[]u8 {
+    const old = sio.getEnvVarOwned(std.testing.allocator, "SA_STD_FLATTEN_CACHE_DIR") catch |err| switch (err) {
+        error.EnvironmentVariableNotFound => null,
+        else => return err,
+    };
+    const name_z = try std.testing.allocator.dupeSentinel(u8, "SA_STD_FLATTEN_CACHE_DIR", 0);
+    defer std.testing.allocator.free(name_z);
+    const value_z = try std.testing.allocator.dupeSentinel(u8, dir, 0);
+    defer std.testing.allocator.free(value_z);
+    if (setenv(name_z, value_z, 1) != 0) return error.SetEnvFailed;
+    return old;
+}
+
+fn restoreDiskCacheDirForTest(old: ?[]u8) void {
+    const name_z = std.testing.allocator.dupeSentinel(u8, "SA_STD_FLATTEN_CACHE_DIR", 0) catch return;
+    defer std.testing.allocator.free(name_z);
+    if (old) |value| {
+        const value_z = std.testing.allocator.dupeSentinel(u8, value, 0) catch return;
+        defer std.testing.allocator.free(value_z);
+        _ = setenv(name_z, value_z, 1);
+        std.testing.allocator.free(value);
+    } else {
+        _ = unsetenv(name_z);
+    }
+}
+
+fn countExpandedDiskFiles(tdir: sio.Dir) usize {
+    var dir = tdir.openDir("disk-cache/expanded", .{ .iterate = true }) catch return 0;
+    defer dir.close();
+    var count: usize = 0;
+    var iter = dir.iterate();
+    while (iter.next() catch null) |entry| {
+        if (entry.kind == .file) count += 1;
+    }
+    return count;
+}
+
+fn firstExpandedDiskFileName(tdir: sio.Dir) !?[]u8 {
+    var dir = tdir.openDir("disk-cache/expanded", .{ .iterate = true }) catch return null;
+    defer dir.close();
+    var iter = dir.iterate();
+    while (iter.next() catch null) |entry| {
+        if (entry.kind == .file) return try std.testing.allocator.dupe(u8, entry.name);
+    }
+    return null;
+}
+
+test "expanded import disk key is deterministic and field-sensitive" {
+    const k1 = buildExpandedImportDiskKey("mem-key", null, "v1");
+    const k2 = buildExpandedImportDiskKey("mem-key", null, "v1");
+    try std.testing.expect(std.mem.eql(u8, &k1, &k2));
+    try std.testing.expect(!std.mem.eql(u8, &k1, &buildExpandedImportDiskKey("other-key", null, "v1")));
+    try std.testing.expect(!std.mem.eql(u8, &k1, &buildExpandedImportDiskKey("mem-key", "pkg:example", "v1")));
+    try std.testing.expect(!std.mem.eql(u8, &k1, &buildExpandedImportDiskKey("mem-key", null, "v2")));
+}
+
+test "expanded import disk cache replays after the memory cache is cleared" {
+    clearImportSourceCacheForTest();
+    defer clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    defer clearExpandedImportCacheForTest();
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+
+    const tmp_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_root);
+    const cache_dir = try std.fmt.allocPrint(std.testing.allocator, "{s}/disk-cache", .{tmp_root});
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setDiskCacheDirForTest(cache_dir);
+    defer restoreDiskCacheDirForTest(old_env);
+
+    try tdir.makePath("sa_std/core");
+    {
+        var file = try tdir.createFile("sa_std/core/cache_disk.sai", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll("#def EXPANDED_CACHE_VALUE = 7\n");
+    }
+    {
+        var file = try tdir.createFile("main_a.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@import "sa_std/core/cache_disk.sai"
+            \\@main() -> i32:
+            \\return EXPANDED_CACHE_VALUE
+            \\
+        );
+    }
+    {
+        var file = try tdir.createFile("main_b.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@import "sa_std/core/cache_disk.sai"
+            \\@main() -> i32:
+            \\return EXPANDED_CACHE_VALUE
+            \\
+        );
+    }
+
+    const project_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(project_root);
+    const std_root = try tdir.realpathAlloc(std.testing.allocator, "sa_std");
+    defer std.testing.allocator.free(std_root);
+    const resolve_ctx = ResolveContext{ .options = .{ .project_root = project_root, .std_root = std_root } };
+
+    const source_a = try tdir.readFileAlloc(std.testing.allocator, "main_a.sa", 4096);
+    defer std.testing.allocator.free(source_a);
+    const source_path_a = try tdir.realpathAlloc(std.testing.allocator, "main_a.sa");
+    defer std.testing.allocator.free(source_path_a);
+    var first = try flattenFileWithPackages(std.testing.allocator, source_path_a, source_a, resolve_ctx);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expect(importexpansion.test_expanded_import_cache_stores > 0);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_stores > 0);
+    try std.testing.expectEqual(@as(usize, 1), countExpandedDiskFiles(tdir));
+
+    // Drop only the memory caches: the second flatten must hit disk.
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    const source_b = try tdir.readFileAlloc(std.testing.allocator, "main_b.sa", 4096);
+    defer std.testing.allocator.free(source_b);
+    const source_path_b = try tdir.realpathAlloc(std.testing.allocator, "main_b.sa");
+    defer std.testing.allocator.free(source_path_b);
+    var second = try flattenFileWithPackages(std.testing.allocator, source_path_b, source_b, resolve_ctx);
+    defer second.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), importexpansion.test_expanded_import_cache_hits);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_hits > 0);
+    try std.testing.expectEqual(first.instructions.len, second.instructions.len);
+    try std.testing.expectEqualStrings("7", second.def_dict.get("EXPANDED_CACHE_VALUE").?);
+}
+
+test "expanded import disk cache misses when a dependency changes even if its mtime is restored" {
+    clearImportSourceCacheForTest();
+    defer clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    defer clearExpandedImportCacheForTest();
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+
+    const tmp_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_root);
+    const cache_dir = try std.fmt.allocPrint(std.testing.allocator, "{s}/disk-cache", .{tmp_root});
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setDiskCacheDirForTest(cache_dir);
+    defer restoreDiskCacheDirForTest(old_env);
+
+    try tdir.makePath("sa_std/core");
+    {
+        var file = try tdir.createFile("sa_std/core/cache_mutable_disk.sai", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll("#def EXPANDED_CACHE_VALUE = 7\n");
+    }
+    const main_source =
+        \\@import "sa_std/core/cache_mutable_disk.sai"
+        \\@main() -> i32:
+        \\return EXPANDED_CACHE_VALUE
+        \\
+    ;
+    {
+        var file = try tdir.createFile("main_a.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(main_source);
+    }
+    {
+        var file = try tdir.createFile("main_b.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(main_source);
+    }
+
+    const project_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(project_root);
+    const std_root = try tdir.realpathAlloc(std.testing.allocator, "sa_std");
+    defer std.testing.allocator.free(std_root);
+    const resolve_ctx = ResolveContext{ .options = .{ .project_root = project_root, .std_root = std_root } };
+
+    const source_a = try tdir.readFileAlloc(std.testing.allocator, "main_a.sa", 4096);
+    defer std.testing.allocator.free(source_a);
+    const source_path_a = try tdir.realpathAlloc(std.testing.allocator, "main_a.sa");
+    defer std.testing.allocator.free(source_path_a);
+    var first = try flattenFileWithPackages(std.testing.allocator, source_path_a, source_a, resolve_ctx);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("7", first.def_dict.get("EXPANDED_CACHE_VALUE").?);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_stores > 0);
+
+    // Change the dependency to same-length different content, then
+    // restore its mtime to the stored value: the stat fast screen
+    // passes, so only the content hash can catch this.
+    const dep_stat = try tdir.statFile("sa_std/core/cache_mutable_disk.sai");
+    const orig_mtime_ns = dep_stat.mtime.toNanoseconds();
+    {
+        var file = try tdir.createFile("sa_std/core/cache_mutable_disk.sai", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll("#def EXPANDED_CACHE_VALUE = 8\n");
+    }
+    const dep_abs = try tdir.realpathAlloc(std.testing.allocator, "sa_std/core/cache_mutable_disk.sai");
+    defer std.testing.allocator.free(dep_abs);
+    const dep_abs_z = try std.testing.allocator.dupeSentinel(u8, dep_abs, 0);
+    defer std.testing.allocator.free(dep_abs_z);
+    const sec: i64 = @intCast(@divFloor(orig_mtime_ns, 1_000_000_000));
+    const nsec: i64 = @intCast(@mod(orig_mtime_ns, 1_000_000_000));
+    const times = [_]DiskTestTimespec{
+        .{ .sec = sec, .nsec = nsec },
+        .{ .sec = sec, .nsec = nsec },
+    };
+    try std.testing.expectEqual(@as(c_int, 0), utimensat(-100, dep_abs_z, &times, 0));
+    const dep_stat_after = try tdir.statFile("sa_std/core/cache_mutable_disk.sai");
+    try std.testing.expectEqual(orig_mtime_ns, dep_stat_after.mtime.toNanoseconds());
+
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    const source_b = try tdir.readFileAlloc(std.testing.allocator, "main_b.sa", 4096);
+    defer std.testing.allocator.free(source_b);
+    const source_path_b = try tdir.realpathAlloc(std.testing.allocator, "main_b.sa");
+    defer std.testing.allocator.free(source_path_b);
+    var second = try flattenFileWithPackages(std.testing.allocator, source_path_b, source_b, resolve_ctx);
+    defer second.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), importexpansion.test_expanded_import_disk_hits);
+    try std.testing.expectEqualStrings("8", second.def_dict.get("EXPANDED_CACHE_VALUE").?);
+}
+
+test "expanded import disk cache treats a truncated entry as a miss, not a crash" {
+    clearImportSourceCacheForTest();
+    defer clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    defer clearExpandedImportCacheForTest();
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+
+    const tmp_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_root);
+    const cache_dir = try std.fmt.allocPrint(std.testing.allocator, "{s}/disk-cache", .{tmp_root});
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setDiskCacheDirForTest(cache_dir);
+    defer restoreDiskCacheDirForTest(old_env);
+
+    try tdir.makePath("sa_std/core");
+    {
+        var file = try tdir.createFile("sa_std/core/cache_trunc.sai", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll("#def EXPANDED_CACHE_VALUE = 7\n");
+    }
+    {
+        var file = try tdir.createFile("main_a.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@import "sa_std/core/cache_trunc.sai"
+            \\@main() -> i32:
+            \\return EXPANDED_CACHE_VALUE
+            \\
+        );
+    }
+    {
+        var file = try tdir.createFile("main_b.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@import "sa_std/core/cache_trunc.sai"
+            \\@main() -> i32:
+            \\return EXPANDED_CACHE_VALUE
+            \\
+        );
+    }
+
+    const project_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(project_root);
+    const std_root = try tdir.realpathAlloc(std.testing.allocator, "sa_std");
+    defer std.testing.allocator.free(std_root);
+    const resolve_ctx = ResolveContext{ .options = .{ .project_root = project_root, .std_root = std_root } };
+
+    const source_a = try tdir.readFileAlloc(std.testing.allocator, "main_a.sa", 4096);
+    defer std.testing.allocator.free(source_a);
+    const source_path_a = try tdir.realpathAlloc(std.testing.allocator, "main_a.sa");
+    defer std.testing.allocator.free(source_path_a);
+    var first = try flattenFileWithPackages(std.testing.allocator, source_path_a, source_a, resolve_ctx);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_stores > 0);
+
+    // Truncate the stored entry to a few bytes of garbage.
+    const entry_name = try firstExpandedDiskFileName(tdir);
+    defer if (entry_name) |name| std.testing.allocator.free(name);
+    try std.testing.expect(entry_name != null);
+    const trunc_rel = try std.fmt.allocPrint(std.testing.allocator, "disk-cache/expanded/{s}", .{entry_name.?});
+    defer std.testing.allocator.free(trunc_rel);
+    {
+        var file = try tdir.createFile(trunc_rel, .{ .truncate = true });
+        defer file.close();
+        try file.writeAll("garbage");
+    }
+
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    const source_b = try tdir.readFileAlloc(std.testing.allocator, "main_b.sa", 4096);
+    defer std.testing.allocator.free(source_b);
+    const source_path_b = try tdir.realpathAlloc(std.testing.allocator, "main_b.sa");
+    defer std.testing.allocator.free(source_path_b);
+    var second = try flattenFileWithPackages(std.testing.allocator, source_path_b, source_b, resolve_ctx);
+    defer second.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), importexpansion.test_expanded_import_disk_hits);
+    try std.testing.expectEqualStrings("7", second.def_dict.get("EXPANDED_CACHE_VALUE").?);
+    // The corrupt entry was rejected (miss, no crash) and the fresh
+    // expansion was re-stored in its place as a valid entry.
+    try std.testing.expectEqual(@as(usize, 1), countExpandedDiskFiles(tdir));
+    const entry_name_after = try firstExpandedDiskFileName(tdir);
+    defer if (entry_name_after) |name| std.testing.allocator.free(name);
+    try std.testing.expect(entry_name_after != null);
+    const stored_rel = try std.fmt.allocPrint(std.testing.allocator, "disk-cache/expanded/{s}", .{entry_name_after.?});
+    defer std.testing.allocator.free(stored_rel);
+    const stored_bytes = try tdir.readFileAlloc(std.testing.allocator, stored_rel, 4096);
+    defer std.testing.allocator.free(stored_bytes);
+    try std.testing.expect(stored_bytes.len > 53);
+    try std.testing.expect(std.mem.startsWith(u8, stored_bytes, "SAEX1"));
+}
+
+test "expanded import disk cache round-trips a macro import" {
+    clearImportSourceCacheForTest();
+    defer clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    defer clearExpandedImportCacheForTest();
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+
+    const tmp_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_root);
+    const cache_dir = try std.fmt.allocPrint(std.testing.allocator, "{s}/disk-cache", .{tmp_root});
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setDiskCacheDirForTest(cache_dir);
+    defer restoreDiskCacheDirForTest(old_env);
+
+    try tdir.makePath("sa_std/core");
+    {
+        var file = try tdir.createFile("sa_std/core/dep_disk.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@dep_value() -> u64:
+            \\L_ENTRY:
+            \\    return 42
+            \\
+        );
+    }
+    {
+        var file = try tdir.createFile("sa_std/core/wrapper_disk.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@import "dep_disk.sa"
+            \\
+            \\[MACRO] WRAP_CALL %out
+            \\    %out = call @dep_value()
+            \\[END_MACRO]
+            \\
+        );
+    }
+    {
+        var file = try tdir.createFile("main_a.sa", .{ .truncate = true });
+        defer file.close();
+        // main_a imports only the wrapper: the nested dep import is
+        // fresh inside the wrapper fragment (not already seen), so the
+        // wrapper fragment stays cacheable and lands on disk under one
+        // key. Importing dep directly first would mark the wrapper
+        // fragment context-dependent and it would never be stored.
+        try file.writeAll(
+            \\@import "sa_std/core/wrapper_disk.sa"
+            \\@main() -> i32:
+            \\L_ENTRY:
+            \\    EXPAND WRAP_CALL value
+            \\    !value
+            \\    return 0
+            \\
+        );
+    }
+    {
+        var file = try tdir.createFile("main_b.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(
+            \\@import "sa_std/core/wrapper_disk.sa"
+            \\@main() -> i32:
+            \\L_ENTRY:
+            \\    EXPAND WRAP_CALL value
+            \\    !value
+            \\    return 0
+            \\
+        );
+    }
+
+    const project_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(project_root);
+    const std_root = try tdir.realpathAlloc(std.testing.allocator, "sa_std");
+    defer std.testing.allocator.free(std_root);
+    const resolve_ctx = ResolveContext{ .options = .{ .project_root = project_root, .std_root = std_root } };
+
+    const source_a = try tdir.readFileAlloc(std.testing.allocator, "main_a.sa", 4096);
+    defer std.testing.allocator.free(source_a);
+    const source_path_a = try tdir.realpathAlloc(std.testing.allocator, "main_a.sa");
+    defer std.testing.allocator.free(source_path_a);
+    var first = try flattenFileWithPackages(std.testing.allocator, source_path_a, source_a, resolve_ctx);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_stores > 0);
+
+    // Macro collection runs on the replayed text (flattenInternal
+    // collects macros after expansion), so a disk replay must still
+    // expand WRAP_CALL and see dep_value.
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    const source_b = try tdir.readFileAlloc(std.testing.allocator, "main_b.sa", 4096);
+    defer std.testing.allocator.free(source_b);
+    const source_path_b = try tdir.realpathAlloc(std.testing.allocator, "main_b.sa");
+    defer std.testing.allocator.free(source_path_b);
+    var second = try flattenFileWithPackages(std.testing.allocator, source_path_b, source_b, resolve_ctx);
+    defer second.deinit(std.testing.allocator);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_hits > 0);
+    var saw_dep = false;
+    for (second.function_sigs) |sig| {
+        if (std.mem.eql(u8, sig.name, "dep_value")) saw_dep = true;
+    }
+    try std.testing.expect(saw_dep);
+}
+
+test "expanded import disk cache misses when a sai sibling changes" {
+    clearImportSourceCacheForTest();
+    defer clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    defer clearExpandedImportCacheForTest();
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+
+    const tmp_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_root);
+    const cache_dir = try std.fmt.allocPrint(std.testing.allocator, "{s}/disk-cache", .{tmp_root});
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setDiskCacheDirForTest(cache_dir);
+    defer restoreDiskCacheDirForTest(old_env);
+
+    {
+        var sai = try tdir.createFile("db_disk.sai", .{ .truncate = true });
+        defer sai.close();
+        try sai.writeAll("@extern sa_db_tx_insert_rows(handle: ptr, &rows: ptr, rows_len: u64, row_count: u64, &out_info: ptr) -> u32\n");
+    }
+    {
+        var sal = try tdir.createFile("db_disk.sal", .{ .truncate = true });
+        defer sal.close();
+        try sal.writeAll("@import \"db_disk.sai\"\n");
+    }
+    {
+        var main = try tdir.createFile("main.sa", .{ .truncate = true });
+        defer main.close();
+        try main.writeAll(
+            \\@import "db_disk.sal"
+            \\
+            \\@main() -> i32:
+            \\L_ENTRY:
+            \\    rows = stack_alloc 8
+            \\    info = stack_alloc 32
+            \\    handle = stack_alloc 8
+            \\    store handle+0, 0 as ptr
+            \\    status = call @sa_db_tx_insert_rows(handle, &rows, 8, 1, &info)
+            \\    return status
+            \\
+        );
+    }
+
+    const project_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(project_root);
+    const resolve_ctx = ResolveContext{ .options = .{ .project_root = project_root } };
+    const source = try tdir.readFileAlloc(std.testing.allocator, "main.sa", 4096);
+    defer std.testing.allocator.free(source);
+    const source_path = try tdir.realpathAlloc(std.testing.allocator, "main.sa");
+    defer std.testing.allocator.free(source_path);
+
+    var first = try flattenFileWithPackages(std.testing.allocator, source_path, source, resolve_ctx);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expect(isFunctionSigDeclared(first.function_sigs, "sa_db_tx_insert_rows"));
+    try std.testing.expect(importexpansion.test_expanded_import_disk_stores > 0);
+
+    {
+        var sai = try tdir.createFile("db_disk.sai", .{ .truncate = true });
+        defer sai.close();
+        try sai.writeAll("@extern sa_db_tx_insert_rows(handle: ptr, &rows: ptr, rows_len: u64, row_count: u64, &out_info: ptr) -> u32\n@extern sa_db_other() -> i32\n");
+    }
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    var second = try flattenFileWithPackages(std.testing.allocator, source_path, source, resolve_ctx);
+    defer second.deinit(std.testing.allocator);
+    try std.testing.expectEqual(@as(usize, 0), importexpansion.test_expanded_import_disk_hits);
+    try std.testing.expect(isFunctionSigDeclared(second.function_sigs, "sa_db_tx_insert_rows"));
+    try std.testing.expect(isFunctionSigDeclared(second.function_sigs, "sa_db_other"));
 }

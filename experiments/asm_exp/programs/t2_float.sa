@@ -1,0 +1,60 @@
+// T2 extra family: f64 literals, fadd/fsub/fmul/fdiv/fneg, fcmp_*,
+// sitofp / fptosi. Float values are kept as 64-bit bit patterns in stack
+// slots; integer results are printed.
+// Expected stdout: 5,1,1,1,1,3,6,
+// Expected exit code: 9.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    a = fadd 1.5, 2.25
+    b = fsub 7.5, 2.0
+    c = fmul 1.5, 4.0
+    d = fdiv 7.5, 2.0
+    e = fneg a
+    three = sitofp 3 as f64
+    two = sitofp 2 as f64
+    q = fdiv three, two
+    eq1 = fcmp_eq a, d
+    lt1 = fcmp_lt e, a
+    gt1 = fcmp_gt c, b
+    i1 = fptosi b
+    i2 = fptosi q
+    ia = fptosi a
+    ic = fptosi c
+    call @show(i1)
+    call @show(i2)
+    call @show(eq1)
+    call @show(lt1)
+    call @show(gt1)
+    call @show(ia)
+    call @show(ic)
+    call @sa_print_bytes(&NL, 1)
+    s1 = add i1, i2
+    s2 = add s1, eq1
+    s3 = add s2, lt1
+    total = add s3, gt1
+    return total

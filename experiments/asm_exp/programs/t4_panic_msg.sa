@@ -1,0 +1,14 @@
+// T4 form: panic_msg(code, ptr, len) — trap with a caller-owned message.
+// Instances: sa_std/core/panic/panic.sa:6, sa_std/core/sa_core.sa:59.
+// Expected stdout: T4PANIC\n, exit code 73 (the later "NO" print is unreachable).
+
+@import "sa_std/io/print.sai"
+
+@const MSG = utf8:"T4PANIC\n"
+@const OK = utf8:"NO"
+
+@main() -> i32:
+L_ENTRY:
+    panic_msg(73, &MSG, 8)
+    call @sa_print_bytes(&OK, 2)
+    return 0

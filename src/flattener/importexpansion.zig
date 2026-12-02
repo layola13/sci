@@ -9,7 +9,6 @@ const declTargetFor = @import("injectimportedfile.zig").declTargetFor;
 const deinitOwnedSourceLines = @import("appendexpandedimportcachehit.zig").deinitOwnedSourceLines;
 const ModuleTable = @import("../module_loader/wiring.zig").ModuleTable;
 
-
 pub const max_expanded_instructions: usize = 10_000_000;
 const max_expanded_macro_lines: usize = 10_000_000;
 const max_macro_expansion_events: u64 = 10_000_000;
@@ -352,6 +351,8 @@ pub var expanded_import_cache_tick: u64 = 0;
 pub var test_expanded_import_cache_max_entries: ?usize = null;
 pub var test_expanded_import_cache_hits: usize = 0;
 pub var test_expanded_import_cache_stores: usize = 0;
+pub var test_expanded_import_disk_hits: usize = 0;
+pub var test_expanded_import_disk_stores: usize = 0;
 
 pub fn importSourceCacheMap() *std.StringHashMap(ImportSourceCacheEntry) {
     if (import_source_cache == null) {
@@ -445,6 +446,36 @@ pub fn buildImportSourceCacheKey(
     // of the key (entries remain stat-validated on top of the key).
     try appendCacheBytes(&out, declTargetFor(resolve_ctx).targetName());
     return try out.toOwnedSlice();
+}
+
+/// Disk key for the persistent expanded-import cache (口径② a 片):
+/// sha256("sa-expanded-import-v1" || compiler_version || mem_key ||
+/// package_identity_or_empty), hex-encoded. The memory key already
+/// carries base dir / import path / roots / flags / materialization
+/// target; the disk key adds the compiler version so a toolchain
+/// upgrade can never revive a stale expansion. Stack-only, zero
+/// allocation; the 0 bytes separate the variable-length fields
+/// (cacheBytes convention). The version is a parameter (rather than
+/// read inside) so tests can prove version sensitivity directly.
+/// Call sites only ever pass null for the package identity: the
+/// expanded cache is eligible only when every package identity is
+/// null (expandedImportCacheEligible), so the field is carried for
+/// future-proofing, not for a live dimension.
+pub fn buildExpandedImportDiskKey(
+    mem_key: []const u8,
+    package_identity: ?[]const u8,
+    compiler_version: []const u8,
+) [64]u8 {
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    hasher.update("sa-expanded-import-v1");
+    hasher.update(compiler_version);
+    hasher.update(&.{0});
+    hasher.update(mem_key);
+    hasher.update(&.{0});
+    if (package_identity) |identity| hasher.update(identity);
+    var out: [32]u8 = undefined;
+    hasher.final(&out);
+    return std.fmt.bytesToHex(out, .lower);
 }
 
 fn pathWithinRoot(path: []const u8, root: []const u8) bool {

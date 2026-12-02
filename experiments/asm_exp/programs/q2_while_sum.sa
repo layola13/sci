@@ -1,0 +1,39 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    more_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store sum_slot+0, 0 as i64
+    jmp L_COND
+L_COND:
+    i = load i_slot+0 as i64
+    sum = load sum_slot+0 as i64
+    more = sle i, 100
+    br more -> L_BODY, L_END
+L_BODY:
+    sum_next = add sum, i
+    i_next = add i, 1
+    store sum_slot+0, sum_next as i64
+    store i_slot+0, i_next as i64
+    jmp L_COND
+L_END:
+    call @sa_print_i64(sum)
+    call @sa_print_bytes(&NL, 1)
+    return sum

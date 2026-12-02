@@ -100,7 +100,7 @@ pub fn compileSourceForCheck(allocator: std.mem.Allocator, source_path: []const 
 
     const content_hash = incr_verify.hashInstructionsMode(flat.instructions, verifyModeByte(options.default_immutable));
     const verify_start = if (options.profile) std.Io.Clock.awake.now(sio.io()) else null;
-    if (!options.skip_verdict_cache and incr_verify.isVerified(content_hash)) {
+    if (!options.skip_verdict_cache and incr_verify.isVerified(content_hash, "check")) {
         // Verdict hit: build a trusted shell without re-running the referee.
         const trusted = try trustedSabVerifyOk(allocator, &flat);
         const verify_ns = if (verify_start) |start| elapsedNs(start) else 0;
@@ -118,7 +118,7 @@ pub fn compileSourceForCheck(allocator: std.mem.Allocator, source_path: []const 
     const verify_ns = if (verify_start) |start| elapsedNs(start) else 0;
     return switch (verified) {
         .ok => |ok| blk: {
-            incr_verify.recordVerified(content_hash);
+            incr_verify.recordVerified(content_hash, "check");
             // NOTE: no recordResultFromInstructions call here on purpose
             // (LINE-OPT-INCR-SNAPSHOT-FIX, R320 opt1_stop). The B-B result
             // snapshot it built is a write-only cache: hasResult has zero

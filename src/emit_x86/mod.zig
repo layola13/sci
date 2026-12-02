@@ -1,0 +1,2324 @@
+const std = @import("std");
+const encoder = @import("encoder.zig");
+
+pub const Buffer = encoder.Buffer;
+
+const Operand = union(enum) {
+    imm: i64,
+    float: f64,
+    variable: []const u8,
+    slot: struct { name: []const u8, off: i64 },
+    addr: []const u8,
+};
+
+const Func = struct {
+    name: []const u8,
+    /// `@export <name>` — this label must be visible to other link units.
+    exported: bool = false,
+    fallible: bool = false,
+    rmw_seq: usize = 0,
+    ui_seq: usize = 0,
+    params: std.array_list.Managed([]const u8),
+    body: std.array_list.Managed([]const u8),
+    var_offsets: std.StringHashMap(i64),
+    heap_vars: std.StringHashMap(void),
+    /// `tmp = stack_alloc <runtime expr>` variables whose frame size is not
+    /// known until run time (e.g. sa_std/core/slice/sort.sa:7 `elem_size`).
+    dyn_stack: std.StringHashMap([]const u8),
+    var_width: std.StringHashMap([]const u8),
+    next_offset: i64,
+
+    fn slotOffset(self: *Func, name: []const u8) i64 {
+        return self.var_offsets.get(name) orelse 0;
+    }
+
+    fn reserve(self: *Func, name: []const u8, size: i64) !i64 {
+        if (self.var_offsets.get(name)) |off| return off;
+        // Return the low address of the allocation: positive slot+off offsets
+        // (stack arrays) must stay inside the frame, below %rbp.
+        self.next_offset -= std.mem.alignForward(i64, size, 8);
+        try self.var_offsets.put(name, self.next_offset);
+        return self.next_offset;
+    }
+};
+
+fn firstWord(text: []const u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, text, ' ')) |i| return text[0..i];
+    return text;
+}
+
+fn isIdentChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '%' or c == '$';
+}
+
+fn stripComment(raw: []const u8) []const u8 {
+    const line = std.mem.trim(u8, raw, " \t\r");
+    // `//` inside a string literal is data, not a comment: real corpora use
+    // utf8:"http://host/path" and utf8:"foo//./bar" (rosetta 301, std_path).
+    var i: usize = 0;
+    var quoted = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (quoted) {
+            if (c == '\\' and i + 1 < line.len) {
+                i += 2;
+                continue;
+            }
+            if (c == '"') quoted = false;
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == '/' and i + 1 < line.len and line[i + 1] == '/') {
+            return std.mem.trimEnd(u8, line[0..i], " \t");
+        }
+        i += 1;
+    }
+    return line;
+}
+
+test "stripComment keeps // inside string literals and strips real comments" {
+    try std.testing.expectEqualStrings(
+        "@const URL = utf8:\"http://host/path\"",
+        stripComment("  @const URL = utf8:\"http://host/path\"  "),
+    );
+    try std.testing.expectEqualStrings(
+        "@const P = utf8:\"foo//./bar\"",
+        stripComment("@const P = utf8:\"foo//./bar\" // trailing"),
+    );
+    try std.testing.expectEqualStrings("a = add 1, 2", stripComment("  a = add 1, 2 // note"));
+    try std.testing.expectEqualStrings(
+        "@const E = utf8:\"a\\\"//b\"",
+        stripComment("@const E = utf8:\"a\\\"//b\" // note"),
+    );
+}
+
+/// InstKind.br is the bare token `br`; a word boundary is required so names
+/// like `bravo`, `brk`, `break_*`, `branch_*`, `broadcast_*` stay plain assigns.
+/// `br_null` is matched earlier and has '_' at position 2, so it is excluded.
+fn isBranch(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, "br")) return false;
+    return line.len == 2 or line[2] == ' ' or line[2] == '\t';
+}
+
+/// `@const NAME = ...` is a declaration; `@const_foo(...)` is a plain function
+/// name (rosetta 250/475, sa_std/tree_sitter). Require a word boundary.
+fn isConstDecl(line: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, "@const")) return false;
+    return line.len == 6 or line[6] == ' ' or line[6] == '\t';
+}
+
+fn isOwnershipMarker(line: []const u8) bool {
+    return line.len > 1 and (line[0] == '!' or line[0] == '^');
+}
+
+fn expandDest(line: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, line, "EXPAND")) return null;
+    const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+    if (rest.len == 0) return null;
+    const end = std.mem.indexOfScalar(u8, rest, ',') orelse rest.len;
+    const dest = std.mem.trim(u8, rest[0..end], " \t");
+    return if (dest.len > 0) dest else null;
+}
+
+fn isMacroDecl(line: []const u8) bool {
+    return std.mem.startsWith(u8, line, "[MACRO]") or std.mem.startsWith(u8, line, "[END_MACRO]");
+}
+
+fn plainName(name: []const u8) []const u8 {
+    if (name.len > 1 and (name[0] == '%' or name[0] == '@')) return name[1..];
+    return name;
+}
+
+fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_list.Managed([]const u8) {
+    var list = std.array_list.Managed([]const u8).init(allocator);
+    var it = std.mem.splitScalar(u8, text, ',');
+    while (it.next()) |part| {
+        const trimmed = std.mem.trim(u8, part, " \t");
+        if (trimmed.len != 0) try list.append(trimmed);
+    }
+    return list;
+}
+
+fn parseOperand(tok_in: []const u8) Operand {
+    var tok = std.mem.trim(u8, tok_in, " \t");
+    // Capability prefixes on call/param operands (ebnf_cn.md:23): ^move and
+    // *raw are bit copies in this backend; &borrow is handled below.
+    // Instances: sa_std/core/sa_core.sa:59 `panic_msg(103, *%msg_ptr, ...)`.
+    if (tok.len > 1 and (tok[0] == '^' or tok[0] == '*')) tok = std.mem.trim(u8, tok[1..], " \t");
+    if (tok.len == 0) return .{ .imm = 0 };
+    if (tok[0] == '&') return .{ .addr = plainName(std.mem.trim(u8, tok[1..], " \t")) };
+    if (std.mem.indexOfScalar(u8, tok, '+')) |plus| {
+        const name = std.mem.trim(u8, tok[0..plus], " \t");
+        const off = std.fmt.parseInt(i64, std.mem.trim(u8, tok[plus + 1 ..], " \t"), 10) catch 0;
+        return .{ .slot = .{ .name = name, .off = off } };
+    }
+    if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
+    // SA u64 literals above i64::max keep their full bit pattern.
+    if (std.fmt.parseInt(u64, tok, 10)) |value| return .{ .imm = @bitCast(value) } else |_| {}
+    if (std.mem.indexOfAny(u8, tok, ".eE") != null) {
+        if (std.fmt.parseFloat(f64, tok)) |value| return .{ .float = value } else |_| {}
+    }
+    return .{ .variable = tok };
+}
+
+/// Resolve `stack_alloc`/`alloc` size. Numeric literals arrive through #def
+/// expansion; this table covers sa_std .sal size constants that can still
+/// appear as bare symbols in a flattened .sa (slice.sal:1, hash.sal:1).
+/// A genuinely runtime-sized operand (e.g. `stack_alloc elem_size`) would
+/// need a dynamic frame, which the fixed-frame emitter cannot express
+/// (GAPS_T4.md E); it conservatively reserves one slot.
+fn stackAllocSize(text_in: []const u8) i64 {
+    const text = std.mem.trim(u8, text_in, " \t");
+    if (std.fmt.parseInt(i64, text, 10)) |n| return @max(n, 8) else |_| {}
+    const known = [_]struct { name: []const u8, size: i64 }{
+        .{ .name = "Slice_SIZE", .size = 16 },
+        .{ .name = "DefaultHasher_SIZE", .size = 8 },
+    };
+    for (known) |k| if (std.mem.eql(u8, text, k.name)) return k.size;
+    return 8;
+}
+
+fn isDynamicStackSize(text_in: []const u8) bool {
+    const text = std.mem.trim(u8, text_in, " \t");
+    if (std.fmt.parseInt(i64, text, 10)) |_| return false else |_| {}
+    return !std.mem.eql(u8, text, "Slice_SIZE") and !std.mem.eql(u8, text, "DefaultHasher_SIZE");
+}
+
+fn collectVarNames(func: *Func, raw: []const u8) !void {
+    const line = stripComment(raw);
+    if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
+    if (expandDest(line)) |dest| {
+        if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
+        return;
+    }
+    if (std.mem.startsWith(u8, line, "store ")) {
+        const rest = line[6..];
+        if (std.mem.indexOfScalar(u8, rest, ',')) |comma| {
+            const target = parseOperand(rest[0..comma]);
+            if (target == .slot) _ = try func.reserve(target.slot.name, 8);
+        }
+        return;
+    }
+    if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+        const dests = std.mem.trim(u8, line[0..eq], " \t");
+        const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        const stack_expr: ?[]const u8 = if (std.mem.startsWith(u8, rhs, "stack_alloc"))
+            std.mem.trim(u8, rhs["stack_alloc".len..], " \t")
+        else
+            null;
+        const dynamic = if (stack_expr) |e| isDynamicStackSize(e) else false;
+        var size: i64 = 8;
+        if (stack_expr) |e| size = stackAllocSize(e);
+        var dest_it = std.mem.splitScalar(u8, dests, ',');
+        while (dest_it.next()) |part| {
+            const dest = std.mem.trim(u8, part, " \t");
+            if (dest.len > 0 and isIdentChar(dest[0])) {
+                _ = try func.reserve(dest, size);
+                if (std.mem.startsWith(u8, rhs, "alloc ")) try func.heap_vars.put(dest, {});
+                if (dynamic) {
+                    // The slot holds the runtime pointer, not the bytes.
+                    try func.heap_vars.put(dest, {});
+                    try func.dyn_stack.put(dest, stack_expr.?);
+                }
+            }
+        }
+    }
+}
+
+/// `@test "quoted name"():` needs a stable GNU-as label. Keep identifier
+/// characters, map everything else to '_', and prefix a sequence number so
+/// several quoted test names cannot collide.
+fn declLabel(allocator: std.mem.Allocator, name: []const u8, seq: usize) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    for (name) |c| {
+        if (std.ascii.isAlphanumeric(c) or c == '_' or c == '$')
+            try out.append(c)
+        else
+            try out.append('_');
+    }
+    return try std.fmt.allocPrint(allocator, "sa_test_{d}_{s}", .{ seq, out.items });
+}
+
+fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
+    var funcs = std.array_list.Managed(Func).init(allocator);
+    var current: ?Func = null;
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, "@") and std.mem.endsWith(u8, line, ":")) {
+            if (current) |f| try funcs.append(f);
+            const paren = std.mem.indexOfScalar(u8, line, '(') orelse return error.BadFunctionHeader;
+            var head = std.mem.trim(u8, line[1..paren], " \t");
+            // Declaration-kind prefixes are not part of the symbol name
+            // (ebnf_cn.md:20-24). @extern without a trailing ':' is ignored.
+            const prefixes = [_][]const u8{ "export ", "ffi_wrapper ", "test ", "gpu ", "extern " };
+            var exported = false;
+            for (prefixes) |p| {
+                if (std.mem.startsWith(u8, head, p)) {
+                    exported = std.mem.eql(u8, p, "export ");
+                    head = std.mem.trim(u8, head[p.len..], " \t");
+                    break;
+                }
+            }
+            var name = head;
+            // Quoted test names may be preceded by modifiers (`should_panic`,
+            // `ignored`), so checking only name[0] for a quote misses them and
+            // leaks `should_panic "text"` straight into the GNU-as label slot.
+            var needs_label = false;
+            for (name) |c| {
+                if (!isIdentChar(c)) { needs_label = true; break; }
+            }
+            if (needs_label)
+                name = try declLabel(allocator, name, funcs.items.len);
+            var params = std.array_list.Managed([]const u8).init(allocator);
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadFunctionHeader;
+            const args = try splitOperandList(line[paren + 1 .. close], allocator);
+            for (args.items) |arg| {
+                var p = std.mem.trimStart(u8, arg, "&^* ");
+                if (std.mem.indexOfScalar(u8, p, ':')) |colon| p = std.mem.trim(u8, p[0..colon], " \t");
+                try params.append(p);
+            }
+            current = .{
+                .name = name,
+                .exported = exported,
+                .fallible = std.mem.endsWith(u8, std.mem.trimEnd(u8, line, ":"), "!"),
+                .params = params,
+                .body = std.array_list.Managed([]const u8).init(allocator),
+                .var_offsets = std.StringHashMap(i64).init(allocator),
+                .heap_vars = std.StringHashMap(void).init(allocator),
+                .dyn_stack = std.StringHashMap([]const u8).init(allocator),
+                .var_width = std.StringHashMap([]const u8).init(allocator),
+                .next_offset = 0,
+            };
+            for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
+            continue;
+        }
+        if (current) |*f| {
+            try f.body.append(raw);
+            try collectVarNames(f, raw);
+        }
+    }
+    if (current) |f| try funcs.append(f);
+    return funcs;
+}
+
+fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
+    switch (op) {
+        .imm => |v| try encoder.line(writer, "    movq ${d}, %{s}", .{ v, reg }),
+        .float => |v| {
+            const bits: u64 = @bitCast(v);
+            try encoder.line(writer, "    movabsq ${d}, %rax", .{bits});
+            if (!std.mem.eql(u8, reg, "rax")) try encoder.line(writer, "    movq %rax, %{s}", .{reg});
+        },
+        .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
+        .addr => |name| {
+            const n = plainName(name);
+            if (func.dyn_stack.contains(n) or func.heap_vars.contains(n)) {
+                // A pointer-valued slot (alloc/ptr_add/borrow/raw_cast/dyn
+                // stack_alloc) holds the address itself. borrow = value copy
+                // (interpreter_execfunction.zig .borrow: coerce(readValue,.ptr)),
+                // so &p must yield p's value, not the frame slot address.
+                try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg });
+            } else if (func.var_offsets.contains(n))
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg })
+            else
+                try encoder.line(writer, "    leaq {s}(%rip), %{s}", .{ n, reg });
+        },
+        .slot => |s| {
+            if (s.off == 0)
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(s.name), reg })
+            else
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(s.name) + s.off, reg });
+        },
+    }
+}
+
+fn storeReg(writer: *std.Io.Writer, mem: []const u8, size: []const u8) !void {
+    if (std.mem.eql(u8, size, "i8") or std.mem.eql(u8, size, "u8") or std.mem.eql(u8, size, "i1"))
+        try encoder.line(writer, "    movb %al, {s}", .{mem})
+    else if (std.mem.eql(u8, size, "i16") or std.mem.eql(u8, size, "u16"))
+        try encoder.line(writer, "    movw %ax, {s}", .{mem})
+    else if (std.mem.eql(u8, size, "i32") or std.mem.eql(u8, size, "u32") or std.mem.eql(u8, size, "f32"))
+        try encoder.line(writer, "    movl %eax, {s}", .{mem})
+    else
+        // i64/u64/f64/ptr/blob_handle are 8-byte slots; v128 belongs to the
+        // SIMD hard blocker (GAPS_T4.md E).
+        try encoder.line(writer, "    movq %rax, {s}", .{mem});
+}
+
+/// Resolve a `slot+off` target to an x86 memory operand. Variables produced
+/// by `alloc`/`ptr_add` hold pointers: their offsets must be applied to the
+/// pointer value, not to the stack frame slot holding that pointer.
+fn targetMem(writer: *std.Io.Writer, func: *Func, target: Operand) ![]const u8 {
+    const name: []const u8 = switch (target) {
+        .slot => |s| s.name,
+        .variable => |n| n,
+        else => return error.BadStore,
+    };
+    const off: i64 = switch (target) {
+        .slot => |s| s.off,
+        else => 0,
+    };
+    const slot = func.slotOffset(name);
+    if (func.heap_vars.contains(name)) {
+        try encoder.line(writer, "    movq {d}(%rbp), %r10", .{slot});
+        if (off != 0) try encoder.line(writer, "    addq ${d}, %r10", .{off});
+        return "(%r10)";
+    }
+    return try std.fmt.allocPrint(func.var_offsets.allocator, "{d}(%rbp)", .{slot + off});
+}
+
+fn recordWidth(func: *Func, line: []const u8) !void {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return;
+    const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
+    if (dest.len == 0 or !isIdentChar(dest[0])) return;
+    const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+    const as_idx = std.mem.indexOf(u8, rhs, " as ") orelse return;
+    const width = firstWord(std.mem.trim(u8, rhs[as_idx + 4 ..], " \t"));
+    if (width.len != 0) try func.var_width.put(dest, width);
+}
+
+fn operandWidth(func: *Func, text: []const u8) []const u8 {
+    const tok = std.mem.trim(u8, text, " \t");
+    return func.var_width.get(tok) orelse "i64";
+}
+
+fn emitExtend(writer: *std.Io.Writer, func: *Func, dest: []const u8, operand: []const u8, signed: bool) !void {
+    try evalOperand(writer, func, parseOperand(operand), "rax");
+    const width = operandWidth(func, operand);
+    if (signed) {
+        if (std.mem.eql(u8, width, "i8") or std.mem.eql(u8, width, "u8"))
+            try writer.writeAll("    movsbq %al, %rax\n")
+        else if (std.mem.eql(u8, width, "i16") or std.mem.eql(u8, width, "u16"))
+            try writer.writeAll("    movswq %ax, %rax\n")
+        else if (std.mem.eql(u8, width, "i32") or std.mem.eql(u8, width, "u32"))
+            try writer.writeAll("    movslq %eax, %rax\n");
+    } else {
+        if (std.mem.eql(u8, width, "i8") or std.mem.eql(u8, width, "u8"))
+            try writer.writeAll("    movzbl %al, %eax\n")
+        else if (std.mem.eql(u8, width, "i16") or std.mem.eql(u8, width, "u16"))
+            try writer.writeAll("    movzwl %ax, %eax\n")
+        else if (std.mem.eql(u8, width, "i32") or std.mem.eql(u8, width, "u32"))
+            try writer.writeAll("    movl %eax, %eax\n");
+    }
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
+fn evalFloatOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
+    switch (op) {
+        .float => |value| {
+            const bits: u64 = @bitCast(value);
+            try encoder.line(writer, "    movabsq ${d}, %rax", .{bits});
+            try encoder.line(writer, "    movq %rax, %{s}", .{reg});
+        },
+        .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
+        else => return error.BadFloatOperand,
+    }
+}
+
+fn emitFloatBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
+    try evalFloatOperand(writer, func, parseOperand(args[0]), "xmm0");
+    try evalFloatOperand(writer, func, parseOperand(args[1]), "xmm1");
+    if (std.mem.eql(u8, op_name, "fadd"))
+        try writer.writeAll("    addsd %xmm1, %xmm0\n")
+    else if (std.mem.eql(u8, op_name, "fsub"))
+        try writer.writeAll("    subsd %xmm1, %xmm0\n")
+    else if (std.mem.eql(u8, op_name, "fmul"))
+        try writer.writeAll("    mulsd %xmm1, %xmm0\n")
+    else if (std.mem.eql(u8, op_name, "fdiv"))
+        try writer.writeAll("    divsd %xmm1, %xmm0\n")
+    else if (std.mem.startsWith(u8, op_name, "fcmp_")) {
+        try writer.writeAll("    ucomisd %xmm1, %xmm0\n");
+        const set = if (std.mem.eql(u8, op_name, "fcmp_eq")) "sete" else if (std.mem.eql(u8, op_name, "fcmp_ne")) "setne" else if (std.mem.eql(u8, op_name, "fcmp_lt")) "setb" else if (std.mem.eql(u8, op_name, "fcmp_gt")) "seta" else if (std.mem.eql(u8, op_name, "fcmp_le")) "setbe" else "setae";
+        try encoder.line(writer, "    {s} %al", .{set});
+        try writer.writeAll("    movzbq %al, %rax\n");
+        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+        return;
+    } else return error.UnsupportedOp;
+    try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
+fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []const u8, operand: []const u8, target: []const u8) !void {
+    // f32 bitcasts reinterpret the 32-bit pattern and keep the SA f64
+    // register shape by widening; the reverse narrows before extracting.
+    if (std.mem.eql(u8, kind, "bitcast") and std.mem.eql(u8, target, "f32")) {
+        try evalOperand(writer, func, parseOperand(operand), "rax");
+        try writer.writeAll("    movd %eax, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+        try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+        return;
+    }
+    if (std.mem.eql(u8, kind, "bitcast") and
+        (std.mem.eql(u8, target, "i32") or std.mem.eql(u8, target, "u32")))
+    {
+        const source_width = operandWidth(func, operand);
+        if (source_width.len == 0 or source_width[0] != 'f') {
+            try evalOperand(writer, func, parseOperand(operand), "rax");
+            try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+            return;
+        }
+        try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+        try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    movd %xmm0, %eax\n");
+        try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");
+        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+        return;
+    }
+    try evalOperand(writer, func, parseOperand(operand), "rax");
+    if (std.mem.eql(u8, kind, "trunc")) {
+        if (std.mem.eql(u8, target, "i8"))
+            try writer.writeAll("    movsbq %al, %rax\n")
+        else if (std.mem.eql(u8, target, "u8"))
+            try writer.writeAll("    movzbl %al, %eax\n")
+        else if (std.mem.eql(u8, target, "i16"))
+            try writer.writeAll("    movswq %ax, %rax\n")
+        else if (std.mem.eql(u8, target, "u16"))
+            try writer.writeAll("    movzwl %ax, %eax\n")
+        else if (std.mem.eql(u8, target, "i32"))
+            try writer.writeAll("    movslq %eax, %rax\n")
+        else if (std.mem.eql(u8, target, "u32"))
+            try writer.writeAll("    movl %eax, %eax\n")
+        else if (target.len == 0)
+            try writer.writeAll("    movslq %eax, %rax\n");
+    } else if (std.mem.eql(u8, kind, "inext"))
+        try writer.writeAll("    movslq %eax, %rax\n")
+    else if (std.mem.eql(u8, kind, "zext"))
+        try writer.writeAll("    movl %eax, %eax\n");
+    // bitcast / assume_borrow / assume_safe are bit-preserving annotations.
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
+fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: []const u8) !void {
+    try evalOperand(writer, func, parseOperand(value_text), "rax");
+    if (std.mem.eql(u8, size, "i8"))
+        try writer.writeAll("    movsbq %al, %rax\n")
+    else if (std.mem.eql(u8, size, "u8"))
+        try writer.writeAll("    movzbl %al, %eax\n")
+    else if (std.mem.eql(u8, size, "i16"))
+        try writer.writeAll("    movswq %ax, %rax\n")
+    else if (std.mem.eql(u8, size, "u16"))
+        try writer.writeAll("    movzwl %ax, %eax\n")
+    else if (std.mem.eql(u8, size, "i32"))
+        try writer.writeAll("    movslq %eax, %rax\n")
+    else if (std.mem.eql(u8, size, "u32"))
+        try writer.writeAll("    movl %eax, %eax\n");
+}
+
+/// Narrow signed loads sign-extend into the SA i64 register shape; narrow
+/// unsigned loads zero-extend. Both land in %rax.
+fn loadReg(writer: *std.Io.Writer, mem: []const u8, size: []const u8) !void {
+    if (std.mem.eql(u8, size, "i8"))
+        try encoder.line(writer, "    movsbq {s}, %rax", .{mem})
+    else if (std.mem.eql(u8, size, "u8") or std.mem.eql(u8, size, "i1"))
+        try encoder.line(writer, "    movzbl {s}, %eax", .{mem})
+    else if (std.mem.eql(u8, size, "i16"))
+        try encoder.line(writer, "    movswq {s}, %rax", .{mem})
+    else if (std.mem.eql(u8, size, "u16"))
+        try encoder.line(writer, "    movzwq {s}, %rax", .{mem})
+    else if (std.mem.eql(u8, size, "i32"))
+        try encoder.line(writer, "    movslq {s}, %rax", .{mem})
+    else if (std.mem.eql(u8, size, "u32") or std.mem.eql(u8, size, "f32"))
+        try encoder.line(writer, "    movl {s}, %eax", .{mem})
+    else
+        try encoder.line(writer, "    movq {s}, %rax", .{mem});
+}
+
+fn operandsUnsigned(func: *Func, args: []const []const u8) bool {
+    for (args) |arg| {
+        const width = operandWidth(func, arg);
+        if (width.len > 0 and width[0] == 'u') return true;
+    }
+    return false;
+}
+
+fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
+    try evalOperand(writer, func, parseOperand(args[0]), "rax");
+    if (std.mem.eql(u8, op_name, "neg")) {
+        try writer.writeAll("    negq %rax\n");
+    } else if (std.mem.eql(u8, op_name, "not")) {
+        try writer.writeAll("    notq %rax\n");
+    } else if (args.len >= 2) {
+        try evalOperand(writer, func, parseOperand(args[1]), "rcx");
+        if (std.mem.eql(u8, op_name, "add"))
+            try writer.writeAll("    addq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "sub"))
+            try writer.writeAll("    subq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "mul"))
+            try writer.writeAll("    imulq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "and"))
+            try writer.writeAll("    andq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "or"))
+            try writer.writeAll("    orq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "xor"))
+            try writer.writeAll("    xorq %rcx, %rax\n")
+        else if (std.mem.eql(u8, op_name, "sdiv") or std.mem.eql(u8, op_name, "div")) {
+            try writer.writeAll("    cqto\n    idivq %rcx\n");
+        } else if (std.mem.eql(u8, op_name, "srem") or std.mem.eql(u8, op_name, "rem")) {
+            if (std.mem.eql(u8, op_name, "rem") and operandsUnsigned(func, args))
+                try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n    movq %rdx, %rax\n")
+            else
+                try writer.writeAll("    cqto\n    idivq %rcx\n    movq %rdx, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "udiv")) {
+            try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n");
+        } else if (std.mem.eql(u8, op_name, "urem")) {
+            try writer.writeAll("    xorq %rdx, %rdx\n    divq %rcx\n    movq %rdx, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "shl")) {
+            try writer.writeAll("    shlq %cl, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "lshr") or std.mem.eql(u8, op_name, "shr")) {
+            if (std.mem.eql(u8, op_name, "shr") and !operandsUnsigned(func, args))
+                try writer.writeAll("    sarq %cl, %rax\n")
+            else {
+                try writer.writeAll("    shrq %cl, %rax\n");
+                if (args.len > 0) {
+                    const w = operandWidth(func, args[0]);
+                    if (std.mem.eql(u8, w, "i32") or std.mem.eql(u8, w, "u32"))
+                        try writer.writeAll("    movl %eax, %eax\n");
+                }
+            }
+        } else if (std.mem.eql(u8, op_name, "ashr")) {
+            try writer.writeAll("    sarq %cl, %rax\n");
+        } else if (std.mem.eql(u8, op_name, "eq") or std.mem.eql(u8, op_name, "ne") or
+            std.mem.eql(u8, op_name, "slt") or std.mem.eql(u8, op_name, "sle") or
+            std.mem.eql(u8, op_name, "sgt") or std.mem.eql(u8, op_name, "sge") or
+            std.mem.eql(u8, op_name, "ult") or std.mem.eql(u8, op_name, "ule") or
+            std.mem.eql(u8, op_name, "ugt") or std.mem.eql(u8, op_name, "uge") or
+            std.mem.eql(u8, op_name, "gt") or std.mem.eql(u8, op_name, "lt") or
+            std.mem.eql(u8, op_name, "ge") or std.mem.eql(u8, op_name, "le"))
+        {
+            const unsigned = operandsUnsigned(func, args);
+            const set = if (std.mem.eql(u8, op_name, "eq")) "sete" else if (std.mem.eql(u8, op_name, "ne")) "setne" else if (std.mem.eql(u8, op_name, "slt")) "setl" else if (std.mem.eql(u8, op_name, "sle")) "setle" else if (std.mem.eql(u8, op_name, "sgt")) "setg" else if (std.mem.eql(u8, op_name, "sge")) "setge" else if (std.mem.eql(u8, op_name, "ult")) "setb" else if (std.mem.eql(u8, op_name, "ule")) "setbe" else if (std.mem.eql(u8, op_name, "ugt")) "seta" else if (std.mem.eql(u8, op_name, "uge")) "setae" else if (std.mem.eql(u8, op_name, "gt")) (if (unsigned) "seta" else "setg") else if (std.mem.eql(u8, op_name, "lt")) (if (unsigned) "setb" else "setl") else if (std.mem.eql(u8, op_name, "ge")) (if (unsigned) "setae" else "setge") else (if (unsigned) "setbe" else "setle");
+            try writer.writeAll("    cmpq %rcx, %rax\n");
+            try encoder.line(writer, "    {s} %al", .{set});
+            try writer.writeAll("    movzbq %al, %rax\n");
+        } else {
+            std.debug.print("unsupported op: {s}\n", .{op_name});
+            return error.UnsupportedOp;
+        }
+    } else {
+        std.debug.print("unary op unsupported: {s}\n", .{op_name});
+        return error.UnsupportedOp;
+    }
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
+/// SysV AMD64: integer arguments 7+ travel on the stack, pushed right-to-left
+/// so the 7th lands at (%rsp) at the call site. Keep 16-byte alignment with an
+/// extra slot when the count is odd. Returns the byte count to pop afterwards.
+fn emitStackArgs(writer: *std.Io.Writer, func: *Func, args: anytype) !usize {
+    const count = args.items.len;
+    if (count <= 6) return 0;
+    const n = count - 6;
+    const pad: usize = if (n % 2 == 1) 8 else 0;
+    if (pad != 0) try writer.writeAll("    subq $8, %rsp\n");
+    var i = count;
+    while (i > 6) {
+        i -= 1;
+        try evalOperand(writer, func, parseOperand(args.items[i]), "rax");
+        try writer.writeAll("    pushq %rax\n");
+    }
+    return n * 8 + pad;
+}
+
+fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
+    const open = std.mem.indexOfScalar(u8, text, '(') orelse return error.BadCall;
+    const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
+    const callee = std.mem.trim(u8, text[0..open], " \t@");
+    const args = try splitOperandList(text[open + 1 .. close], func.var_offsets.allocator);
+    if (std.mem.eql(u8, callee, "sa_print_i64")) {
+        if (args.items.len == 0) return error.BadCall;
+        try evalOperand(writer, func, parseOperand(args.items[0]), "rdi");
+        try writer.writeAll("    call __sa_print_i64\n");
+        return;
+    }
+    if (std.mem.eql(u8, callee, "sa_print_bytes")) {
+        if (args.items.len == 0) return error.BadCall;
+        try evalOperand(writer, func, parseOperand(args.items[0]), "rsi");
+        if (args.items.len > 1) try evalOperand(writer, func, parseOperand(args.items[1]), "rdx") else try writer.writeAll("    movq $0, %rdx\n");
+        try writer.writeAll("    movq $1, %rdi\n    movq $1, %rax\n    syscall\n");
+        return;
+    }
+    const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
+    const cleanup = try emitStackArgs(writer, func, args);
+    for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
+        try evalOperand(writer, func, parseOperand(arg), argregs[i]);
+    }
+    try encoder.line(writer, "    call {s}", .{plainName(callee)});
+    if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
+    if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+}
+
+fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
+    const open = std.mem.indexOfScalar(u8, text, '(') orelse return error.BadCall;
+    const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
+    const callee = std.mem.trim(u8, text[0..open], " \t");
+    const args = try splitOperandList(text[open + 1 .. close], func.var_offsets.allocator);
+    const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
+    const cleanup = try emitStackArgs(writer, func, args);
+    for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
+        try evalOperand(writer, func, parseOperand(arg), argregs[i]);
+    }
+    // Resolve the target last: stack-arg evaluation may use %r10 itself.
+    try evalOperand(writer, func, parseOperand(callee), "r10");
+    try writer.writeAll("    call *%r10\n");
+    if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
+    if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+}
+
+fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
+    try encoder.label(writer, func.name);
+    try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
+    // Callee side of the SysV 7+ argument rule: on entry the stack args are
+    // at 16(%rbp), 24(%rbp), ... (8(%rbp) holds the return address).
+    if (func.params.items.len > 6) {
+        for (func.params.items[6..], 0..) |p, j| {
+            try encoder.line(writer, "    movq {d}(%rbp), %rax", .{ 16 + 8 * j });
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(p)});
+        }
+    }
+    const frame = std.mem.alignForward(i64, -func.next_offset, 16);
+    try encoder.line(writer, "    subq ${d}, %rsp", .{frame});
+    const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
+    for (func.params.items[0..@min(func.params.items.len, argregs.len)], 0..) |p, i| {
+        try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ argregs[i], func.slotOffset(p) });
+    }
+    // Macro-time conditionals (line_classifier.zig:525-542, docs/progress.md:107).
+    // `[IF 0]` suppresses its branch through the matching `[END_IF]`; `[ELSE]`
+    // flips the current level. Nested levels are ANDed.
+    var cond_stack = std.array_list.Managed(bool).init(func.var_offsets.allocator);
+    for (func.body.items) |raw| {
+        const line = stripComment(raw);
+        if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
+        if (std.mem.startsWith(u8, line, "[IF ")) {
+            const close = std.mem.lastIndexOfScalar(u8, line, ']') orelse continue;
+            const cond = std.mem.trim(u8, line[4..close], " \t");
+            try cond_stack.append(cond.len != 0 and !std.mem.eql(u8, cond, "0"));
+            continue;
+        }
+        if (std.mem.eql(u8, line, "[ELSE]")) {
+            if (cond_stack.items.len != 0)
+                cond_stack.items[cond_stack.items.len - 1] = !cond_stack.items[cond_stack.items.len - 1];
+            continue;
+        }
+        if (std.mem.eql(u8, line, "[END_IF]")) {
+            if (cond_stack.items.len != 0) _ = cond_stack.pop();
+            continue;
+        }
+        var suppressed = false;
+        for (cond_stack.items) |active| {
+            if (!active) { suppressed = true; break; }
+        }
+        if (suppressed) continue;
+        if (std.mem.startsWith(u8, line, "#loc ") or std.mem.startsWith(u8, line, "#")) {
+            // Preprocessor location markers / leftover #def lines: metadata only.
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND STR_FROM_CONST ")) {
+            const args = try splitOperandList(line["EXPAND STR_FROM_CONST ".len..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            const dest_off = func.slotOffset(plainName(args.items[0]));
+            const label = plainName(args.items[1]);
+            const len = std.fmt.parseInt(i64, args.items[2], 10) catch 0;
+            // Slice layout: pointer @0, length @8 (sa_std/core/slice.sal).
+            try encoder.line(writer, "    movq {d}(%rbp), %r10", .{dest_off});
+            try encoder.line(writer, "    leaq {s}(%rip), %rax", .{label});
+            try writer.writeAll("    movq %rax, 0(%r10)\n");
+            try encoder.line(writer, "    movq ${d}, 8(%r10)", .{len});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND SLICE_GET_LEN ")) {
+            const args = try splitOperandList(line["EXPAND SLICE_GET_LEN ".len..], func.var_offsets.allocator);
+            if (args.items.len < 2) return error.BadOp;
+            const dest_off = func.slotOffset(plainName(args.items[0]));
+            const slice_off = func.slotOffset(plainName(args.items[1]));
+            try encoder.line(writer, "    movq {d}(%rbp), %r10", .{slice_off});
+            try writer.writeAll("    movq 8(%r10), %rax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{dest_off});
+            continue;
+        }
+        if (expandDest(line) != null) continue;
+        if (std.mem.endsWith(u8, line, ":")) {
+            try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
+            continue;
+        }
+        // E3: allocate a runtime-sized stack region at the point the SA
+        // statement executes. `leave` restores %rsp from %rbp on return, so
+        // no explicit unwind is required. The value expression is evaluated
+        // here (not in the prologue) because it may be a local assigned above.
+        if (std.mem.indexOf(u8, line, "= stack_alloc")) |eq| {
+            const dest = std.mem.trim(u8, line[0..eq], " \t");
+            const expr = std.mem.trim(u8, line[eq + "= stack_alloc".len..], " \t");
+            if (func.dyn_stack.contains(dest)) {
+                try evalOperand(writer, func, parseOperand(expr), "rax");
+                try writer.writeAll("    subq %rax, %rsp\n");
+                try encoder.line(writer, "    movq %rsp, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+        }
+        if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
+        if (line.len >= 2 and line[0] == '$' and line[line.len - 1] == '$') {
+            // InstKind.native: `$...$` inline asm (flattener/line_classifier.zig:439).
+            // An empty `asm sideeffect ""` is a no-op (emit_c/linear.zig:464);
+            // otherwise splice the quoted asm text straight into GNU as output.
+            const body = line[1 .. line.len - 1];
+            if (std.mem.indexOf(u8, body, "asm sideeffect \"")) |q| {
+                const start = q + "asm sideeffect \"".len;
+                const rel = std.mem.indexOfScalar(u8, body[start..], '"') orelse return error.BadNative;
+                var it = std.mem.splitSequence(u8, body[start .. start + rel], "\\0A");
+                while (it.next()) |ins| {
+                    const t = std.mem.trim(u8, ins, " \t");
+                    if (t.len != 0) try encoder.line(writer, "    {s}", .{t});
+                }
+            }
+            continue;
+        }
+        try recordWidth(func, line);
+        // `ret` is the flattened spelling of `return` (flattener/
+        // line_classifier_direct.zig:184), e.g. sa_std/tree_sitter/ts_array.sa.
+        if (std.mem.eql(u8, line, "ret")) {
+            try writer.writeAll("    leave\n    ret\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "return")) {
+            const rest = std.mem.trim(u8, line[6..], " \t");
+            if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
+            if (func.fallible) {
+                // Wire layout: {u32 status @0, T payload @8}; return its address.
+                try writer.writeAll("    leaq __sa_fallible_buf(%rip), %r10\n");
+                try writer.writeAll("    movq %rax, 8(%r10)\n");
+                try writer.writeAll("    testq %rax, %rax\n    setne %dl\n    movzbq %dl, %rax\n    movl %eax, 0(%r10)\n");
+                try writer.writeAll("    movq %r10, %rax\n");
+            }
+            try writer.writeAll("    leave\n    ret\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "jmp")) {
+            const target = std.mem.trim(u8, line[3..], " \t");
+            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, target });
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "br_null")) {
+            const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
+            const cond = std.mem.trim(u8, line[7..arrow], " \t");
+            const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
+            if (targets.items.len < 2) return error.BadBranch;
+            try evalOperand(writer, func, parseOperand(cond), "rax");
+            try writer.writeAll("    cmpq $0, %rax\n");
+            try encoder.line(writer, "    je {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[0], " \t") });
+            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
+            continue;
+        }
+        if (isBranch(line)) {
+            const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
+            const cond = std.mem.trim(u8, line[2..arrow], " \t");
+            const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
+            if (targets.items.len < 2) return error.BadBranch;
+            try evalOperand(writer, func, parseOperand(cond), "rax");
+            try writer.writeAll("    cmpq $0, %rax\n");
+            try encoder.line(writer, "    jne {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[0], " \t") });
+            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "atomic_store ")) {
+            const rest = line[13..];
+            const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
+            const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
+            var value_text = std.mem.trim(u8, rest[comma + 1 ..], " \t");
+            var size: []const u8 = "i64";
+            if (std.mem.indexOf(u8, value_text, " as ")) |as_idx| {
+                size = firstWord(std.mem.trim(u8, value_text[as_idx + 4 ..], " \t"));
+                value_text = std.mem.trim(u8, value_text[0..as_idx], " \t");
+            }
+            const mem = try targetMem(writer, func, target);
+            try evalOperand(writer, func, parseOperand(value_text), "rax");
+            try storeReg(writer, mem, size);
+            continue;
+        }
+        if (std.mem.indexOf(u8, line, " = cmpxchg ")) |eq| {
+            const dests = std.mem.trim(u8, line[0..eq], " \t");
+            const text = std.mem.trim(u8, line[eq + 11 ..], " \t");
+            const args = try splitOperandList(text, func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            const target = parseOperand(std.mem.trim(u8, args.items[0], " \t"));
+            const mem = try targetMem(writer, func, target);
+            var desired = std.mem.trim(u8, args.items[2], " \t");
+            if (std.mem.indexOf(u8, desired, " as ")) |as_idx| desired = std.mem.trim(u8, desired[0..as_idx], " \t");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rax");
+            try evalOperand(writer, func, parseOperand(desired), "rcx");
+            try encoder.line(writer, "    lock cmpxchgq %rcx, {s}", .{mem});
+            try writer.writeAll("    sete %dl\n    movzbq %dl, %rdx\n");
+            var dit = std.mem.splitScalar(u8, dests, ',');
+            const old_dest = std.mem.trim(u8, dit.next() orelse return error.BadOp, " \t");
+            const ok_dest = std.mem.trim(u8, dit.next() orelse return error.BadOp, " \t");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(old_dest)});
+            try encoder.line(writer, "    movq %rdx, {d}(%rbp)", .{func.slotOffset(ok_dest)});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "store ")) {
+            const rest = line[6..];
+            const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
+            const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
+            var value_text = std.mem.trim(u8, rest[comma + 1 ..], " \t");
+            var size: []const u8 = "i64";
+            if (std.mem.indexOf(u8, value_text, " as ")) |as_idx| {
+                size = firstWord(std.mem.trim(u8, value_text[as_idx + 4 ..], " \t"));
+                value_text = std.mem.trim(u8, value_text[0..as_idx], " \t");
+            }
+            const mem = try targetMem(writer, func, target);
+            try evalOperand(writer, func, parseOperand(value_text), "rax");
+            try storeReg(writer, mem, size);
+            continue;
+        }
+        if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+            const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
+            var rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+            if (std.mem.startsWith(u8, rhs, "atomic_load ")) rhs = rhs["atomic_".len..];
+            // InstKind.try_ is rendered as `early_return` in SAB
+            // (flattener/renderwithtokenreplacements.zig:541). Accept both the
+            // `? r` source form and its flattened `early_return r` spelling;
+            // both unwrap the fallible wire payload (status@0, payload@8).
+            var try_src: ?[]const u8 = null;
+            if (rhs.len > 0 and rhs[0] == '?')
+                try_src = std.mem.trim(u8, rhs[1..], " \t")
+            else if (std.mem.startsWith(u8, rhs, "early_return "))
+                try_src = std.mem.trim(u8, rhs[13..], " \t");
+            if (try_src) |src| {
+                try evalOperand(writer, func, parseOperand(src), "rax");
+                try writer.writeAll("    movq 8(%rax), %rax\n");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            // Variadic batch: a real SysV register-save ABI needs a host/libc
+            // runtime (interp/interpreter_execfunction.zig returns
+            // UnsupportedVariadic; no sa_std/rosetta instance exists). Accept
+            // the assignment forms as an explicit zero stub — see GAPS_T4.md E.
+            if (std.mem.startsWith(u8, rhs, "va_start") or std.mem.startsWith(u8, rhs, "va_arg")) {
+                try encoder.line(writer, "    movq $0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "stack_alloc")) continue;
+            if (std.mem.startsWith(u8, rhs, "call ")) {
+                try emitCall(writer, func, dest, rhs[5..]);
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "call_indirect ")) {
+                try emitIndirectCall(writer, func, dest, rhs[14..]);
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "atomic_rmw_")) {
+                const rest = rhs["atomic_rmw_".len..];
+                const space = std.mem.indexOfScalar(u8, rest, ' ') orelse return error.BadOp;
+                const op = rest[0..space];
+                const args = try splitOperandList(rest[space + 1 ..], func.var_offsets.allocator);
+                if (args.items.len < 2) return error.BadOp;
+                const target = parseOperand(std.mem.trim(u8, args.items[0], " \t"));
+                const mem = try targetMem(writer, func, target);
+                var value_text = std.mem.trim(u8, args.items[1], " \t");
+                if (std.mem.indexOf(u8, value_text, " as ")) |as_idx| value_text = std.mem.trim(u8, value_text[0..as_idx], " \t");
+                try loadReg(writer, mem, "i64");
+                try evalOperand(writer, func, parseOperand(value_text), "rcx");
+                const minmax = std.mem.eql(u8, op, "min") or std.mem.eql(u8, op, "max") or
+                    std.mem.eql(u8, op, "umin") or std.mem.eql(u8, op, "umax");
+                if (minmax) {
+                    const keep = if (std.mem.eql(u8, op, "min")) "jle" else if (std.mem.eql(u8, op, "max")) "jge" else if (std.mem.eql(u8, op, "umin")) "jbe" else "jae";
+                    const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_rmw_{d}", .{ func.name, func.rmw_seq });
+                    func.rmw_seq += 1;
+                    const loop_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_loop", .{suffix});
+                    const done_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_done", .{suffix});
+                    const retry_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_retry", .{suffix});
+                    // r8 holds the value observed at entry (the returned old value).
+                    try writer.writeAll("    movq %rax, %r8\n");
+                    try encoder.label(writer, loop_label);
+                    try writer.writeAll("    movq %r8, %rax\n");
+                    try writer.writeAll("    cmpq %rcx, %rax\n");
+                    try encoder.line(writer, "    {s} {s}", .{ keep, done_label });
+                    try encoder.line(writer, "    lock cmpxchgq %rcx, {s}", .{mem});
+                    try encoder.line(writer, "    jne {s}", .{retry_label});
+                    try encoder.line(writer, "    jmp {s}", .{done_label});
+                    try encoder.label(writer, retry_label);
+                    try writer.writeAll("    movq %rax, %r8\n");
+                    try encoder.line(writer, "    jmp {s}", .{loop_label});
+                    try encoder.label(writer, done_label);
+                    try writer.writeAll("    movq %r8, %rax\n");
+                } else {
+                    try encoder.line(writer, "    lock {s}q %rcx, {s}", .{ op, mem });
+                }
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "load ")) {
+                const load_text = rhs[5..];
+                var size: []const u8 = "i64";
+                var addr_text = load_text;
+                if (std.mem.indexOf(u8, load_text, " as ")) |as_idx| {
+                    size = firstWord(std.mem.trim(u8, load_text[as_idx + 4 ..], " \t"));
+                    addr_text = std.mem.trim(u8, load_text[0..as_idx], " \t");
+                }
+                const target = parseOperand(addr_text);
+                const mem = try targetMem(writer, func, target);
+                try loadReg(writer, mem, size);
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "alloc ")) {
+                const amount = std.mem.trim(u8, rhs[6..], " \t");
+                const n = stackAllocSize(amount);
+                try writer.writeAll("    movq __sa_heap_off(%rip), %rax\n    leaq __sa_heap(%rip), %r10\n    addq %r10, %rax\n");
+                try encoder.line(writer, "    addq ${d}, __sa_heap_off(%rip)", .{n});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "ptr_add ")) {
+                const args = try splitOperandList(rhs[8..], func.var_offsets.allocator);
+                if (args.items.len < 2) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(args.items[0]), "rax");
+                try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
+                try writer.writeAll("    addq %rcx, %rax\n");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                try func.heap_vars.put(dest, {});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "take ")) {
+                var take_text = std.mem.trim(u8, rhs[5..], " \t");
+                if (std.mem.indexOf(u8, take_text, " as ")) |as_idx| take_text = std.mem.trim(u8, take_text[0..as_idx], " \t");
+                const target = parseOperand(take_text);
+                const mem = try targetMem(writer, func, target);
+                try loadReg(writer, mem, "i64");
+                try encoder.line(writer, "    movq $0, {s}", .{mem});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "sext ")) {
+                var operand = std.mem.trim(u8, rhs[5..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try emitExtend(writer, func, dest, operand, true);
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "zext ")) {
+                var operand = std.mem.trim(u8, rhs[5..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try emitExtend(writer, func, dest, operand, false);
+                continue;
+            }
+            const unary_kinds = [_][]const u8{ "bitcast", "assume_borrow", "assume_safe", "inext", "trunc" };
+            var handled_unary = false;
+            for (unary_kinds) |kind| {
+                if (!std.mem.startsWith(u8, rhs, kind) or rhs.len <= kind.len or rhs[kind.len] != ' ') continue;
+                var operand = std.mem.trim(u8, rhs[kind.len..], " \t");
+                var target: []const u8 = "";
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| {
+                    target = firstWord(std.mem.trim(u8, operand[as_idx + 4 ..], " \t"));
+                    operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                }
+                try emitUnaryKind(writer, func, dest, kind, operand, target);
+                handled_unary = true;
+                break;
+            }
+            if (handled_unary) continue;
+            const float_bins = [_][]const u8{ "fadd ", "fsub ", "fmul ", "fdiv ", "fcmp_" };
+            var handled_float = false;
+            for (float_bins) |kind| {
+                if (!std.mem.startsWith(u8, rhs, kind)) continue;
+                const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
+                const op_name = rhs[0..space];
+                const args = try splitOperandList(rhs[space + 1 ..], func.var_offsets.allocator);
+                if (args.items.len < 2) return error.BadOp;
+                try emitFloatBinary(writer, func, dest, op_name, args.items);
+                handled_float = true;
+                break;
+            }
+            if (handled_float) continue;
+            if (std.mem.startsWith(u8, rhs, "uitofp ")) {
+                var operand = std.mem.trim(u8, rhs[7..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalOperand(writer, func, parseOperand(operand), "rax");
+                const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_uitofp_{d}", .{ func.name, func.ui_seq });
+                func.ui_seq += 1;
+                const pos = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_pos", .{suffix});
+                const done = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_done", .{suffix});
+                try writer.writeAll("    testq %rax, %rax\n");
+                try encoder.line(writer, "    jns {s}", .{pos});
+                try writer.writeAll("    movq %rax, %rcx\n    shrq $1, %rcx\n    andq $1, %rax\n");
+                try writer.writeAll("    cvtsi2sdq %rcx, %xmm0\n    addsd %xmm0, %xmm0\n");
+                try writer.writeAll("    cvtsi2sdq %rax, %xmm1\n    addsd %xmm1, %xmm0\n");
+                try encoder.line(writer, "    jmp {s}", .{done});
+                try encoder.label(writer, pos);
+                try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+                try encoder.label(writer, done);
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "sitofp ")) {
+                var operand = std.mem.trim(u8, rhs[7..], " \t");
+                var target: []const u8 = "";
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| {
+                    target = firstWord(std.mem.trim(u8, operand[as_idx + 4 ..], " \t"));
+                    operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                }
+                try evalOperand(writer, func, parseOperand(operand), "rax");
+                try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+                if (std.mem.eql(u8, target, "f32"))
+                    try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fptosi ")) {
+                var operand = std.mem.trim(u8, rhs[7..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                try writer.writeAll("    cvttsd2si %xmm0, %rax\n");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fpext ")) {
+                var operand = std.mem.trim(u8, rhs[6..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fptrunc ")) {
+                var operand = std.mem.trim(u8, rhs[8..], " \t");
+                if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
+                try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.startsWith(u8, rhs, "fneg ")) {
+                try evalFloatOperand(writer, func, parseOperand(std.mem.trim(u8, rhs[5..], " \t")), "xmm0");
+                try writer.writeAll("    movabsq $-9223372036854775808, %rax\n    movq %rax, %xmm1\n    xorps %xmm1, %xmm0\n");
+                try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            if (std.mem.indexOf(u8, rhs, " as ")) |as_idx| {
+                const value_text = std.mem.trim(u8, rhs[0..as_idx], " \t");
+                const size = std.mem.trim(u8, rhs[as_idx + 4 ..], " \t");
+                try emitCast(writer, func, value_text, size);
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            // InstKind.borrow: `dest = &name` / `&mut name`. A local slot
+            // resolves to its frame address; an unknown name is a top-level
+            // @const / vtable symbol (RIP-relative). The result is a pointer,
+            // so later `name+off` accesses dereference it.
+            if (rhs.len > 0 and rhs[0] == '&') {
+                var name = std.mem.trim(u8, rhs[1..], " \t");
+                if (std.mem.startsWith(u8, name, "mut ")) name = std.mem.trim(u8, name[4..], " \t");
+                name = plainName(name);
+                if (func.heap_vars.contains(name) or func.dyn_stack.contains(name)) {
+                    // Pointer-valued slot: borrow = value copy (the slot already
+                    // holds the address); matches interpreter/emit_c/emit_js.
+                    try encoder.line(writer, "    movq {d}(%rbp), %rax", .{func.slotOffset(name)});
+                } else if (func.var_offsets.contains(name))
+                    try encoder.line(writer, "    leaq {d}(%rbp), %rax", .{func.slotOffset(name)})
+                else
+                    try encoder.line(writer, "    leaq {s}(%rip), %rax", .{name});
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                try func.heap_vars.put(dest, {});
+                continue;
+            }
+            // InstKind.raw_cast: `dest = *src` — bit-preserving copy into the
+            // raw pointer domain (interp/interpreter_execfunction.zig:298 and
+            // emit_wasm/opcodes.zig:530 treat it as a value copy). The result
+            // is a pointer, so later `name+off` accesses dereference it.
+            if (rhs.len > 0 and rhs[0] == '*') {
+                const name = std.mem.trim(u8, rhs[1..], " \t");
+                if (name.len == 0) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(name), "rax");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                try func.heap_vars.put(dest, {});
+                continue;
+            }
+            // InstKind.assign: `dest = <single operand>` — immediate, variable,
+            // float literal or a ^move (a plain copy in this backend).
+            if (std.mem.indexOfScalar(u8, rhs, ' ') == null and rhs.len > 0 and
+                rhs[0] != '&' and rhs[0] != '*')
+            {
+                var value_text = rhs;
+                if (value_text[0] == '^') value_text = std.mem.trim(u8, value_text[1..], " \t");
+                if (value_text.len == 0) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(value_text), "rax");
+                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                continue;
+            }
+            const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
+            const op_name = rhs[0..space];
+            const args = try splitOperandList(rhs[space + 1 ..], func.var_offsets.allocator);
+            try emitBinary(writer, func, dest, op_name, args.items);
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "call ")) {
+            try emitCall(writer, func, null, line[5..]);
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "call_indirect ")) {
+            try emitIndirectCall(writer, func, null, line[14..]);
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "va_start") or
+            std.mem.startsWith(u8, line, "va_arg") or
+            std.mem.startsWith(u8, line, "va_end") or
+            std.mem.startsWith(u8, line, "early_return ") or
+            std.mem.startsWith(u8, line, "native "))
+        {
+            // Statement forms of variadic / early_return / native InstKinds:
+            // flattened wire or annotation values with no standalone machine
+            // effect. Their assignment forms are handled above.
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "transfer ")) {
+            // Ownership-transfer annotation: the preceding store already
+            // moved the bytes; the Referee consumed the semantic fact.
+            // Runtime no-op (interp/interpreter_execfunction.zig:328,
+            // emit_c/linear.zig:442).
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "fence ")) {
+            try writer.writeAll("    mfence\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "panic_msg(")) {
+            // panic_msg(code, ptr, len): write the message, then exit(code).
+            // sa_std/core/panic/panic.sa:6, sa_core.sa:59.
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
+            const args = try splitOperandList(line[10..close], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadPanic;
+            try evalOperand(writer, func, parseOperand(args.items[0]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rsi");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rdx");
+            try writer.writeAll("    movq $1, %rax\n    movq $1, %rdi\n    syscall\n");
+            try writer.writeAll("    movq %r10, %rdi\n    movq $60, %rax\n    syscall\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "panic(")) {
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
+            const code = std.fmt.parseInt(i64, std.mem.trim(u8, line[6..close], " \t"), 10) catch 0;
+            try encoder.line(writer, "    movq ${d}, %rdi", .{code});
+            try writer.writeAll("    movq $60, %rax\n    syscall\n");
+            continue;
+        }
+        std.debug.print("unsupported line: {s}\n", .{line});
+        return error.UnsupportedLine;
+    }
+    if (func.body.items.len == 0 or !std.mem.startsWith(u8, stripComment(func.body.items[func.body.items.len - 1]), "return")) {
+        try writer.writeAll("    leave\n    ret\n");
+    }
+}
+
+/// Emit a `hex:\xNN\xNN...` byte literal (common/const_decl.zig:436) as
+/// one `.byte` directive per byte.
+fn emitHexBytes(writer: *std.Io.Writer, text: []const u8) !void {
+    var i: usize = 0;
+    while (i + 3 < text.len) : (i += 1) {
+        if (text[i] != '\\' or (text[i + 1] != 'x' and text[i + 1] != 'X')) continue;
+        if (i + 4 > text.len) continue;
+        const b = std.fmt.parseInt(u8, text[i + 2 .. i + 4], 16) catch continue;
+        try encoder.line(writer, "    .byte {d}", .{b});
+        i += 3;
+    }
+}
+
+fn vtableTargets(allocator: std.mem.Allocator, value: []const u8) !std.array_list.Managed([]const u8) {
+    const open = std.mem.indexOfScalar(u8, value, '{') orelse return error.BadConst;
+    const close = std.mem.lastIndexOfScalar(u8, value, '}') orelse return error.BadConst;
+    if (close <= open) return error.BadConst;
+    var targets = std.array_list.Managed([]const u8).init(allocator);
+    var it = std.mem.splitScalar(u8, value[open + 1 .. close], ',');
+    while (it.next()) |part| {
+        const entry = std.mem.trim(u8, part, " \t");
+        if (entry.len == 0) continue;
+        const eq = std.mem.lastIndexOfScalar(u8, entry, '=') orelse return error.BadConst;
+        const target = std.mem.trim(u8, entry[eq + 1 ..], " \t@");
+        if (target.len == 0 or (!std.ascii.isAlphabetic(target[0]) and target[0] != '_')) return error.BadConst;
+        try targets.append(target);
+    }
+    if (targets.items.len == 0) return error.BadConst;
+    return targets;
+}
+
+const MacroDef = struct {
+    params: std.array_list.Managed([]const u8),
+    body: std.array_list.Managed([]const u8),
+};
+
+fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHashMap(MacroDef) {
+    var macros = std.StringHashMap(MacroDef).init(allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    var current_name: ?[]const u8 = null;
+    var def: ?MacroDef = null;
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (std.mem.startsWith(u8, line, "[MACRO]")) {
+            const rest = std.mem.trim(u8, line["[MACRO]".len..], " \t");
+            const space = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+            var params = std.array_list.Managed([]const u8).init(allocator);
+            if (space < rest.len) {
+                var it = std.mem.splitScalar(u8, rest[space..], ',');
+                while (it.next()) |part| {
+                    const param = std.mem.trim(u8, part, " \t");
+                    if (param.len != 0) try params.append(param);
+                }
+            }
+            def = .{
+                .params = params,
+                .body = std.array_list.Managed([]const u8).init(allocator),
+            };
+            current_name = std.mem.trim(u8, rest[0..space], " \t");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "[END_MACRO]")) {
+            if (current_name) |name| {
+                if (def) |d| try macros.put(name, d);
+            }
+            current_name = null;
+            def = null;
+            continue;
+        }
+        if (current_name != null and def != null) try def.?.body.append(raw);
+    }
+    return macros;
+}
+
+fn replaceWord(allocator: std.mem.Allocator, line: []const u8, from: []const u8, to: []const u8) ![]const u8 {
+    if (from.len == 0) return line;
+    var out = std.array_list.Managed(u8).init(allocator);
+    var i: usize = 0;
+    while (i < line.len) {
+        // A macro parameter token starts with '%' and may directly follow an
+        // identifier underscore (e.g. `HEAD_%out_len`); the '%' is its own
+        // boundary, so do not require a preceding non-word character.
+        const before_ok = (from.len != 0 and from[0] == '%') or
+            i == 0 or (!std.ascii.isAlphanumeric(line[i - 1]) and line[i - 1] != '_');
+        const end = i + from.len;
+        if (end > line.len) {
+            try out.append(line[i]);
+            i += 1;
+            continue;
+        }
+        const after_ok = end == line.len or !std.ascii.isAlphanumeric(line[end]) and line[end] != '_';
+        if (before_ok and after_ok and std.mem.eql(u8, line[i..end], from)) {
+            try out.appendSlice(to);
+            i = end;
+        } else {
+            try out.append(line[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.StringHashMap(MacroDef), seq: *usize) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    var in_macro = false;
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        // The definition body lives in `macros` already; emitting it verbatim
+        // would leak its `%param` labels into GNU as (sa_std btree/hashmap/...).
+        if (std.mem.startsWith(u8, line, "[MACRO]")) { in_macro = true; continue; }
+        if (std.mem.startsWith(u8, line, "[END_MACRO]")) { in_macro = false; continue; }
+        if (in_macro) continue;
+        if (std.mem.startsWith(u8, line, "EXPAND ")) {
+            const rest = std.mem.trim(u8, line["EXPAND ".len..], " \t");
+            const space = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+            const name = rest[0..space];
+            if (macros.get(name)) |def| {
+                const args = if (space < rest.len) try splitOperandList(rest[space + 1 ..], allocator) else
+                    std.array_list.Managed([]const u8).init(allocator);
+                const id = seq.*;
+                seq.* += 1;
+                var labels = std.array_list.Managed([]const u8).init(allocator);
+                for (def.body.items) |body| {
+                    const b = std.mem.trim(u8, body, " \t");
+                    if (std.mem.endsWith(u8, b, ":")) try labels.append(std.mem.trimEnd(u8, b, ":"));
+                }
+                for (def.body.items) |body| {
+                    var text: []const u8 = body;
+                    for (def.params.items, 0..) |param, i| {
+                        const arg = if (i < args.items.len) args.items[i] else "";
+                        text = try replaceWord(allocator, text, param, arg);
+                    }
+                    for (labels.items) |raw_label| {
+                        // The hygiene key must be the parameter-substituted
+                        // label, otherwise `%out_len` never matches the body
+                        // and the unique name itself leaks the '%' into GNU as.
+                        var label = raw_label;
+                        for (def.params.items, 0..) |param, i| {
+                            const arg = if (i < args.items.len) args.items[i] else "";
+                            label = try replaceWord(allocator, label, param, arg);
+                        }
+                        const unique = try std.fmt.allocPrint(allocator, "{s}_{d}_{s}", .{ name, id, label });
+                        text = try replaceWord(allocator, text, label, unique);
+                    }
+                    try out.appendSlice(text);
+                    try out.append('\n');
+                }
+                continue;
+            }
+        }
+        try out.appendSlice(raw);
+        try out.append('\n');
+    }
+    return out.items;
+}
+
+/// Emit GNU as (AT&T syntax) x86-64 assembly for the supported SA subset.
+/// Mirrors src/emit_wasm/mod.zig: a small text emitter with no backend deps.
+/// `#def NAME = LITERAL` (ebnf_cn.md:18) is a preprocessor constant. Collect
+/// the declarations, drop their lines and substitute them word-wise.
+fn collectDefs(allocator: std.mem.Allocator, source: []const u8) !std.StringHashMap([]const u8) {
+    var defs = std.StringHashMap([]const u8).init(allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (!std.mem.startsWith(u8, line, "#def ")) continue;
+        const rest = std.mem.trim(u8, line[5..], " \t");
+        const eq = std.mem.indexOfScalar(u8, rest, '=') orelse continue;
+        const name = std.mem.trim(u8, rest[0..eq], " \t");
+        const value = std.mem.trim(u8, rest[eq + 1 ..], " \t");
+        if (name.len != 0 and value.len != 0) try defs.put(name, value);
+    }
+    return defs;
+}
+
+fn expandDefs(allocator: std.mem.Allocator, source: []const u8, defs: *std.StringHashMap([]const u8)) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |raw| {
+        if (std.mem.startsWith(u8, stripComment(raw), "#def ")) continue;
+        var text: []const u8 = raw;
+        var it = defs.iterator();
+        while (it.next()) |entry| text = try replaceWord(allocator, text, entry.key_ptr.*, entry.value_ptr.*);
+        try out.appendSlice(text);
+        try out.append('\n');
+    }
+    return out.items;
+}
+
+/// Default entry behavior: emit the `.global _start / call main` stub so a
+/// single module links as a standalone static executable (T2–T5 harness).
+pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
+    return emitSourceEx(allocator, source, writer, true);
+}
+
+/// Link-model variant. When `emit_start` is false the `_start` stub is omitted
+/// so several module objects can be linked together with a single entry stub
+/// (see experiments/asm_exp/link_model.py). Function labels and `@export`
+/// symbols keep their normal global visibility.
+pub fn emitSourceEx(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer, emit_start: bool) !void {
+    var macros = try collectMacros(allocator, source);
+    var seq: usize = 0;
+    const expanded_source = if (macros.count() == 0) source else try expandMacros(allocator, source, &macros, &seq);
+    var defs = try collectDefs(allocator, expanded_source);
+    // Numeric @const declarations are preprocessor constants too: make their
+    // symbol usable in operand position (symmetric with the .quad emission).
+    var const_lines = std.mem.splitScalar(u8, expanded_source, '\n');
+    while (const_lines.next()) |raw| {
+        const l = stripComment(raw);
+        if (!isConstDecl(l)) continue;
+        const eq = std.mem.indexOfScalar(u8, l, '=') orelse continue;
+        var name = std.mem.trim(u8, l[6..eq], " \t");
+        if (std.mem.indexOfScalar(u8, name, ':')) |c| name = std.mem.trim(u8, name[0..c], " \t");
+        const value = std.mem.trim(u8, l[eq + 1 ..], " \t");
+        if (std.fmt.parseInt(i64, value, 10)) |_| try defs.put(name, value) else |_| {}
+    }
+    const final_source = if (defs.count() == 0) expanded_source else try expandDefs(allocator, expanded_source, &defs);
+    const funcs = try parseFuncs(allocator, final_source);
+    try writer.writeAll("    .text\n");
+    var lines = std.mem.splitScalar(u8, final_source, '\n');
+    while (lines.next()) |raw| {
+        const line = stripComment(raw);
+        if (!isConstDecl(line)) continue;
+        const eq = std.mem.indexOfScalar(u8, line, '=') orelse return error.BadConst;
+        var name = std.mem.trim(u8, line[6..eq], " \t");
+        if (std.mem.indexOfScalar(u8, name, ':')) |colon| name = std.mem.trim(u8, name[0..colon], " \t");
+        if (name.len == 0) return error.BadConst;
+        const value = std.mem.trim(u8, line[eq + 1 ..], " \t");
+        try writer.writeAll("    .section .rodata\n");
+        try encoder.label(writer, name);
+        if (std.mem.startsWith(u8, value, "vtable")) {
+            const targets = try vtableTargets(allocator, value);
+            for (targets.items) |target| try encoder.line(writer, "    .quad {s}", .{target});
+        } else if (std.mem.startsWith(u8, value, "struct")) {
+            // struct { field: SIZE = hex:\xNN..., ... } — concatenate the
+            // field bytes in declaration order (rosetta 29_const_data).
+            var seg_it = std.mem.splitScalar(u8, value, ',');
+            while (seg_it.next()) |seg| {
+                if (std.mem.indexOf(u8, seg, "hex:")) |hi| try emitHexBytes(writer, seg[hi + 4 ..]);
+            }
+        } else if (std.mem.startsWith(u8, value, "repeat:")) {
+            // repeat:N of 0xXX (docs/whitepaper.md:147).
+            const rest = value[7..];
+            const of = std.mem.indexOf(u8, rest, " of ") orelse return error.BadConst;
+            const n = std.fmt.parseInt(usize, std.mem.trim(u8, rest[0..of], " \t"), 10) catch 0;
+            const btext = std.mem.trim(u8, rest[of + 4 ..], " \t");
+            const b: u8 = if (std.mem.startsWith(u8, btext, "0x"))
+                (std.fmt.parseInt(u8, btext[2..], 16) catch 0)
+            else
+                (std.fmt.parseInt(u8, btext, 10) catch 0);
+            for (0..n) |_| try encoder.line(writer, "    .byte {d}", .{b});
+        } else if (std.mem.startsWith(u8, value, "hex:")) {
+            try emitHexBytes(writer, value[4..]);
+        } else if (std.mem.indexOfScalar(u8, value, '"')) |quote| {
+            const last = std.mem.lastIndexOfScalar(u8, value, '"') orelse return error.BadConst;
+            try encoder.asciiBytes(writer, value[quote + 1 .. last]);
+        } else if (std.mem.startsWith(u8, value, "bytes:[")) {
+            // Tolerant fallback for a byte-list literal: emit one .byte per item.
+            const close = std.mem.lastIndexOfScalar(u8, value, ']') orelse return error.BadConst;
+            var it = std.mem.splitScalar(u8, value["bytes:[".len..close], ',');
+            while (it.next()) |part| {
+                const b = std.fmt.parseInt(i64, std.mem.trim(u8, part, " \t"), 10) catch 0;
+                try encoder.line(writer, "    .byte {d}", .{b});
+            }
+        } else {
+            const n = std.fmt.parseInt(i64, value, 10) catch return error.BadConst;
+            try encoder.line(writer, "    .quad {d}", .{n});
+        }
+        try writer.writeAll("    .text\n");
+    }
+    try writer.writeAll("    .section .text\n");
+    if (emit_start)
+        try writer.writeAll(".global _start\n_start:\n    call main\n    movl %eax, %edi\n    movq $60, %rax\n    syscall\n");
+    // Cross-link-unit visibility: `@export` labels are the module ABI and
+    // `main` must override the weak entry stub in a multi-object link.
+    // All helper labels (including `main_L_*`) stay local on purpose.
+    for (funcs.items) |*func| {
+        if (func.exported or std.mem.eql(u8, func.name, "main"))
+            try writer.print("    .global {s}\n", .{func.name});
+    }
+    for (funcs.items) |*func| {
+        if (std.mem.eql(u8, func.name, "sa_print_i64")) continue;
+        try emitFunction(writer, func);
+    }
+    try writer.writeAll(
+        \\    .lcomm __pi_buf, 32
+        \\    .lcomm __sa_heap, 65536
+        \\    .lcomm __sa_heap_off, 8
+        \\    .lcomm __sa_fallible_buf, 16
+        \\    .text
+        \\__sa_print_i64:
+        \\    pushq %rbp
+        \\    movq %rsp, %rbp
+        \\    subq $96, %rsp
+        \\    movq %rdi, -8(%rbp)
+        \\    movq $0, -16(%rbp)
+        \\    movq $0, -24(%rbp)
+        \\    testq %rdi, %rdi
+        \\    jns .Lpi_pos
+        \\    negq %rdi
+        \\    movq %rdi, -8(%rbp)
+        \\    movq $1, -24(%rbp)
+        \\.Lpi_pos:
+        \\    leaq -80(%rbp), %r9
+        \\.Lpi_digit:
+        \\    movq -8(%rbp), %rax
+        \\    testq %rax, %rax
+        \\    jz .Lpi_reverse
+        \\    xorq %rdx, %rdx
+        \\    movq $10, %r8
+        \\    divq %r8
+        \\    movq %rax, -8(%rbp)
+        \\    addq $48, %rdx
+        \\    movq -16(%rbp), %rcx
+        \\    movb %dl, (%r9,%rcx,1)
+        \\    addq $1, %rcx
+        \\    movq %rcx, -16(%rbp)
+        \\    jmp .Lpi_digit
+        \\.Lpi_reverse:
+        \\    cmpq $0, -16(%rbp)
+        \\    jne .Lpi_out
+        \\    movb $48, (%r9)
+        \\    movq $1, -16(%rbp)
+        \\.Lpi_out:
+        \\    leaq __pi_buf(%rip), %rdi
+        \\    movq $0, -32(%rbp)
+        \\    cmpq $0, -24(%rbp)
+        \\    je .Lpi_loop
+        \\    movb $45, (%rdi)
+        \\    addq $1, %rdi
+        \\    movq $1, -32(%rbp)
+        \\.Lpi_loop:
+        \\    movq -16(%rbp), %rcx
+        \\    testq %rcx, %rcx
+        \\    jz .Lpi_write
+        \\.Lpi_copy:
+        \\    subq $1, %rcx
+        \\    movb (%r9,%rcx,1), %dl
+        \\    movb %dl, (%rdi)
+        \\    addq $1, %rdi
+        \\    addq $1, -32(%rbp)
+        \\    testq %rcx, %rcx
+        \\    jnz .Lpi_copy
+        \\.Lpi_write:
+        \\    movq $1, %rax
+        \\    movq $1, %rdi
+        \\    leaq __pi_buf(%rip), %rsi
+        \\    movq -32(%rbp), %rdx
+        \\    syscall
+        \\    leave
+        \\    ret
+        \\
+    );
+}
+
+test "emits a minimal integer program" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = add 7, 5
+        \\    return a
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "addq %rcx, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, aw.writer.buffered(), "_start:") != null);
+}
+
+test "treats % registers as slots and strips % from symbol addresses" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@const NL = utf8:"\n"
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    [MACRO] FILL %dst, %val
+        \\    %tmp_0 = add 7, 5
+        \\    !%tmp_0
+        \\    call @sa_print_bytes(&%NL, 1)
+        \\    return %tmp_0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq NL(%rip), %rsi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "%tmp_0") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "[MACRO]") == null);
+}
+
+test "ignores EXPAND macro-prefix calls but reserves their dest slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    EXPAND FAKE_ADD tmp_0, 7, 5
+        \\    tmp_1 = add tmp_0, 1
+        \\    !tmp_0
+        \\    return tmp_1
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "EXPAND") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "FAKE_ADD") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rcx, %rax") != null);
+}
+
+test "ignores !tmp release and bare ^tmp move markers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    tmp_0 = add 7, 5
+        \\    !tmp_0
+        \\    ^tmp_0
+        \\    return tmp_0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "!tmp") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "^tmp") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rcx, %rax") != null);
+}
+
+test "emits vtable @const as a rodata function-pointer array" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@const SLA_FNPTR_VT_barrier_worker = vtable { call = @sla__barrier_worker }
+        \\@const SLA_FNPTR_VT_pair = vtable { call = @one, drop = @two }
+        \\@one() -> i32:
+        \\L_ENTRY:
+        \\    return 1
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "SLA_FNPTR_VT_barrier_worker:\n    .quad sla__barrier_worker\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "SLA_FNPTR_VT_pair:\n    .quad one\n    .quad two\n") != null);
+}
+
+test "emits recursive self-call with function-scoped branch labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@fact(n: i64) -> i64:
+        \\L_ENTRY:
+        \\    base = sle n, 1
+        \\    br base -> L_BASE, L_REC
+        \\L_BASE:
+        \\    return 1
+        \\L_REC:
+        \\    n1 = sub n, 1
+        \\    rest = call @fact(n1)
+        \\    r = mul n, rest
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "fact:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jne fact_L_BASE\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp fact_L_REC\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call fact\n") != null);
+}
+
+test "emits nested loops with distinct function-scoped label pairs" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    jmp L_OUTER_COND
+        \\L_OUTER_COND:
+        \\    more = sle 1, 3
+        \\    br more -> L_INNER_COND, L_DONE
+        \\L_INNER_COND:
+        \\    jmp L_INNER_COND
+        \\L_DONE:
+        \\    return 60
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_L_OUTER_COND:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_L_INNER_COND:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_INNER_COND\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_DONE\n") != null);
+}
+
+test "emits a multi-function chain with independent frames" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@leaf(v: i64) -> i64:
+        \\L_ENTRY:
+        \\    r = sub v, 5
+        \\    return r
+        \\
+        \\@mid(v: i64) -> i64:
+        \\L_ENTRY:
+        \\    slot = stack_alloc 8
+        \\    store slot+0, v as i64
+        \\    loaded = load slot+0 as i64
+        \\    w = call @leaf(loaded)
+        \\    return w
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    r = call @mid(22)
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaf:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "mid:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call leaf\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call mid\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movl %edi, ") == null); // i64 params keep 64-bit stores
+}
+
+test "stack_alloc reserves the declared size and array offsets stay below rbp" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    arr = stack_alloc 32
+        \\    store arr+0, 3 as i64
+        \\    store arr+24, 11 as i64
+        \\    last = load arr+24 as i64
+        \\    return last
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq $48, %rsp") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $3, %rax\n    movq %rax, -32(%rbp)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $11, %rax\n    movq %rax, -8(%rbp)") != null);
+}
+
+test "emits the full integer op and comparison families" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = add 20, 3
+        \\    b = sub a, 5
+        \\    c = mul b, 2
+        \\    d = and c, 21
+        \\    e = or d, 8
+        \\    f = xor e, 5
+        \\    g = sdiv f, 3
+        \\    h = udiv 40, 6
+        \\    i = srem 17, 5
+        \\    j = urem 19, 7
+        \\    k = shl j, 1
+        \\    m = neg k
+        \\    n = not m
+        \\    c1 = eq 7, 7
+        \\    c2 = ne 7, 7
+        \\    c3 = slt -1, 0
+        \\    c4 = sle 5, 5
+        \\    c5 = sgt 6, 9
+        \\    c6 = sge 6, 6
+        \\    c7 = ult -1, 1
+        \\    c8 = ule -1, -1
+        \\    c9 = ugt 9, 2
+        \\    c10 = uge 2, 2
+        \\    return n
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "addq %rcx, %rax", "subq %rcx, %rax", "imulq %rcx, %rax",
+        "andq %rcx, %rax", "orq %rcx, %rax", "xorq %rcx, %rax",
+        "idivq %rcx", "divq %rcx", "shlq %cl, %rax", "negq %rax", "notq %rax",
+        "sete %al", "setne %al", "setl %al", "setle %al", "setg %al", "setge %al",
+        "setb %al", "setbe %al", "seta %al", "setae %al",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits atomic min/max as a locked cmpxchg retry loop" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    s = stack_alloc 8
+        \\    a = atomic_rmw_min s+0, 3 as i64 acq_rel
+        \\    b = atomic_rmw_umax s+0, 9 as i64 acq_rel
+        \\    return a
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.count(u8, out, "lock cmpxchgq %rcx, ") == 2);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_rmw_0_loop:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_rmw_1_retry:\n") != null);
+}
+
+test "emits fptrunc rounding and all fcmp predicates" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    b = sitofp 16777217 as f64
+        \\    n = fptrunc b as f32
+        \\    e = fcmp_eq b, n
+        \\    ne = fcmp_ne b, n
+        \\    le = fcmp_le b, n
+        \\    ge = fcmp_ge b, n
+        \\    return ne
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{ "cvtsd2ss %xmm0, %xmm0", "cvtss2sd %xmm0, %xmm0", "sete %al", "setne %al", "setbe %al", "setae %al" };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits uitofp with high-bit handling" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    big = 18446744073709551615 as u64
+        \\    f = uitofp big as f64
+        \\    return 0
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "shrq $1, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addsd %xmm0, %xmm0") != null);
+}
+
+test "parses full-width u64 immediates" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    m = 18446744073709551615 as u64
+        \\    return 0
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $-1, %rax") != null);
+}
+
+test "expands hygiene macros and dereferences heap pointer targets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\[MACRO] CSTRING_LEN %out, %buf
+        \\    %out = add 0, 0
+        \\L_SCAN:
+        \\    _p = ptr_add %buf, %out
+        \\    _b = load _p+0 as i32
+        \\    br _b -> L_DONE, L_NEXT
+        \\L_NEXT:
+        \\    %out = add %out, 1
+        \\    jmp L_SCAN
+        \\L_DONE:
+        \\[END_MACRO]
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    buf = alloc 8
+        \\    store buf+0, 104 as i32
+        \\    EXPAND CSTRING_LEN len, buf
+        \\    return len
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_CSTRING_LEN_0_L_SCAN:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_CSTRING_LEN_0_L_SCAN") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movl %eax, (%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movslq (%r10), %rax") != null);
+}
+
+test "emits string Slice macros from rosetta 15" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@const WORD = utf8:"rust"
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    word = alloc Slice_SIZE
+        \\    EXPAND STR_FROM_CONST word, WORD, 4
+        \\    EXPAND SLICE_GET_LEN len, word
+        \\    return len
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq WORD(%rip), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $4, 8(%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq 8(%r10), %rax") != null);
+}
+
+test "emits sitofp f32 with float32 rounding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    v = 7 as i32
+        \\    f = sitofp v as f32
+        \\    b = bitcast f as i32
+        \\    return b
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "cvtsi2sdq %rax, %xmm0\n    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0") != null);
+}
+
+test "emits width-aware f32 bitcasts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    bits = 1065353216 as i32
+        \\    f = bitcast bits as f32
+        \\    back = bitcast f as i32
+        \\    return back
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movd %eax, %xmm0\n    cvtss2sd %xmm0, %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cvtsd2ss %xmm0, %xmm0\n    movd %xmm0, %eax") != null);
+}
+
+test "emits fpext as a float-domain widen" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    half = 0.5 as f64
+        \\    wide = fpext half as f64
+        \\    return 0
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq -8(%rbp), %xmm0\n    movq %xmm0, -16(%rbp)") != null);
+}
+
+test "emits logical and arithmetic right shifts" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = 100 as i64
+        \\    b = lshr a, 2
+        \\    c = ashr -16, 2
+        \\    d = shr 255, 4
+        \\    return d
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "shrq %cl, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "sarq %cl, %rax") != null);
+}
+
+test "emits f64 ops through xmm registers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = fadd 1.5, 2.25
+        \\    b = fsub 7.5, 2.0
+        \\    c = fmul a, b
+        \\    d = fdiv c, 2.0
+        \\    e = fneg a
+        \\    i = sitofp 3 as f64
+        \\    j = fptosi d
+        \\    eq = fcmp_eq a, d
+        \\    lt = fcmp_lt e, a
+        \\    gt = fcmp_gt c, b
+        \\    return j
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "addsd %xmm1, %xmm0", "subsd %xmm1, %xmm0", "mulsd %xmm1, %xmm0",
+        "divsd %xmm1, %xmm0", "xorps %xmm1, %xmm0", "cvtsi2sdq %rax, %xmm0",
+        "cvttsd2si %xmm0, %rax", "ucomisd %xmm1, %xmm0", "sete %al", "setb %al", "seta %al",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits fallible wire aggregate and ? payload unwrap" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@maybe(v: i64) -> i64!:
+        \\L_ENTRY:
+        \\    return v
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    r = call @maybe(7)
+        \\    x = ? r
+        \\    y = ?r
+        \\    return x
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, ".lcomm __sa_fallible_buf, 16") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %rax, 8(%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movl %eax, 0(%r10)") != null);
+    var count: usize = 0;
+    var it = std.mem.splitSequence(u8, out, "movq 8(%rax), %rax");
+    while (it.next()) |_| count += 1;
+    try std.testing.expect(count == 3); // splitSequence yields prefix + 2 matches
+}
+
+test "emits atomic stores, locked RMW and two-result cmpxchg" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    s = stack_alloc 8
+        \\    atomic_store s+0, 10 as i64 seq_cst
+        \\    v = atomic_load s+0 as i64 acquire
+        \\    old = atomic_rmw_add s+0, 5 as i64 acq_rel
+        \\    prev, ok = cmpxchg s+0, 15, 99 as i64 seq_cst seq_cst
+        \\    return v
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "lock addq %rcx, ", "lock cmpxchgq %rcx, ", "sete %dl", "movzbq %dl, %rdx",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits indirect calls through a function-pointer slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    f = bitcast &@inc as ptr
+        \\    r = call_indirect f(41)
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq inc(%rip), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "call *%r10") != null);
+}
+
+test "emits pointer, take and cast forms" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p0 = alloc 16
+        \\    p1 = ptr_add p0, 8
+        \\    b = bitcast p0 as u64
+        \\    s = stack_alloc 8
+        \\    store s+0, 5 as i64
+        \\    v = take s+0
+        \\    safe = assume_safe p0
+        \\    view = assume_borrow p1
+        \\    u = 4294967295 as u32
+        \\    sx = inext u
+        \\    zx = zext u
+        \\    t = trunc 4294967297
+        \\    return t
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        ".lcomm __sa_heap, 65536", "movq __sa_heap_off(%rip), %rax",
+        "addq $16, __sa_heap_off(%rip)", "addq %rcx, %rax",
+        "movq $0, ", "movslq %eax, %rax", "movl %eax, %eax",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits br_null with null target first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = 0 as i64
+        \\    br_null p -> L_NULL, L_LIVE
+        \\L_NULL:
+        \\    return 1
+        \\L_LIVE:
+        \\    return 2
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $0, %rax\n    je main_L_NULL\n    jmp main_L_LIVE\n") != null);
+}
+
+test "emits panic(code) as a direct exit syscall" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    panic(77)
+        \\    return 0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq $77, %rdi\n    movq $60, %rax\n    syscall\n") != null);
+}
+
+test "emits width-correct narrow stores and signed/unsigned loads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    s = stack_alloc 32
+        \\    store s+0, -1 as i8
+        \\    a = load s+0 as i8
+        \\    store s+1, 255 as u8
+        \\    b = load s+1 as u8
+        \\    store s+2, -2 as i16
+        \\    c = load s+2 as i16
+        \\    store s+4, 65535 as u16
+        \\    d = load s+4 as u16
+        \\    store s+8, -1 as i32
+        \\    e = load s+8 as i32
+        \\    store s+12, 4294967295 as u32
+        \\    f = load s+12 as u32
+        \\    store s+16, -7 as i64
+        \\    g = load s+16 as i64
+        \\    return g
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "movb %al, -32(%rbp)", "movsbq -32(%rbp), %rax",
+        "movb %al, -31(%rbp)", "movzbl -31(%rbp), %eax",
+        "movw %ax, -30(%rbp)", "movswq -30(%rbp), %rax",
+        "movw %ax, -28(%rbp)", "movzwq -28(%rbp), %rax",
+        "movl %eax, -24(%rbp)", "movslq -24(%rbp), %rax",
+        "movl %eax, -20(%rbp)", "movl -20(%rbp), %eax",
+        "movq %rax, -16(%rbp)", "movq -16(%rbp), %rax",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+    // itoa digit buffer must not overlap its length/flag/value slots.
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq $96, %rsp") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq -80(%rbp), %r9") != null);
+}
+
+test "emits borrow of locals and global const symbols" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@const VT = vtable { f = @f }
+        \\@f() -> i64:
+        \\L_ENTRY:
+        \\    return 1
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    x = 0
+        \\    b = &x
+        \\    t = &VT
+        \\    return 0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq -8(%rbp), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq VT(%rip), %rax") != null);
+}
+
+test "emits InstKind.assign single-operand copies" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = 42
+        \\    b = a
+        \\    c = ^b
+        \\    d = -7
+        \\    return c
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const needles = [_][]const u8{
+        "movq $42, %rax", "movq -8(%rbp), %rax", "movq $-7, %rax",
+    };
+    for (needles) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}

@@ -1,0 +1,35 @@
+// T5 SysV 7+/8-argument ABI check: stack args must arrive in order.
+// Expected stdout: 28\n36\n, rc=0.
+
+@const NL = utf8:"\n"
+
+@add7(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64) -> i64:
+L_ENTRY:
+    s1 = add a, b
+    s2 = add s1, c
+    s3 = add s2, d
+    s4 = add s3, e
+    s5 = add s4, f
+    s6 = add s5, g
+    return s6
+
+@add8(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64) -> i64:
+L_ENTRY:
+    s1 = add a, b
+    s2 = add s1, c
+    s3 = add s2, d
+    s4 = add s3, e
+    s5 = add s4, f
+    s6 = add s5, g
+    s7 = add s6, h
+    return s7
+
+@main() -> i32:
+L_ENTRY:
+    r7 = call @add7(1, 2, 3, 4, 5, 6, 7)
+    call @sa_print_i64(r7)
+    call @sa_print_bytes(&NL, 1)
+    r8 = call @add8(1, 2, 3, 4, 5, 6, 7, 8)
+    call @sa_print_i64(r8)
+    call @sa_print_bytes(&NL, 1)
+    return 0

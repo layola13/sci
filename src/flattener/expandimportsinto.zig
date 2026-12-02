@@ -48,7 +48,6 @@ const scanSourceWithOrigins = @import("cloneremappedsymboltext.zig").scanSourceW
 const storeExpandedImportCacheEntry = @import("appendexpandedimportcachehit.zig").storeExpandedImportCacheEntry;
 const traceImportsEnabled = @import("importexpansion.zig").traceImportsEnabled;
 
-
 /// 表核心：两张旧 map 已由 ModuleTable（wiring.zig）收拢；去重与循环判定
 /// 走 checkImport/markLoading/finishLoading，语义与旧代码一致（loading
 /// 态重遇 → ImportCycle，loaded/analyzed 态重遇 → 跳过）。
@@ -250,18 +249,25 @@ pub fn expandImportsIntoTable(
 /// 不在 P3C 可改范围）仍传两张旧 map；临时装表后调表核心，返回前换回；该调用方
 /// 迁到表核心后即可删除本函数。（参数与转发调用故意写紧凑，以守 700 行上限。）
 pub fn expandImportsInto(
-    allocator: std.mem.Allocator, out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
     line_package_identities: *std.array_list.Managed(?[]const u8),
     line_package_hashes: *std.array_list.Managed(?[32]u8),
     line_origin_paths: *std.array_list.Managed(?[]const u8),
-    line_origin_lines: *std.array_list.Managed(u32), source: []const u8,
-    base_dir: []const u8, current_source_path: ?[]const u8, is_root_call: bool,
-    active_paths: *std.StringHashMap(void), seen_paths: *std.StringHashMap(void),
+    line_origin_lines: *std.array_list.Managed(u32),
+    source: []const u8,
+    base_dir: []const u8,
+    current_source_path: ?[]const u8,
+    is_root_call: bool,
+    active_paths: *std.StringHashMap(void),
+    seen_paths: *std.StringHashMap(void),
     seen_package_identities: *std.StringHashMap(void),
     owned_paths: *std.array_list.Managed([]u8),
     layout_versions: *std.array_list.Managed(LayoutVersion),
-    error_ctx: ?*ErrorContext, current_package_identity: ?[]const u8,
-    current_package_hash: ?[32]u8, resolve_ctx: ?ResolveContext,
+    error_ctx: ?*ErrorContext,
+    current_package_identity: ?[]const u8,
+    current_package_hash: ?[32]u8,
+    resolve_ctx: ?ResolveContext,
     cache_dependency: ?*ExpandedImportCacheDependency,
 ) !void {
     var modules = ModuleTable.init(allocator);
@@ -269,11 +275,25 @@ pub fn expandImportsInto(
     const saved = modules.adoptMaps(active_paths, seen_paths);
     defer modules.restoreMaps(active_paths, seen_paths, saved);
     return expandImportsIntoTable(
-        allocator, out, line_package_identities, line_package_hashes,
-        line_origin_paths, line_origin_lines, source, base_dir,
-        current_source_path, is_root_call, &modules, seen_package_identities,
-        owned_paths, layout_versions, error_ctx, current_package_identity,
-        current_package_hash, resolve_ctx, cache_dependency,
+        allocator,
+        out,
+        line_package_identities,
+        line_package_hashes,
+        line_origin_paths,
+        line_origin_lines,
+        source,
+        base_dir,
+        current_source_path,
+        is_root_call,
+        &modules,
+        seen_package_identities,
+        owned_paths,
+        layout_versions,
+        error_ctx,
+        current_package_identity,
+        current_package_hash,
+        resolve_ctx,
+        cache_dependency,
     );
 }
 
@@ -634,7 +654,7 @@ const MacroPbtProgram = struct {
     alloc_size: u64,
     count: u8,
 
-    fn deinit(self: *MacroPbtProgram, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *MacroPbtProgram, allocator: std.mem.Allocator) void {
         allocator.free(self.source);
         allocator.free(self.base_name);
         allocator.free(self.acc_name);
@@ -691,7 +711,7 @@ pub const ArithmeticExpr = struct {
     text: []u8,
     value: i64,
 
-    fn deinit(self: *ArithmeticExpr, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *ArithmeticExpr, allocator: std.mem.Allocator) void {
         allocator.free(self.text);
         self.* = undefined;
     }

@@ -1,0 +1,20 @@
+// T5/item3 minimal FFI corpus: call a hand-written external assembly routine
+// through the ordinary @extern declaration. No emitter/IR changes involved.
+@extern sa_ext_triple(x: i64) -> i64
+
+@const MSG_OK = utf8:"external asm ok\n"
+@const MSG_BAD = utf8:"external asm bad\n"
+
+@main() -> i32:
+L_ENTRY:
+    seven = call @sa_ext_triple(7)
+    expect = eq seven, 21
+    br expect -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&MSG_OK, 16)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&MSG_BAD, 17)
+    return 1

@@ -27,6 +27,7 @@ pub const Command = enum {
     build_wasm,
     build_js,
     build_c,
+    build_asm,
     build_obj,
     build_lib,
     bc2sa,

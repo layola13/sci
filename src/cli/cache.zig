@@ -259,6 +259,131 @@ pub fn stdRootFromEnv(allocator: std.mem.Allocator) ![]u8 {
     return env_root;
 }
 
+/// Persistent flatten+verify skip cache (口径② a+c): a toolchain-level
+/// product, deliberately NOT part of `clear_sa_cache` / `sa cache clean`
+/// (cleanProjectCache only owns `<project>/.sa_cache`, cleanFrontendCache
+/// only owns `~/.cache/sa/frontend`). "Cold" in the perf protocol means
+/// the project cache is cold; this toolchain cache stays warm across
+/// builds, like a precompiled header. Layout:
+/// `<root>/expanded/<key-hex>.bin` (a 片) and `<root>/verdicts/<key-hex>`
+/// (c 片, empty marker files; presence + size 0 is a hit).
+/// Root: $SA_STD_FLATTEN_CACHE_DIR, else $XDG_CACHE_HOME/sa/std-flatten/v1,
+/// else $HOME/.cache/sa/std-flatten/v1 (the same XDG→HOME fallback chain
+/// as broker_runtime.frontendCacheRoot). A missing HOME with no env
+/// override means "no disk cache", never a crash: callers treat null
+/// as a miss.
+pub const stdFlattenCacheMaxEntries: usize = 4096;
+pub const stdFlattenCacheMaxBytes: u64 = 256 * 1024 * 1024;
+
+pub fn stdFlattenCacheDir(allocator: std.mem.Allocator) ?[]u8 {
+    if (sio.getEnvVarOwned(allocator, "SA_STD_FLATTEN_CACHE_DIR")) |dir| {
+        if (dir.len != 0) return dir;
+        allocator.free(dir);
+    } else |_| {}
+    if (sio.getEnvVarOwned(allocator, "XDG_CACHE_HOME")) |base| {
+        defer allocator.free(base);
+        if (base.len != 0) {
+            return std.fs.path.join(allocator, &.{ base, "sa", "std-flatten", "v1" }) catch null;
+        }
+    } else |_| {}
+    if (sio.getEnvVarOwned(allocator, "HOME")) |home| {
+        defer allocator.free(home);
+        if (home.len != 0) {
+            return std.fs.path.join(allocator, &.{ home, ".cache", "sa", "std-flatten", "v1" }) catch null;
+        }
+    } else |_| {}
+    return null;
+}
+
+/// Atomic file write shared by the a/c disk caches: write a uniquely
+/// named tmp file in the target directory, fsync, rename over the
+/// target (same tmp+rename shape as pkg/sum.zig and pkg/lock.zig).
+/// Concurrent writers never share a tmp name (random suffix); a reader
+/// that meets a half-written tmp file ignores it, since only the final
+/// name is ever read. Errors propagate; callers swallow them (the disk
+/// cache is best-effort, never a build error).
+pub fn writeFileAtomic(allocator: std.mem.Allocator, path: []const u8, bytes: []const u8) !void {
+    try ensureParentDir(path);
+    var random: [8]u8 = undefined;
+    sio.io().random(&random);
+    const suffix = std.fmt.bytesToHex(random, .lower);
+    const tmp = try std.fmt.allocPrint(allocator, "{s}.tmp.{s}", .{ path, suffix[0..] });
+    defer allocator.free(tmp);
+    errdefer sio.cwd().deleteFile(tmp) catch {};
+    var file = try sio.cwd().createFile(tmp, .{ .truncate = true });
+    var file_open = true;
+    errdefer if (file_open) file.close();
+    try file.writeAll(bytes);
+    try file.sync();
+    file.close();
+    file_open = false;
+    if (std.fs.path.isAbsolute(path)) {
+        try sio.renameAbsolute(tmp, path);
+    } else {
+        try sio.cwd().rename(tmp, sio.cwd(), path);
+    }
+}
+
+fn stdFlattenBudgetEntryLessThan(_: void, a: StdFlattenBudgetEntry, b: StdFlattenBudgetEntry) bool {
+    return a.mtime_ns < b.mtime_ns;
+}
+
+const StdFlattenBudgetEntry = struct {
+    path: []u8,
+    size: u64,
+    mtime_ns: i128,
+};
+
+/// Evict oldest-first (by mtime) until the std-flatten cache fits
+/// 4096 entries / 256 MiB. Best-effort housekeeping: every failure is
+/// silent, never a build error. Tmp files (`*.tmp.*`) are skipped: they
+/// belong to in-flight writers, not to the cache.
+pub fn enforceStdFlattenCacheBudget(allocator: std.mem.Allocator) void {
+    const root = stdFlattenCacheDir(allocator) orelse return;
+    defer allocator.free(root);
+    var candidates = std.array_list.Managed(StdFlattenBudgetEntry).init(allocator);
+    defer {
+        for (candidates.items) |cand| allocator.free(cand.path);
+        candidates.deinit();
+    }
+    var total_count: usize = 0;
+    var total_bytes: u64 = 0;
+    for ([_][]const u8{ "expanded", "verdicts" }) |sub| {
+        const sub_path = std.fs.path.join(allocator, &.{ root, sub }) catch return;
+        defer allocator.free(sub_path);
+        var dir = sio.cwd().openDir(sub_path, .{ .iterate = true }) catch continue;
+        defer dir.close();
+        var iter = dir.iterate();
+        while (iter.next() catch null) |entry| {
+            if (entry.kind != .file) continue;
+            if (std.mem.indexOf(u8, entry.name, ".tmp.") != null) continue;
+            const file_path = std.fs.path.join(allocator, &.{ sub_path, entry.name }) catch return;
+            const stat = sio.cwd().statFile(file_path) catch {
+                allocator.free(file_path);
+                continue;
+            };
+            if (stat.kind != .file) {
+                allocator.free(file_path);
+                continue;
+            }
+            candidates.append(.{ .path = file_path, .size = stat.size, .mtime_ns = stat.mtime.toNanoseconds() }) catch {
+                allocator.free(file_path);
+                return;
+            };
+            total_count += 1;
+            total_bytes += stat.size;
+        }
+    }
+    if (total_count <= stdFlattenCacheMaxEntries and total_bytes <= stdFlattenCacheMaxBytes) return;
+    std.mem.sort(StdFlattenBudgetEntry, candidates.items, {}, stdFlattenBudgetEntryLessThan);
+    for (candidates.items) |cand| {
+        if (total_count <= stdFlattenCacheMaxEntries and total_bytes <= stdFlattenCacheMaxBytes) break;
+        sio.cwd().deleteFile(cand.path) catch continue;
+        total_count -= 1;
+        total_bytes -|= cand.size;
+    }
+}
+
 pub const buildSabConstIndex = @import("sab_cache.zig").buildSabConstIndex;
 
 pub const putSabFunctionAlias = @import("sab_cache.zig").putSabFunctionAlias;
@@ -328,9 +453,37 @@ pub fn projectCacheManifestValid(
     if (!jsonIntEquals(jsonGetObject(parsed.value, "version") catch return false, 1)) return false;
     if (!jsonStringEquals(jsonGetObject(parsed.value, "kind") catch return false, kind.dirName())) return false;
     if (!jsonStringEquals(jsonGetObject(parsed.value, "key") catch return false, key.slice())) return false;
-    if (!(projectCacheArtifactMatchesManifest(allocator, jsonGetObject(parsed.value, "artifact") catch return false, artifact_path) catch return false)) return false;
-    if (!(projectCacheArtifactMatchesManifest(allocator, jsonGetObject(parsed.value, "output") catch return false, out_path) catch return false)) return false;
+    const artifact_value = jsonGetObject(parsed.value, "artifact") catch return false;
+    const output_value = jsonGetObject(parsed.value, "output") catch return false;
+    if (manifestEntriesShareDigest(artifact_value, output_value)) {
+        // Knife 1 (R1752, scheme A): a CGU store records one digest for
+        // both entries because the artifact and the output were the same
+        // file, so the artifact was never hashed independently at store
+        // time. Re-hashing it here would only re-prove what the output
+        // hash already proves: hash output.bin once, and keep the
+        // artifact's size check. Entries with different digests (the
+        // non-CGU shape) take the original two-hash path below, unchanged.
+        // The CGU hit path never reads artifact.sa.bc back
+        // (build_exe.zig:379-382), so a same-size corruption of that file
+        // is undetectable here but harmless; it is overwritten on the
+        // next cold store.
+        if (!projectCacheArtifactSizeMatchesManifest(artifact_value, artifact_path)) return false;
+        if (!(projectCacheArtifactMatchesManifest(allocator, output_value, out_path) catch return false)) return false;
+        return true;
+    }
+    if (!(projectCacheArtifactMatchesManifest(allocator, artifact_value, artifact_path) catch return false)) return false;
+    if (!(projectCacheArtifactMatchesManifest(allocator, output_value, out_path) catch return false)) return false;
     return true;
+}
+
+/// True when a manifest's artifact and output entries record the same
+/// sha256 digest, i.e. the entry has the CGU shape produced by a store of
+/// one file under both names. Missing or non-string digests never count.
+fn manifestEntriesShareDigest(artifact_value: std.json.Value, output_value: std.json.Value) bool {
+    const artifact_sha = jsonGetObject(artifact_value, "sha256") catch return false;
+    const output_sha = jsonGetObject(output_value, "sha256") catch return false;
+    if (artifact_sha != .string or output_sha != .string) return false;
+    return std.mem.eql(u8, artifact_sha.string, output_sha.string);
 }
 
 pub fn projectCacheManifestPath(allocator: std.mem.Allocator, project_root: []const u8, kind: BuildCacheKind, key: ProjectCacheKey) ![]u8 {
@@ -344,11 +497,19 @@ pub const jsonStringEquals = @import("json.zig").jsonStringEquals;
 pub const jsonIntEquals = @import("json.zig").jsonIntEquals;
 
 pub fn projectCacheArtifactMatchesManifest(allocator: std.mem.Allocator, artifact_value: std.json.Value, path: []const u8) !bool {
-    const stat = sio.cwd().statFile(path) catch return false;
-    if (stat.kind != .file or stat.size == 0) return false;
-    if (!jsonIntEquals(try jsonGetObject(artifact_value, "size"), stat.size)) return false;
+    if (!projectCacheArtifactSizeMatchesManifest(artifact_value, path)) return false;
     const hash_hex = try hashFileHex(allocator, path);
     return jsonStringEquals(try jsonGetObject(artifact_value, "sha256"), hash_hex[0..]);
+}
+
+/// Size-only half of the manifest check: the file must exist, be
+/// non-empty, and match the recorded size. Used on the knife-1 shared
+/// digest path, where the artifact's content hash is the output's hash
+/// by construction and is verified exactly once, on the output file.
+pub fn projectCacheArtifactSizeMatchesManifest(artifact_value: std.json.Value, path: []const u8) bool {
+    const stat = sio.cwd().statFile(path) catch return false;
+    if (stat.kind != .file or stat.size == 0) return false;
+    return jsonIntEquals(jsonGetObject(artifact_value, "size") catch return false, stat.size);
 }
 
 pub fn readTextFileAlloc(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
@@ -371,8 +532,32 @@ pub fn projectCacheStore(
     defer allocator.free(cached_output);
     try copyFileAlloc(allocator, artifact_path, cached_artifact);
     try copyFileAlloc(allocator, out_path, cached_output);
-    try projectCacheWriteManifest(allocator, project_root, kind, key, cached_artifact, cached_output);
+    if (pathsReferToSameFile(allocator, artifact_path, out_path)) {
+        // Knife 1 (R1752, scheme A): the CGU build-exe paths store the
+        // linked executable twice under one path. The two cached copies
+        // are byte-identical by construction, so hash once and record the
+        // same digest for both manifest entries. The manifest format is
+        // unchanged, so old entries need no migration.
+        const shared_hash = try hashFileHex(allocator, cached_artifact);
+        try projectCacheWriteManifestWithSharedHash(allocator, project_root, kind, key, cached_artifact, cached_output, shared_hash[0..]);
+    } else {
+        try projectCacheWriteManifest(allocator, project_root, kind, key, cached_artifact, cached_output);
+    }
     enforceProjectCacheBudget(allocator, project_root, kind, key);
+}
+
+/// True when two path spellings name the same file: identical strings,
+/// or identical canonical paths (covers `./` spellings and symlinks).
+/// Any failure to resolve falls back to false, i.e. the safe two-hash
+/// path; a false positive here would be the only way to mislabel two
+/// different files as one, so resolution errors never claim sameness.
+pub fn pathsReferToSameFile(allocator: std.mem.Allocator, a: []const u8, b: []const u8) bool {
+    if (std.mem.eql(u8, a, b)) return true;
+    const real_a = sio.cwd().realpathAlloc(allocator, a) catch return false;
+    defer allocator.free(real_a);
+    const real_b = sio.cwd().realpathAlloc(allocator, b) catch return false;
+    defer allocator.free(real_b);
+    return std.mem.eql(u8, real_a, real_b);
 }
 
 pub fn copyFileAlloc(allocator: std.mem.Allocator, src_path: []const u8, dst_path: []const u8) !void {
@@ -389,6 +574,23 @@ pub fn projectCacheWriteManifest(
     cached_artifact: []const u8,
     cached_output: []const u8,
 ) !void {
+    try projectCacheWriteManifestWithSharedHash(allocator, project_root, kind, key, cached_artifact, cached_output, null);
+}
+
+/// Manifest writer with an optional precomputed digest. When
+/// `shared_hash` is a 64-character hex digest, both entries record it
+/// and neither file is hashed here (knife 1: the caller already hashed
+/// the one file both entries describe). When null, each entry hashes
+/// its own file, exactly as before.
+pub fn projectCacheWriteManifestWithSharedHash(
+    allocator: std.mem.Allocator,
+    project_root: []const u8,
+    kind: BuildCacheKind,
+    key: ProjectCacheKey,
+    cached_artifact: []const u8,
+    cached_output: []const u8,
+    shared_hash: ?[]const u8,
+) !void {
     const manifest_path = try projectCacheManifestPath(allocator, project_root, kind, key);
     defer allocator.free(manifest_path);
     try ensureParentDir(manifest_path);
@@ -402,9 +604,9 @@ pub fn projectCacheWriteManifest(
     try writer.writeAll(",\"key\":");
     try writeJsonString(writer, key.slice());
     try writer.writeByte(',');
-    try writeCacheArtifactManifestEntry(writer, allocator, "artifact", cached_artifact);
+    try writeCacheArtifactManifestEntry(writer, allocator, "artifact", cached_artifact, shared_hash);
     try writer.writeByte(',');
-    try writeCacheArtifactManifestEntry(writer, allocator, "output", cached_output);
+    try writeCacheArtifactManifestEntry(writer, allocator, "output", cached_output, shared_hash);
     try writer.writeAll("}\n");
     try fw.interface.flush();
 }
@@ -523,9 +725,19 @@ pub fn projectPathExists(path: []const u8) bool {
     return true;
 }
 
-pub fn writeCacheArtifactManifestEntry(writer: anytype, allocator: std.mem.Allocator, name: []const u8, path: []const u8) !void {
+pub fn writeCacheArtifactManifestEntry(writer: anytype, allocator: std.mem.Allocator, name: []const u8, path: []const u8, precomputed_hash: ?[]const u8) !void {
     const stat = try sio.cwd().statFile(path);
-    const hash_hex = try hashFileHex(allocator, path);
+    // A precomputed digest must be a full 64-character hex string; anything
+    // else falls back to hashing the file, so a bad caller can never write
+    // a short or malformed digest into the manifest.
+    var computed_hash: [64]u8 = undefined;
+    const hash_hex: []const u8 = blk: {
+        if (precomputed_hash) |hex| {
+            if (hex.len == 64) break :blk hex;
+        }
+        computed_hash = try hashFileHex(allocator, path);
+        break :blk computed_hash[0..];
+    };
     try writer.writeByte('"');
     try writer.writeAll(name);
     try writer.writeAll("\":{\"size\":");

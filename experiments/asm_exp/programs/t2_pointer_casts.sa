@@ -1,0 +1,60 @@
+// T2 extra family: alloc / ptr_add / bitcast / take / assume_borrow /
+// assume_safe / inext / zext / trunc.
+// Expected stdout: 8,5,0,-1,4294967295,1,1,
+// Expected exit code: 14.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    p0 = alloc 16
+    p1 = ptr_add p0, 8
+    b0 = bitcast p0 as u64
+    b1 = bitcast p1 as u64
+    d = sub b1, b0
+    slot = stack_alloc 8
+    store slot+0, 5 as i64
+    v = take slot+0
+    after = load slot+0 as i64
+    safe = assume_safe p0
+    borrow = assume_borrow p1
+    same = eq safe, b0
+    u = 4294967295 as u32
+    sx = inext u
+    zx = zext u
+    t = trunc 4294967297
+    call @show(d)
+    call @show(v)
+    call @show(after)
+    call @show(sx)
+    call @show(zx)
+    call @show(t)
+    call @show(same)
+    call @sa_print_bytes(&NL, 1)
+    s1 = add d, v
+    s2 = add s1, sx
+    s3 = add s2, t
+    total = add s3, same
+    return total

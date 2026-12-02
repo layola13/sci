@@ -1,0 +1,46 @@
+// T2 extra form: fallible return (`T!`) and `?` unwrap.
+// asm backend convention: fallible calls return the address of a 16-byte wire
+// aggregate {u32 status @0, T payload @8}; `?` loads the payload.
+// NOTE: the wire buffer is static, so nested fallible calls are not reentrant
+// in this fast path.
+// Expected stdout: "7\n", exit code 7.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@maybe(which: i64) -> i64!:
+L_ENTRY:
+    c = eq which, 0
+    br c -> L_FAIL, L_OK
+L_FAIL:
+    return 0
+L_OK:
+    return which
+
+@main() -> i32:
+L_ENTRY:
+    r_ok = call @maybe(7)
+    v_ok = ? r_ok
+    r_fail = call @maybe(0)
+    v_fail = ?r_fail
+    br_null v_fail -> L_NULL, L_FAIL
+L_NULL:
+    call @sa_print_i64(v_ok)
+    call @sa_print_bytes(&NL, 1)
+    return 7
+L_FAIL:
+    panic(1)
+    return 0

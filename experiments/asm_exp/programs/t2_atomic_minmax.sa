@@ -1,0 +1,45 @@
+// T2 extra form: atomic_rmw_min/max/umin/umax.
+// Returns the previous value; the slot converges to 9.
+// Expected stdout: 10,3,7,2,9,
+// Expected exit code: 9.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 32
+    atomic_store s+0, 10 as i64 seq_cst
+    mn = atomic_rmw_min s+0, 3 as i64 acq_rel
+    mx = atomic_rmw_max s+0, 7 as i64 acq_rel
+    umn = atomic_rmw_umin s+0, 2 as i64 acq_rel
+    umx = atomic_rmw_umax s+0, 9 as i64 acq_rel
+    final = atomic_load s+0 as i64 acquire
+    call @show(mn)
+    call @show(mx)
+    call @show(umn)
+    call @show(umx)
+    call @show(final)
+    call @sa_print_bytes(&NL, 1)
+    return final

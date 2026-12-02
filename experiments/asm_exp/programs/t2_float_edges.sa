@@ -1,0 +1,46 @@
+// T2 extra form: fcmp_ne/le/ge and fptrunc (f64 rounded through f32).
+// NOTE: fptrunc keeps the value in the f64 slot after f32 rounding, rather
+// than storing a 4-byte f32 layout.
+// Expected stdout: 16777216,16777217,1,1,1,
+// Expected exit code: 0.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const SEP = utf8:","
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@show(v: i64) -> void:
+L_ENTRY:
+    call @sa_print_i64(v)
+    call @sa_print_bytes(&SEP, 1)
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    big = sitofp 16777217 as f64
+    narrow = fptrunc big as f32
+    i_narrow = fptosi narrow
+    i_full = fptosi big
+    ne1 = fcmp_ne 1.5, 2.5
+    le1 = fcmp_le 2.0, 2.0
+    ge1 = fcmp_ge 2.0, 2.0
+    call @show(i_narrow)
+    call @show(i_full)
+    call @show(ne1)
+    call @show(le1)
+    call @show(ge1)
+    call @sa_print_bytes(&NL, 1)
+    return 0
