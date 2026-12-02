@@ -86,25 +86,24 @@ R1	sa_binary_heap_clear	869	consumer not an SA2 expression assignment/br (bitwis
 R1	sa_binary_heap_clear	877	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_append	905	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_append	909	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R2	binary_heap_next_capacity	51	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_with_capacity	86	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_sift_down	274	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_sift_down	286	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_sift_down	290	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_sift_down	297	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_sift_down	301	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_sift_down	305	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_grow	422	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_grow	432	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_grow	443	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_realloc	479	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	binary_heap_realloc	483	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_reserve	529	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_reserve_exact	565	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_shrink_to	614	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_into_sorted_vec	696	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_into_sorted_vec	703	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_into_sorted_vec	727	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R3	sa_binary_heap_try_with_capacity	120	eligible bang still present (not at a verifiable exit path)
-R3	sa_binary_heap_into_sorted_vec	742	eligible bang still present (not at a verifiable exit path)
-R4	sa_binary_heap_into_sorted_vec	719	stack slot still used as loop-carried merge, not a diamond
+R2	sa_binary_heap_with_capacity	85	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_sift_down	273	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_sift_down	285	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_sift_down	289	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_sift_down	296	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_sift_down	300	shared join (multi-predecessor L_DONE_RIGHT_BRANCH): not the safe adjacent terminal-arm shape; duplicating the join or falling through into a non-adjacent block refused
+R2	binary_heap_sift_down	304	shared join (multi-predecessor L_DONE_RIGHT_BRANCH): not the safe adjacent terminal-arm shape; duplicating the join or falling through into a non-adjacent block refused
+R2	binary_heap_grow	421	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_grow	431	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_grow	442	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_realloc	478	non-adjacent arms: restructuring failed sa check
+R2	binary_heap_realloc	482	non-adjacent arms: restructuring failed sa check
+R2	sa_binary_heap_reserve	528	non-adjacent arms: restructuring failed sa check
+R2	sa_binary_heap_reserve_exact	564	non-adjacent arms: restructuring failed sa check
+R2	sa_binary_heap_shrink_to	613	non-adjacent arms: restructuring failed sa check
+R2	sa_binary_heap_into_sorted_vec	695	non-adjacent arms: restructuring failed sa check
+R2	sa_binary_heap_into_sorted_vec	702	non-adjacent arms: restructuring failed sa check
+R2	sa_binary_heap_into_sorted_vec	726	non-adjacent arms: restructuring failed sa check
+R3	sa_binary_heap_try_with_capacity	119	eligible bang still present (not at a verifiable exit path)
+R3	sa_binary_heap_into_sorted_vec	741	eligible bang still present (not at a verifiable exit path)
+R4	sa_binary_heap_into_sorted_vec	718	stack slot still used as loop-carried merge, not a diamond

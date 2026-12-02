@@ -425,3 +425,127 @@ provably transparent" 成为独立的未折原因，与"形状不可折"、"验�
   `util/{rewrite.py,analyze.py,account.py}`、`util/<name>.util.sa2`、
   `util/<name>.util.s13.sa2`、`util/accounting*.json`、`util/leftovers_*.txt`、
   本文档。本地提交到 `sa2` 分支，不 push。
+
+---
+
+## 11. 第 15 段：共享合并标签的结构化 + 利用率重跑
+
+第 12/13 段共同点名的最后一个阻塞项。段 14 已打掉求值顺序，本段打掉**共享
+合并标签**。R2 从 91/117 升到 **93/117**。其余三类与行数只受连带影响。
+
+### 11.1 本段做了什么
+
+`util/rewrite.py` 新增 `shared_join_candidates`（R5 通道）与 `sharedfrom`
+命令。安全条件的**明确定义**写在 `SA2-DESIGN.md` §35–38：在一个函数/宏区域
+内统计所有 `br`/`jmp` 的目标边，入边 ≥ 2 的标签才算共享汇合标签；只接受
+"`br cond -> T, S`，其中 `S` 为共享汇合标签且恰为 `B` 的下一块，`T` 为单入口
+（入边恰好 1）、以 `return`/`panic`/`ret` 终止、体内无其它标签与控制流"这一种
+形态。改写为 `if cond { <T 体> }`，假分支自然落入 `S`；`S` 的文本定义与其它
+前驱的跳转一字不改，**同一汇合点只复用、不复制、不与别的汇合点合并**。
+
+入边在每个候选上按当前区域重新统计（`_incoming_edges`），不缓存、不跨函数，
+同名前缀的标签互不干扰。静态条件只是必要条件，每个候选仍通过实际展开 →
+`sa check` → 行为探针的验证闸门。
+
+`expand.zig` 无展开语义变化；新增 3 项 phase-8 单测固定本段依赖的性质：
+
+1. 终止臂保留合成汇合标签且前置复用标签（`L_SA2_end_N` 恰好落在复用标签前）；
+2. 共享汇合的两条边展开后仍解析到同一标签定义；
+3. 结构化循环体内的缩进标签逐字保留。
+
+### 11.2 重跑方法（任务三）
+
+与第 13/14 段一致，从**上段终态**出发追加新通道，避免 greedy 漂移污染归因：
+
+```bash
+cd experiments/sa2/util
+cp <name>.util.sa2 <name>.util.s14.sa2          # 段 14 终态留档
+cp accounting.json accounting.s14.json
+cd ../../..
+python3 experiments/sa2/util/rewrite.py sharedfrom <name> \
+    experiments/sa2/util/<name>.util.s14.sa2 \
+    experiments/sa2/util/<name>.util.sa2
+python3 experiments/sa2/util/account.py
+```
+
+`sharedfrom` 只追加 R5 共享合并标签通道，R1/R3/R4 与已结构化的 R2 原样继承。
+实测新增结构化只落在两处：
+
+```
+hashmap    map_next_capacity:171        br requested_is_zero -> L_NEXT_CAP_ZERO, L_NEXT_CAP_LOOP
+binary_heap binary_heap_next_capacity:51 br requested_is_zero -> L_NEXT_CAP_ZERO, L_NEXT_CAP_LOOP
+```
+
+两处形态相同：`L_NEXT_CAP_LOOP` 同时被 `br` 的假分支和循环回边 `jmp` 指向
+（入边 2），且恰为 `br` 的下一块；真分支臂 `L_NEXT_CAP_ZERO` 单入口、以
+`return 0` 终止。改写后：
+
+```
+- br requested_is_zero -> L_NEXT_CAP_ZERO, L_NEXT_CAP_LOOP
++ if requested_is_zero {
++     !requested_is_zero
++     !requested
++     return 0
++ }
+  L_NEXT_CAP_LOOP:                # 同一个标签，循环回边仍指向这里
+```
+
+每个 `!` 释放行都留在搬入的臂内——它们不是 phase-2 可省叹号（参数与比较
+结果都不 eligible），故原样保留；省掉的是 `br` 与真分支臂的标签行，各 2 行。
+vec_deque 无满足条件的候选，终态逐字不变。
+
+### 11.3 四类利用率逐项对照（第 14 段 = 旧，第 15 段 = 新）
+
+池子由手写原件固定，不随改写变化。
+
+| 文件 | R1 临时链旧→新 | R2 结构化旧→新 | R3 叹号旧→新 | R4 三元旧→新 |
+|------|----------------|----------------|--------------|--------------|
+| hashmap | 32/293 → 32/293 | 40/50 → **41/50**（80.00%→82.00%） | 50/51 → 50/51 | 2/2 → 2/2 |
+| binary_heap | 8/87 → 8/87 | 18/28 → **19/28**（64.29%→67.86%） | 5/7 → 5/7 | 0/0 → 0/0 |
+| vec_deque | 36/230 → 36/230 | 33/39 → 33/39 | 14/14 → 14/14 | 0/0 → 0/0 |
+| **合计** | **76/610 → 76/610** | **91/117 → 93/117**（77.78%→79.49%） | **69/72 → 69/72** | **2/2 → 2/2** |
+
+R2 净增 2（+1.71pt），全部来自两个 `next_capacity` 的共享循环头；R1/R3/R4
+逐项零变化。
+
+### 11.4 行数对照（以手写原件为基准）
+
+| 文件 | SA 原行数 | 第 14 段 `.sa2` | 第 15 段 `.sa2` | 第 14 段净减 | 第 15 段净减 |
+|------|-----------|-----------------|-----------------|-------------|-------------|
+| hashmap | 2736 | 2452 | **2451** | 284（10.38%） | **285（10.42%）** |
+| binary_heap | 3004 | 2965 | **2964** | 39（1.30%） | **40（1.33%）** |
+| vec_deque | 4925 | 4807 | 4807 | 118（2.40%） | 118（2.40%） |
+| **合计** | **10665** | **10224** | **10222** | **441（4.14%）** | **443（4.15%）** |
+
+### 11.5 剩余卡点：为何只有两处能结构化
+
+段 14 终态的全部 R2 剩余 `br` 中，入边 ≥ 2 的共享汇合标签逐一核对后：
+
+- `binary_heap_sift_down` 的 `L_DONE_RIGHT_BRANCH` 被两条 `br` 共用，但不是
+  `br` 的紧邻下一块——中间隔着另一个条件块。结构化要么复制汇合臂，要么让
+  假分支落入非相邻的多前驱块，实测触发 `FallthroughForbidden`，**拒绝**。
+- `sa_map_keys_vec` 的 `L_MAP_KEYS_NEXT` 同时被 `br` 假分支与 `PUSH` 臂的
+  `jmp` 指向，而 `PUSH` 臂的 `!` 释放状态与假分支不同，结构化触发
+  `PhiStateConflict`，**拒绝**。
+- 其余剩余 `br` 是循环进位条件、非相邻臂、宏 `%name` 透传等既有边界，
+  不属于本段通道，保持原样。
+
+台账按新口径重列（`util/leftovers_<name>.txt`）：共享汇合但被拒绝的站点单独
+标注 "shared join (multi-predecessor ...)",与非相邻臂、循环进位条件分开计数。
+`util/analyze.py` 不因本段改变 R1/R2/R3/R4 的池子定义；R2 已结构化数仍以
+终态文件中 `if`/`while`/`for` 块数为准。
+
+### 11.6 验收证据
+
+- `zig test experiments/sa2/expand.zig`：**65/65**（原 62 项 + 3 项 phase-8）。
+- 第 1–6 期验收脚本（7/11/8/8/6/7）全部不退化。
+- 三文件终态 `.sa2` 经 `account.py` 逐个展开 + `sa check` + 行为探针：
+  `verify=true`、`probe=(32, "")`，与手写原件一致（沿用第 11 段同一 `@main`
+  探针）。
+- 留档：`util/<name>.util.s14.sa2`、`util/accounting.s14.json`；当前计数
+  `util/accounting.json`；逐站点台账 `util/leftovers_*.txt`。
+- 本段改动仅 `experiments/sa2/` 内：`SA2-DESIGN.md`、`expand.zig`、
+  `util/{rewrite.py,account.py}`、`util/<name>.util.sa2`、
+  `util/<name>.util.s14.sa2`、`util/accounting.json`、
+  `util/accounting.s14.json`、`util/leftovers_*.txt`、本文档。
+  `analyze.py` 本段未改（池子定义不变）。本地提交到 `sa2` 分支，不 push。

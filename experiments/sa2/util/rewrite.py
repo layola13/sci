@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import defaultdict
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 EXP = os.path.join(ROOT, "experiments/sa2/out/sa2expand")
@@ -617,6 +618,126 @@ def generalized_candidates(lines):
     return chosen
 
 
+def _incoming_edges(region):
+    """Count control-flow edges (br + jmp) that target each label in a region.
+
+    A label with >=2 incoming edges is a *shared join* (or a shared loop
+    header): more than one branch/loop converges on the same label.  Structuring
+    must reuse that one label, never duplicate it into separate arms.
+    """
+    incoming = defaultdict(int)
+    for idx, text in region:
+        s = text.strip()
+        jm = JMP.match(s)
+        if jm:
+            incoming[jm.group(1)] += 1
+        br = BR.match(s)
+        if br:
+            incoming[br.group(2)] += 1
+            incoming[br.group(3)] += 1
+    return incoming
+
+
+def shared_join_candidates(lines):
+    """R5 (segment 15): structure a br whose join label is shared.
+
+    Shape handled (the safe, provable one):
+
+        B:   ... cond = E
+             br cond -> T, S       # S is a shared join: >=2 incoming edges
+        S:   <continuation>        # S is the *immediately next* block
+        ...
+        T:   <terminal body>       # single incoming edge, ends in return/panic
+
+    Rewrite:
+
+        B:   ... cond = E
+             if cond { <terminal body of T> }
+        S:   <continuation>        # the SAME label, reused by all other edges
+        ...
+
+    The true arm T is moved into an `if`; its terminating instruction stays.
+    The false path falls through into S, so the br line disappears and the
+    shared join label is preserved verbatim for every other predecessor.  No
+    join point is ever duplicated or merged with a different one.
+
+    Strict preconditions (unlisted shapes are refused, never guessed):
+      * the false arm S is a shared join (>=2 incoming edges) AND the next
+        block after B, so fall-through lands exactly on S;
+      * the true arm T has exactly one incoming edge (single-entry), ends in a
+        terminator, and contains no internal label and no other control flow;
+      * every effective line of T's body is a plain SA/SA2 line (no labels), so
+        it can be relocated into the if without losing a jump target.
+
+    Every candidate still goes through the full verify gate (expand + sa check
+    + behavior probe); the static predicate only selects what to attempt.
+    """
+    funcs, _ = split_regions(lines)
+    edits = []
+    for fname, region in funcs:
+        bl = blocks(region)
+        bl_of = {lab: i for i, (lab, _) in enumerate(bl) if lab}
+        incoming = _incoming_edges(region)
+        for bi, (blab, bbody) in enumerate(bl):
+            if not bbody:
+                continue
+            bidx, blast = last_eff(bbody)
+            br = BR.match(blast.strip()) if blast else None
+            if not br:
+                continue
+            cond, T, F = br.groups()
+            # F must be a shared join and the immediately next block, so the
+            # false path falls through onto exactly that label.
+            if incoming.get(F, 0) < 2 or bl_of.get(F) != bi + 1:
+                continue
+            # T must be a single-entry, self-contained terminal block.
+            if T not in bl_of or incoming.get(T, 0) != 1:
+                continue
+            ti = bl_of[T]
+            tet, _ = exit_of(bl[ti])
+            if tet != "term":
+                continue
+            tbody = bl[ti][1]
+            # blocks() stores the block's own label as tbody[0]; only *extra*
+            # labels inside the arm would lose their single textual definition
+            # when the arm is relocated, so refuse those.
+            if any(LABEL.match(txt) for _, txt in tbody[1:]):
+                continue
+            # No internal control flow in the moved arm (the only terminator
+            # is the last effective line, already checked by exit_of).
+            if any(CTRL_FLOW.match(txt) for _, txt in tbody[1:] if effective(txt)):
+                continue
+            t_idxs = {idx for idx, _ in tbody}
+            start = bidx
+            end = tbody[-1][0] + 1
+            new = []
+            for idx, txt in region:
+                if idx < start or idx >= end:
+                    continue
+                if idx == bidx:
+                    new.append("    if %s {" % cond)
+                    for _, tline in tbody:
+                        if not effective(tline) or LABEL.match(tline):
+                            continue
+                        new.append("    " + tline if tline.startswith("    ") else tline)
+                    new.append("    }")
+                elif idx in t_idxs:
+                    continue
+                else:
+                    new.append(txt)
+            edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                            "kind": "shared-join-if", "cond": cond,
+                                            "join": F, "arm": T,
+                                            "incoming": incoming[F]}))
+    edits.sort(key=lambda e: e[0])
+    chosen, last_end = [], -1
+    for e in edits:
+        if e[0] >= last_end:
+            chosen.append(e)
+            last_end = e[1]
+    return chosen
+
+
 def ternary_candidates(lines):
     """R4: two arms storing the same slot with different values, then joining.
 
@@ -827,7 +948,8 @@ def main():
     h = Harness(name)
     base = open(os.path.join(HARDEN2, name + ".sa2"), encoding="utf-8").read().splitlines()
     print("name", name, "base_lines", len(base), "probe", h.baseline())
-    stats = {"structure": 0, "general": 0, "ternary": 0, "fold": 0, "bang": 0}
+    stats = {"structure": 0, "general": 0, "ternary": 0, "fold": 0, "bang": 0,
+             "shared": 0}
     cur = base
     if cmd == "foldfrom":
         # Segment 13: start from a previous segment's final .sa2 and apply
@@ -837,16 +959,23 @@ def main():
         # changes greedy local optima for R2/R3).
         cur = open(sys.argv[3], encoding="utf-8").read().splitlines()
         cur = run_pass(h, cur, fold_candidates, "fold", stats)
+    elif cmd == "sharedfrom":
+        # Segment 15: start from the previous segment's terminal .sa2 and add
+        # only the shared-merge-label channel. Same verify gate; isolates this
+        # segment's R2 contribution instead of re-running the greedy passes.
+        cur = open(sys.argv[3], encoding="utf-8").read().splitlines()
+        cur = run_pass(h, cur, shared_join_candidates, "shared", stats)
     elif cmd in ("run", "all"):
         cur = run_pass(h, cur, ternary_candidates, "ternary", stats)
         cur = run_pass(h, cur, candidate_edits, "structure", stats)
         cur = run_pass(h, cur, generalized_candidates, "general", stats)
+        cur = run_pass(h, cur, shared_join_candidates, "shared", stats)
         cur = run_pass(h, cur, fold_candidates, "fold", stats)
         cur = run_pass(h, cur, bang_candidates, "bang", stats)
     good, why = h.verify(cur, "final")
     print("stats", stats, "final_lines", len(cur), "verify", good, why)
-    if cmd in ("run", "all", "foldfrom") and good:
-        outpath = sys.argv[4] if cmd == "foldfrom" else sys.argv[3]
+    if cmd in ("run", "all", "foldfrom", "sharedfrom") and good:
+        outpath = sys.argv[4] if cmd in ("foldfrom", "sharedfrom") else sys.argv[3]
         open(outpath, "w", encoding="utf-8").write("\n".join(cur) + "\n")
         print("wrote", outpath)
 
