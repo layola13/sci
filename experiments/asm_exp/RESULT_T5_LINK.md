@@ -81,6 +81,26 @@
 
 其余为插件/宿主符号（如 `sa_js_value_release`、`sa_fmt_buffer_*`、`sa_time_*`）与少量宿主对象文件依赖（`_Unwind_Resume`/`_DYNAMIC`），均非 asm 发射或链接缺陷。
 
+## family-1 收口：package 值符号是单文件链的假象
+
+`src_package_value`（27 文件，频次居首）连同 `lib_value`/`seed_value`/
+`leaf_value`/`entry_value`/`workspace_total`/`src_helper_value` 等 package
+值符号，**不是宿主符号**：它们是 demo 自身的跨文件符号，定义在同 demo 的
+`src/index.sa`、`src/helpers/index.sa` 里。
+
+单文件链接模型只把 `main.sa` 发射成一个对象、未内联其 `@import` 链，所以
+这些符号在 ld 阶段 undefined。验证脚本 `verify_family1.py` 把 `@import` 链
+递归内联成一个 SA 文本，再走完全相同的 asm-only emit → as → ld → run 链路：
+
+| 判定 | 数量 | 说明 |
+| --- | ---: | --- |
+| PASS | 18 | c/rosetta 两后端的 9 个 pkg demo，全链接并运行通过 |
+| INCOMPLETE_SOURCE | 9 | `demos/js/` 的 9 个 `main.sa` import 了不存在的 `src/index.sa`（只有 `main.mjs`），`sa build-exe` 同样报 `PackageNotResolved`，属语料不完整，非 asm 缺陷 |
+| STILL_HOST / GAP / GAP_ASM / GAP_LD | 0 | 无遗留宿主符号，无发射器/汇编/链接缺陷 |
+
+**结论**：family-1 无需往 `libsa_std_asm.a` 加任何实现（加了反而是伪造 demo
+私有符号、改语义）。逐文件证据见 `RESULT_FAMILY1.md`。
+
 ## 逐行结果
 
 ### sa_std（285）
