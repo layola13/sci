@@ -31,6 +31,7 @@ const reportVerifierMemoryStage = @import("compile.zig").reportVerifierMemorySta
 const resolveProjectFromSourcePath = @import("compile.zig").resolveProjectFromSourcePath;
 const trustedSabVerifyOk = @import("compile.zig").trustedSabVerifyOk;
 const proof_elim = @import("../proof_elim/pass.zig");
+const urem_strength = @import("../urem_strength/pass.zig");
 const verifyModeByte = @import("compile.zig").verifyModeByte;
 const writeMemoryStageSampleForOptions = @import("compile.zig").writeMemoryStageSampleForOptions;
 
@@ -211,6 +212,35 @@ pub fn compileSource(allocator: std.mem.Allocator, source_path: []const u8, opti
             defer allocator.free(report_path);
             if (report_path.len > 0) {
                 const text = proof_elim.reportText(allocator, &elim_report) catch null;
+                if (text) |t| {
+                    defer allocator.free(t);
+                    const f = sio.cwd().createFile(report_path, .{ .truncate = true }) catch null;
+                    if (f) |file| {
+                        defer file.close();
+                        file.writeAll(t) catch {};
+                    }
+                }
+            }
+        }
+    }
+
+    // Urem strength reduction (Muse DM 27518, option 2): urem x by 2^n
+    // becomes and x with 2^n - 1 where the divisor is a known constant
+    // power of two. Runs after flattening and proof-elim, before the
+    // content hash and verification, so the referee backstops it. Kill
+    // switch: UREM_STRENGTH=0. UREM_STRENGTH_REPORT=<path> writes a
+    // per-function report. The .sab path is out of scope.
+    if (urem_strength.isEnabled(allocator)) {
+        const urem_report = try urem_strength.runUremStrength(allocator, flat.instructions, flat.function_sigs, flat.test_sigs);
+        defer allocator.free(urem_report.funcs);
+        if (urem_report.rewritten > 0) {
+            const urem_writer = options.diagnostic_writer orelse &null_discarding.writer;
+            urem_writer.print("urem-strength: rewrote {d} urem by power-of-two to and in {d} functions\n", .{ urem_report.rewritten, urem_report.functions }) catch {};
+        }
+        if (sio.getEnvVarOwned(allocator, "UREM_STRENGTH_REPORT") catch null) |report_path| {
+            defer allocator.free(report_path);
+            if (report_path.len > 0) {
+                const text = urem_strength.reportText(allocator, &urem_report) catch null;
                 if (text) |t| {
                     defer allocator.free(t);
                     const f = sio.cwd().createFile(report_path, .{ .truncate = true }) catch null;
