@@ -1,0 +1,11 @@
+// BITWISE-3 (SA2): additive binds tighter than shift (5+3)<<1=16;
+// bitwise binds tighter than comparison (5&3)==1 -> 1. 16+1=17.
+// Expected exit code: 17.
+@main() -> i32:
+L_ENTRY:
+    a = 5
+    b = 3
+    x = a + b << 1
+    y = a & b == 1
+    z = x + y
+    return z

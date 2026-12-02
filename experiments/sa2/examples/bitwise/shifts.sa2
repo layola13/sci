@@ -1,0 +1,7 @@
+// BITWISE-2 (SA2): shifts chain left-to-right; 3<<2=12, 12>>1=6.
+// Expected exit code: 6.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    x = a << 2 >> 1
+    return x

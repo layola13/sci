@@ -1,0 +1,10 @@
+// BITWISE-4 (SA2): bitwise expression as condition uses `ne v, 0` truthiness.
+// 6&4=4 (nonzero) -> then arm -> exit 1.
+@main() -> i32:
+L_ENTRY:
+    a = 6
+    b = 4
+    if a & b {
+        return 1
+    }
+    return 2

@@ -20,19 +20,13 @@ L_ENTRY:
     shift2 = 16 as u64
     shift3 = 8 as u64
 
-    bits1 = shr bits0, shift1
-    hash1 = xor bits0, bits1
-    bits2 = shr hash1, shift2
-    hash2 = xor hash1, bits2
-    bits3 = shr hash2, shift3
-    hash3 = xor hash2, bits3
+    hash1 = bits0 ^ (bits0 >> shift1)
+    hash2 = hash1 ^ (hash1 >> shift2)
+    hash3 = hash2 ^ (hash2 >> shift3)
 
     !shift3
     !shift2
     !shift1
-    !bits3
-    !bits2
-    !bits1
     !bits0
     !key_bits
     !hash2
@@ -51,12 +45,10 @@ L_ENTRY:
     if cap == 0 {
 
     L_PROBE_INIT:
-        cap_minus_one = cap - 1
-        start_index = and hash, cap_minus_one
+        start_index = hash & (cap - 1)
         store index_slot+0, start_index as u64
         store remaining_slot+0, cap as u64
         !start_index
-        !cap_minus_one
         jmp L_PROBE_LOOP
 
     L_PROBE_LOOP:
@@ -630,8 +622,7 @@ L_ENTRY:
     cap = load map+HashMap_cap as u64
     len = load map+HashMap_len as u64
     tombs = load map+HashMap_tombs as u64
-    used = len + tombs
-    used_twice = shl used, 1
+    used_twice = (len + tombs) << 1
     cap_is_zero = cap == 0
     pressure = uge used_twice, cap
     grow = or cap_is_zero, pressure
@@ -712,7 +703,6 @@ L_PUT_END:
     !cap
     !len
     !tombs
-    !used
     !used_twice
     !pressure
     !grow
@@ -1834,14 +1824,12 @@ L_HASH_STR_BODY:
     byte = load byte_ptr+0 as u8
     byte64 = zext byte as u64
     h = load h_slot+0 as u64
-    mixed = xor h, byte64
-    next_h = mixed * HashMap_FNV_PRIME
+    next_h = (h ^ byte64) * HashMap_FNV_PRIME
     store h_slot+0, next_h as u64
     next_idx = idx + 1
     store idx_slot+0, next_idx as u64
     !next_idx
     !next_h
-    !mixed
     !h
     !byte64
     !byte
@@ -1855,18 +1843,12 @@ L_HASH_STR_DONE:
     shift1 = 32 as u64
     shift2 = 16 as u64
     shift3 = 8 as u64
-    bits1 = shr raw, shift1
-    hash1 = xor raw, bits1
-    bits2 = shr hash1, shift2
-    hash2 = xor hash1, bits2
-    bits3 = shr hash2, shift3
-    hash3 = xor hash2, bits3
+    hash1 = raw ^ (raw >> shift1)
+    hash2 = hash1 ^ (hash1 >> shift2)
+    hash3 = hash2 ^ (hash2 >> shift3)
     !shift3
     !shift2
     !shift1
-    !bits3
-    !bits2
-    !bits1
     !hash2
     !hash1
     !raw
@@ -1972,12 +1954,10 @@ L_ENTRY:
     if cap == 0 {
 
     L_PROBE_STR_INIT:
-        cap_minus_one = cap - 1
-        start_index = and hash, cap_minus_one
+        start_index = hash & (cap - 1)
         store index_slot+0, start_index as u64
         store remaining_slot+0, cap as u64
         !start_index
-        !cap_minus_one
         jmp L_PROBE_STR_LOOP
 
     L_PROBE_STR_LOOP:
@@ -2255,8 +2235,7 @@ L_ENTRY:
     cap = load map+HashMap_cap as u64
     len = load map+HashMap_len as u64
     tombs = load map+HashMap_tombs as u64
-    used = len + tombs
-    used_twice = shl used, 1
+    used_twice = (len + tombs) << 1
     cap_is_zero = cap == 0
     pressure = uge used_twice, cap
     grow = or cap_is_zero, pressure
@@ -2337,7 +2316,6 @@ L_PUT_STR_END:
     !cap
     !len
     !tombs
-    !used
     !used_twice
     !pressure
     !grow

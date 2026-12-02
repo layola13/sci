@@ -292,47 +292,47 @@ R1	sa_map_remove_entry_str	2676	consumer not an SA2 expression assignment/br (an
 R1	sa_map_remove_entry_str	2677	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_remove_entry_str	2682	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
 R1	sa_map_remove_entry_str	2683	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
-R2	map_next_capacity	179	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_rehash	214	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_rehash	232	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_rehash	237	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_reserve	399	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_shrink_to	442	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_clear	589	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_free	617	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	638	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_next_capacity	171	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_rehash	206	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_rehash	224	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_rehash	229	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_reserve	391	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_shrink_to	434	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_clear	581	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_free	609	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	629	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	632	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
 R2	sa_map_put	641	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	650	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	689	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_try_get_disjoint_mut_ptrs	857	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_try_get_disjoint_mut_ptrs	862	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_keys_vec	972	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_keys_vec	979	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_values_vec	1023	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_value_mut_ptrs_vec	1060	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_vec	1088	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_vec	1104	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_mut_ptrs_vec	1139	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_mut_ptrs_vec	1155	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_hash_str_seed	1830	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1886	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1906	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1914	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2263	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2266	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2275	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2314	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
-R3	sa_map_try_with_capacity	377	eligible bang still present (not at a verifiable exit path)
-R4	map_table_probe	46	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe	47	stack slot still used as loop-carried merge, not a diamond
-R4	map_rehash	227	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_keys_vec	965	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_values_vec	1016	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_value_mut_ptrs_vec	1053	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_iter_vec	1097	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_iter_mut_ptrs_vec	1148	stack slot still used as loop-carried merge, not a diamond
-R4	map_hash_str_seed	1820	stack slot still used as loop-carried merge, not a diamond
-R4	map_hash_str_seed	1821	stack slot still used as loop-carried merge, not a diamond
-R4	map_str_key_eq	1899	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe_str	1967	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe_str	1968	stack slot still used as loop-carried merge, not a diamond
+R2	sa_map_put	680	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	847	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	852	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	962	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	969	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_values_vec	1013	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_value_mut_ptrs_vec	1050	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_vec	1078	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_vec	1094	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_mut_ptrs_vec	1129	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_mut_ptrs_vec	1145	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_hash_str_seed	1820	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1868	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1888	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1896	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2242	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2245	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2254	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2293	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R3	sa_map_try_with_capacity	369	eligible bang still present (not at a verifiable exit path)
+R4	map_table_probe	40	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe	41	stack slot still used as loop-carried merge, not a diamond
+R4	map_rehash	219	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_keys_vec	955	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_values_vec	1006	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_value_mut_ptrs_vec	1043	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_vec	1087	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_mut_ptrs_vec	1138	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1810	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1811	stack slot still used as loop-carried merge, not a diamond
+R4	map_str_key_eq	1881	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1949	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1950	stack slot still used as loop-carried merge, not a diamond

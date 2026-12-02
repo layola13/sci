@@ -266,10 +266,15 @@ fn isIdentifier(s: []const u8) bool {
 
 // ---- Phase 3: integer expression sugar -----------------------------------
 //
-// Grammar (C precedence, lowest to highest):
-//   expr        := equality
+// Grammar (lowest to highest binding):
+//   expr        := ternary
+//   ternary     := equality [ '?' expr ':' ternary ]   (phase 4)
 //   equality    := relational (('==' | '!=') relational)*
-//   relational  := additive (('<' | '<=' | '>' | '>=') additive)*
+//   relational  := bitOr (('<' | '<=' | '>' | '>=') bitOr)*
+//   bitOr       := bitXor ('|' bitXor)*                 (phase 5)
+//   bitXor      := bitAnd ('^' bitAnd)*                 (phase 5)
+//   bitAnd      := shift ('&' shift)*                   (phase 5)
+//   shift       := additive (('<<' | '>>') additive)*   (phase 5)
 //   additive    := multiplicative (('+' | '-') multiplicative)*
 //   multiplicative := unary (('*' | '/' | '%') unary)*
 //   unary       := '-' unary | primary
@@ -277,18 +282,28 @@ fn isIdentifier(s: []const u8) bool {
 //   call        := 'call' '@' IDENT '(' <raw balanced args> ')'
 //
 // Phase 4 extends the lowest precedence level with the right-associative
-// conditional operator (C-style):
-//   expr        := ternary
-//   ternary     := equality [ '?' expr ':' ternary ]
-// The condition is an `equality` (never a statement); the true arm is a full
-// expr (so nested ternaries are allowed); the false arm is a ternary.
+// conditional operator (C-style): the condition is an `equality` (never a
+// statement); the true arm is a full expr (so nested ternaries are allowed);
+// the false arm is a ternary.
+//
+// Phase 5 inserts the bitwise/shift levels **between additive and comparison**
+// (per the segment-12 design): shift binds tightest, then '&', '^', '|', all
+// looser than '+'/'-' but tighter than the comparison levels. Among the five
+// themselves the relative order follows the C convention (shift > & > ^ > |).
+// Compared against full C this deliberately puts bitwise ops above comparison;
+// see SA2-DESIGN.md §23 for the rationale. Parentheses always override.
 //
 // Every operator maps to a fixed SA instruction name that is actually used
 // by handwritten sa_std. Signed forms are chosen once (no type inference);
 // users needing unsigned forms write plain SA, which is passed through.
 // A form with no mapping is a hard error, never an invented instruction.
 
-const Op = enum { add, sub, mul, div, rem, eq, ne, lt, le, gt, ge };
+const Op = enum {
+    add, sub, mul, div, rem,
+    shl, shr, // bitwise shifts (phase 5)
+    and_, or_, xor_, // bitwise and/or/xor (phase 5)
+    eq, ne, lt, le, gt, ge,
+};
 
 fn isCompareOp(op: Op) bool {
     return switch (op) {
@@ -299,6 +314,8 @@ fn isCompareOp(op: Op) bool {
 
 /// Canonical SA instruction for an operator. All names are verified against
 /// the sa_std corpus; there is deliberately no fallback (no guessed mnemonics).
+/// Phase 5 names (and/or/xor/shl/shr) were verified by counting `= <op> ` forms
+/// in handwritten sa_std: and=759, or=202, xor=48, shl=147, shr=29.
 fn opInstr(op: Op) []const u8 {
     return switch (op) {
         .add => "add",
@@ -306,6 +323,11 @@ fn opInstr(op: Op) []const u8 {
         .mul => "mul",
         .div => "sdiv",
         .rem => "srem",
+        .shl => "shl",
+        .shr => "shr",
+        .and_ => "and",
+        .or_ => "or",
+        .xor_ => "xor",
         .eq => "eq",
         .ne => "ne",
         .lt => "slt",
@@ -441,6 +463,18 @@ const ExprParser = struct {
                 self.saw_op = true;
                 return .{ .op = .ge };
             }
+            // Phase 5: shifts are two-character tokens. Checked before the
+            // single-character '<' / '>' fall-through so `<<`/`>>` win.
+            if (std.mem.eql(u8, two, "<<")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .shl };
+            }
+            if (std.mem.eql(u8, two, ">>")) {
+                self.pos += 2;
+                self.saw_op = true;
+                return .{ .op = .shr };
+            }
         }
         // Phase 4: '?' and ':' are our syntax. Seeing a '?' marks this RHS as
         // a ternary; a malformed one is a hard boundary, never a pass-through.
@@ -475,6 +509,21 @@ const ExprParser = struct {
             '%' => blk: {
                 self.saw_op = true;
                 break :blk .{ .op = .rem };
+            },
+            // Phase 5 bitwise operators. Note `&`, `|` and `^` are NOT SA
+            // operand syntax (unlike `%name` macro locals); seeing one commits
+            // this RHS to the expression layer.
+            '&' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .and_ };
+            },
+            '|' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .or_ };
+            },
+            '^' => blk: {
+                self.saw_op = true;
+                break :blk .{ .op = .xor_ };
             },
             '<' => blk: {
                 self.saw_op = true;
@@ -582,14 +631,81 @@ const ExprParser = struct {
         return lhs;
     }
 
-    fn parseRelational(self: *ExprParser) ExprError!*Expr {
+    // Phase 5: shift binds tighter than bitwise ops but looser than additive.
+    fn parseShift(self: *ExprParser) ExprError!*Expr {
         var lhs = try self.parseAdd();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .shl and op != .shr) break;
+                    _ = self.next();
+                    const rhs = try self.parseAdd();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    // Phase 5 bitwise tiers: '&' > '^' > '|' (tighter to looser), matching the
+    // relative order in C but placed above comparison (see grammar comment).
+    fn parseBitAnd(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseShift();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .and_) break;
+                    _ = self.next();
+                    const rhs = try self.parseShift();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseBitXor(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseBitAnd();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .xor_) break;
+                    _ = self.next();
+                    const rhs = try self.parseBitAnd();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseBitOr(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseBitXor();
+        while (true) {
+            switch (self.peek()) {
+                .op => |op| {
+                    if (op != .or_) break;
+                    _ = self.next();
+                    const rhs = try self.parseBitXor();
+                    lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
+                },
+                else => break,
+            }
+        }
+        return lhs;
+    }
+
+    fn parseRelational(self: *ExprParser) ExprError!*Expr {
+        var lhs = try self.parseBitOr();
         while (true) {
             switch (self.peek()) {
                 .op => |op| {
                     if (op != .lt and op != .le and op != .gt and op != .ge) break;
                     _ = self.next();
-                    const rhs = try self.parseAdd();
+                    const rhs = try self.parseBitOr();
                     lhs = try self.newExpr(.{ .bin = .{ .op = op, .lhs = lhs, .rhs = rhs } });
                 },
                 else => break,
@@ -1943,4 +2059,92 @@ test "phase4: slot result assigned to an owned register is a hard boundary" {
         \\
     ;
     try std.testing.expectError(error.TernarySlotAutoBangConflict, expandForTest(a, src));
+}
+
+// ---- Phase 5: bitwise / shift expression sugar -----------------------------
+
+test "phase5: and/or/xor map to corpus instructions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a & b ^ c | d\n");
+    // '&' binds tighter than '^', which binds tighter than '|'.
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_0 = and a, b\n").?;
+    const p_xor = std.mem.indexOf(u8, got, "    __sa2_e_1 = xor __sa2_e_0, c\n").?;
+    const p_or = std.mem.indexOf(u8, got, "    __sa2_e_2 = or __sa2_e_1, d\n").?;
+    const p_x = std.mem.indexOf(u8, got, "    x = __sa2_e_2\n").?;
+    try std.testing.expect(p_and < p_xor and p_xor < p_or and p_or < p_x);
+}
+
+test "phase5: shl/shr map to corpus instructions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a >> 2 << 1\n");
+    const p_shr = std.mem.indexOf(u8, got, "    __sa2_e_0 = shr a, 2\n").?;
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_1 = shl __sa2_e_0, 1\n").?;
+    try std.testing.expect(p_shr < p_shl);
+}
+
+test "phase5: additive binds tighter than shift" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = 1 + 2 << 3\n");
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add 1, 2\n").?;
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_1 = shl __sa2_e_0, 3\n").?;
+    try std.testing.expect(p_add < p_shl);
+}
+
+test "phase5: shift binds tighter than bitwise and" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a & b << 1\n");
+    const p_shl = std.mem.indexOf(u8, got, "    __sa2_e_0 = shl b, 1\n").?;
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_1 = and a, __sa2_e_0\n").?;
+    try std.testing.expect(p_shl < p_and);
+}
+
+test "phase5: bitwise binds tighter than comparison" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a & b == c\n");
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_0 = and a, b\n").?;
+    const p_eq = std.mem.indexOf(u8, got, "    __sa2_e_1 = eq __sa2_e_0, c\n").?;
+    try std.testing.expect(p_and < p_eq);
+}
+
+test "phase5: parentheses override bitwise precedence" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = (a | b) & c\n");
+    const p_or = std.mem.indexOf(u8, got, "    __sa2_e_0 = or a, b\n").?;
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_1 = and __sa2_e_0, c\n").?;
+    try std.testing.expect(p_or < p_and);
+}
+
+test "phase5: bitwise condition uses ne truthiness" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    if a & b {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_and = std.mem.indexOf(u8, got, "    __sa2_e_0 = and a, b\n").?;
+    const p_ne = std.mem.indexOf(u8, got, "    __sa2_e_1 = ne __sa2_e_0, 0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_1 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_and < p_ne and p_ne < p_br);
+}
+
+test "phase5: bitwise temps are deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = a ^ b\n    y = c | d\n";
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = xor a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = or c, d\n") != null);
 }
