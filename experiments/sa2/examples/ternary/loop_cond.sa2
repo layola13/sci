@@ -1,0 +1,17 @@
+// TERN-5 (SA2): a ternary as part of a loop condition. The condition is
+// re-evaluated at the loop head on each iteration (slot allocated each time).
+// flag=1 -> loop while i<3, i ends at 3.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    n = add 0, 3
+    flag = add 0, 1
+    while (flag ? i < n : i < 1) {
+        i_next = i + 1
+        store i_slot+0, i_next as i64
+        i = load i_slot+0 as i64
+    }
+    return i

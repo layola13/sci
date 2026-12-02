@@ -1,0 +1,9 @@
+// TERN-1 (SA2): basic ternary with a comparison condition.
+// a=3, b=7 -> a<b true -> x = a = 3.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 3
+    b = add 0, 7
+    x = a < b ? a : b
+    return x

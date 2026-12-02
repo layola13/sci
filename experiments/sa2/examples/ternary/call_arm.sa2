@@ -1,0 +1,12 @@
+// TERN-3 (SA2): a call inside a ternary arm, lowered to a temp in that arm.
+// flag=1 -> x = call @f() + 1 = 6.
+// Expected exit code: 6.
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    flag = add 0, 1
+    x = flag ? call @f() + 1 : 2
+    return x

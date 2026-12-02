@@ -389,3 +389,90 @@ unsigned；需要 `udiv` / `urem` / `ult` 等无符号形式时直接手写 SA�
 - 无符号/浮点运算、类型推导、布尔代数（`&&` / `||` / `!`）。
 - 跨基本块的值合并（phi）、`return` 表达式、宏内表达式。
 - 全量扫描、编译器 / 全管线集成。
+
+---
+
+# 第 4 期：三元表达式（`cond ? a : b`）
+
+## 17. 定位与铁规（第 4 期）
+
+仍是**纯文本语法糖**：把表达式层的三元机械展开成 SA 已有的
+`stack_alloc` / `br` / `store` / `load` / 标签，输出 `.sa`，全管线零改动。
+继续遵守无类型推导、无闭包、无字符串糖、无新语义、不跑全量扫描。
+
+**唯一新增能力**：表达式位置可写 `cond ? a : b`。两个臂**只许是表达式**（不许语句），
+且**只求值命中臂**。第 3 期 §16 把“跨基本块值合并”列为不做；第 4 期仅对三元这一种
+形态，用**第 1 期已验证的栈槽汇合**实现，不推广为通用的 phi / 多臂合并。
+
+## 18. 语法与结合性
+
+在第 3 期表达式文法的最低优先级处插入右结合的条件运算符：
+
+```
+expr        := ternary
+ternary     := equality [ '?' expr ':' ternary ]
+equality    := relational (('==' | '!=') relational)*
+...（其余同 §11）
+```
+
+- 条件是 `equality`：可以是标识符、比较、算术，或带括号的复合表达式；
+  **不能是语句或 SA 指令形**（如 `slt a, b`）。
+- 真臂是**完整 `expr`**，可再含三元、算术、比较、call；假臂递归到 `ternary`，
+  因此 `a ? b : c ? d : e` 按 `a ? b : (c ? d : e)` 解释（右结合）。
+- 二元/一元、`call` 的优先级与映射全部沿用第 3 期。
+
+## 19. 展开模板（栈槽汇合）
+
+设第 N 个三元（`tern_counter` 按源码展开顺序从 0 递增，与结构化块计数器独立）：
+
+```
+<indent><cond_prelude>                  ; 条件求值，复用第 3 期比较展开
+<indent>__sa2_s_M = stack_alloc 8       ; 分配汇合槽
+<indent>br <cond_reg> -> L_SA2_tern_then_N, L_SA2_tern_else_N
+L_SA2_tern_then_N:
+<indent><求值 a 的指令...>              ; 仅命中臂求值
+<indent>store __sa2_s_M+0, <a 的 Operand> as i64
+<indent>jmp L_SA2_tern_end_N
+L_SA2_tern_else_N:
+<indent><求值 b 的指令...>
+<indent>store __sa2_s_M+0, <b 的 Operand> as i64
+L_SA2_tern_end_N:
+<indent>__sa2_t_K = load __sa2_s_M+0 as i64   ; 汇合后取槽，作为该表达式的值
+```
+
+- 条件复用第 3 期 `expandCondition` 的同一底层函数：比较根 → `t = <cmp> a, b`；
+  裸标识符 → 直接作布尔寄存器；其他根 → 补 `t = ne <v>, 0`。
+- 槽名 `__sa2_s_M`、结果名 `__sa2_t_K` 与表达式临时 `__sa2_e_N` 共用确定性计数器，
+  同样的输入必得同样的输出；它们都是 generated 行，不参与第 2 期作用域追踪。
+- 槽在分支前分配、两臂各存一次、汇合后取一次；未命中臂的求值指令根本不生成到该路径，
+  因此“只求值命中臂”由控制流保证，不是运行期选择。
+- 三元作循环条件的一部分时，整段模板落在循环头标签之后，每次迭代重新分配/求值/汇合，
+  之后才执行循环自身的 `br`（已用 `sa check` 与运行对拍验证）。
+
+## 20. 临时量与编号
+
+- `__sa2_e_<N>`：表达式中间量（沿用第 3 期）。
+- `__sa2_s_<N>`：三元汇合槽。
+- `__sa2_t_<N>`：三元汇合结果（也是赋值右值的最终 Operand）。
+- 输入含 `__sa2_` / `L_SA2_` 前缀立即拒绝（含注释）；这些前缀只由展开器生成。
+
+## 21. 边界清单（撞到即停下报告，不硬造）
+
+1. **臂里出现语句形**（`return` / `jmp` / `store` / 赋值等）：`error.BadTernary`，
+   消息 `ternary boundary: arms must be expressions and condition must be an expression`。
+2. **条件不是表达式**（如 `slt a, b ? 1 : 2`）：同一硬错误。任何出现在赋值右值或条件里的
+   `?` 都“承诺”为三元语法；解析不成立即响亮报错，绝不原文透传让 `sa check` 给出晦涩错误。
+3. **槽位与 auto-`!` 相互干扰**：三元结果（`name = __sa2_t_N`）若赋给**第 2 期 release-eligible
+   （`alloc` / `call` 结果）的活跃寄存器**，`!name` 与槽值冲突（实测 `RegisterRedefinition` /
+   `MemoryLeak`）：`error.TernarySlotAutoBangConflict`，在 emit 阶段检查所有活动作用域的
+   `eligible` 集合后报错。不伪造所有权语义。
+4. **owned 值进槽**：`alloc` 或返回 `^ptr` 的 `call` 直接作为臂参与汇合，没有所有权合并机制
+   （SA 无 phi）；generated 临时按第 3 期规则永不自动补 `!`，owned 值会由 `sa check` 以
+   `MemoryLeak` 响亮拒绝——登记为边界，不硬造 `!` 或所有权传递。
+5. 第 1–3 期全部边界继续有效（浮点、无映射形态、`return` 中表达式、宏局部名等）。
+
+## 22. 本期不做
+
+- 语句臂、多臂 `?:`、C 式逗号表达式、短路布尔（`&&` / `||`）。
+- 所有权值跨臂合并、phi、last-use / 类型推导。
+- 全量扫描、编译器 / 全管线集成。

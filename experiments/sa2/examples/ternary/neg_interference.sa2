@@ -1,0 +1,15 @@
+// BOUNDARY: ternary result assigned to an owned (release-eligible) register.
+// `q` is declared via `call @mk()` and would be auto-released at scope exit;
+// a slot-loaded scalar result conflicts with that -> loud error.
+@mk() -> ^ptr:
+L_ENTRY:
+    p = alloc 8
+    return p
+
+@main() -> i32:
+L_ENTRY:
+    q = call @mk()
+    v = load q+0 as i64
+    flag = add 0, 1
+    q = flag ? v : v
+    return v

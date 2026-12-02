@@ -1,0 +1,7 @@
+// BOUNDARY: condition is an SA instruction form, not an expression -> loud error.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 1
+    b = add 0, 2
+    x = slt a, b ? 1 : 2
+    return x

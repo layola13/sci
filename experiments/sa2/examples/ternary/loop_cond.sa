@@ -1,0 +1,31 @@
+// TERN-5 (handwritten): ternary merge in the loop head, followed by the
+// `ne truth, 0` truthiness form and the loop `br`.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    store i_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    n = add 0, 3
+    flag = add 0, 1
+L_COND:
+    slot = stack_alloc 8
+    br flag -> L_T, L_E
+L_T:
+    c0 = slt i, n
+    store slot+0, c0 as i64
+    jmp L_M
+L_E:
+    c1 = slt i, 1
+    store slot+0, c1 as i64
+L_M:
+    truth = load slot+0 as i64
+    cond = ne truth, 0
+    br cond -> L_BODY, L_END
+L_BODY:
+    i_next = add i, 1
+    store i_slot+0, i_next as i64
+    i = load i_slot+0 as i64
+    jmp L_COND
+L_END:
+    return i

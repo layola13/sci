@@ -1,0 +1,28 @@
+// TERN-2 (handwritten): two independent stack-slot merges (outer + inner).
+// Expected exit code: 2.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 0
+    b = add 0, 1
+    c = add 0, 1
+    d = add 0, 2
+    e = add 0, 3
+    outer = stack_alloc 8
+    br a -> L_OT, L_OE
+L_OT:
+    store outer+0, b as i64
+    jmp L_OM
+L_OE:
+    inner = stack_alloc 8
+    br c -> L_IT, L_IE
+L_IT:
+    store inner+0, d as i64
+    jmp L_IM
+L_IE:
+    store inner+0, e as i64
+L_IM:
+    iv = load inner+0 as i64
+    store outer+0, iv as i64
+L_OM:
+    x = load outer+0 as i64
+    return x
