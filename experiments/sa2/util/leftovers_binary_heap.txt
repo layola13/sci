@@ -1,21 +1,21 @@
 RULE	FUNC	LINE	REASON
-R1	binary_heap_swap	14	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_swap	15	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_swap	18	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	binary_heap_swap	14	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_swap	15	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_swap	18	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_swap	19	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_next_capacity	50	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	binary_heap_next_capacity	54	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_with_capacity	85	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_try_with_capacity	120	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_len	136	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_capacity	142	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_len	136	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_capacity	142	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_is_empty	148	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_is_empty	149	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_is_empty	150	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_is_empty	150	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_peek	157	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_peek	158	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_peek	162	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_peek	163	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_peek	163	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_try_peek_mut_ptr	178	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_try_peek_mut_ptr	179	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_try_peek_mut_ptr	183	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -24,11 +24,11 @@ R1	sa_binary_heap_try_peek_mut_set_u64	203	foldable by shape but expansion faile
 R1	sa_binary_heap_try_peek_mut_set_u64	208	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_sift_up	232	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	binary_heap_sift_up	236	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_sift_up	239	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_sift_up	240	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_sift_up	241	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	binary_heap_sift_up	242	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	binary_heap_sift_up	243	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	binary_heap_sift_up	239	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_sift_up	240	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_sift_up	241	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_sift_up	242	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_sift_up	243	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_sift_up	244	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_sift_up	245	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	binary_heap_sift_down	291	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -41,47 +41,47 @@ R1	binary_heap_sift_down	305	foldable by shape but expansion failed sa check or 
 R1	binary_heap_sift_down	313	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_sift_down	314	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	binary_heap_sift_down	316	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	binary_heap_grow	444	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_grow	446	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	binary_heap_grow	444	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_grow	446	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_grow	447	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	binary_heap_realloc	502	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_realloc	503	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	binary_heap_realloc	502	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_realloc	503	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_realloc	504	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_reserve	552	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_reserve	553	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_reserve	552	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_reserve	553	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_reserve	561	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_reserve	565	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_reserve_exact	589	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_reserve_exact	590	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_reserve_exact	589	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_reserve_exact	590	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_reserve_exact	598	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_shrink_to	639	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_shrink_to	639	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_shrink_to	640	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_shrink_to	651	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_shrink_to_fit	678	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_shrink_to_fit	679	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_as_slice	699	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_as_slice	700	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_as_slice	699	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_as_slice	700	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_into_sorted_vec	731	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_into_sorted_vec	755	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_into_sorted_vec	761	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_into_sorted_vec	762	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_into_sorted_vec	761	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_into_sorted_vec	762	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_into_sorted_vec	763	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_into_sorted_vec	764	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_push	789	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_push	789	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_push	790	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_push	791	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_push	809	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_push	809	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_push	810	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_push	811	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_push	813	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_try_pop	828	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_try_pop	832	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_try_pop	834	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_try_pop	832	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_try_pop	834	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_try_pop	835	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_try_pop	836	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_try_pop	837	foldable by shape but expansion failed sa check or probe; kept as boundary
-R1	sa_binary_heap_try_pop	838	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_binary_heap_try_pop	839	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
+R1	sa_binary_heap_try_pop	838	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_binary_heap_try_pop	839	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_binary_heap_clear	869	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_binary_heap_clear	877	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_append	905	foldable by shape but expansion failed sa check or probe; kept as boundary

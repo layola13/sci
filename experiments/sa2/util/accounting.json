@@ -2,9 +2,9 @@
   "hashmap": {
     "orig_lines": 2736,
     "base_lines": 2718,
-    "final_lines": 2456,
-    "reduction": 280,
-    "reduction_pct": 10.23,
+    "final_lines": 2452,
+    "reduction": 284,
+    "reduction_pct": 10.38,
     "verify": true,
     "verify_detail": "ok",
     "probe": [
@@ -13,8 +13,8 @@
     ],
     "r1": {
       "pool": 293,
-      "used": 30,
-      "left": 263
+      "used": 32,
+      "left": 261
     },
     "r2": {
       "pool": 50,

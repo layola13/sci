@@ -319,3 +319,109 @@ R2/R3 的"满载"来自第 11/12 段多次 greedy 重排的局部最优；若从
 第 12 段基线另存 `util/accounting.s12.json`、终态 `.sa2` 另存
 `util/<name>.util.s12.sa2`。本段改动仅 `experiments/sa2/` 内；本地提交到 `sa2`
 分支，不 push。
+
+---
+
+## 10. 第 14 段：求值顺序安全的临时链合并 + 利用率重跑
+
+第 12/13 段共同点名的剩余阻塞有两项：**求值顺序**、共享合并标签。本段只打
+第一项，共享合并标签不做。
+
+### 10.1 本段做了什么
+
+`util/rewrite.py` 的 R1 折叠此前只允许生产者与消费者相邻（中间仅容许 `!`
+释放行）。本段把范围放宽到"中间每一行都可证明透明"，安全条件的**明确定义**
+写在 `SA2-DESIGN.md` §31–34：非相邻折叠要求 `E`/`F` 均无 `call`，且中间没有
+控制流边界、没有 `store/load/alloc/stack_alloc/transfer/take/phi`、没有对
+`E` 操作数的重新定义或释放、没有无法识别的有效行；`p` 仍须按出现次数恰好
+使用一次。不满足者**保持不合并**，不做猜测。静态谓词之外，每个候选照旧通过
+展开 + `sa check` + 行为探针的验证闸门。
+
+`util/analyze.py` 的台账判定与 `util/account.py` 的措辞同步改用同一谓词，
+使"因求值顺序不可证明而未折"与"形状不可折/验证失败"分开计数。
+
+`expand.zig` 无任何展开语义变化；新增 4 项 phase-7 单测固定本段依赖的性质：
+折叠形态的操作数严格从左到右降低、两个 `call` 主元的先后顺序、纯 `as`
+搬运行透传。第 1–6 期共 58 项原样通过。
+
+### 10.2 重跑方法（任务二）
+
+与第 13 段一致，从**上段终态**出发追加新通道，避免 greedy 漂移污染归因：
+
+```bash
+cd experiments/sa2/util
+cp <name>.util.sa2 <name>.util.s13.sa2          # 段 13 终态留档
+cp accounting.json accounting.s13.json
+cd ../../..
+python3 experiments/sa2/util/rewrite.py foldfrom <name> \
+    experiments/sa2/util/<name>.util.s13.sa2 \
+    experiments/sa2/util/<name>.util.sa2
+python3 experiments/sa2/util/account.py
+```
+
+`foldfrom` 只追加 R1 折叠通道，R2/R3/R4 原结果原样继承。实测新增折叠只落在
+hashmap 两处（`sa_map_put:625`、`sa_map_put_str:2236`）：
+
+```
+- used_twice = (len + tombs) << 1
+  cap_is_zero = cap == 0
+- grow = cap_is_zero | (used_twice u>= cap)
++ grow = cap_is_zero | (((len + tombs) << 1) u>= cap)
+```
+
+中间只有 `cap_is_zero = cap == 0` 这一条纯赋值：它不改写 `E` 的操作数
+`len`/`tombs`，也不含状态指令或控制流，故折叠安全。`!used_twice` 随之删除
+（两处共省 4 行）。binary_heap / vec_deque 无满足条件的跨行候选，终态逐字不变。
+
+### 10.3 四类利用率逐项对照（第 13 段 = 旧，第 14 段 = 新）
+
+池子由手写原件固定，不随改写变化。
+
+| 文件 | R1 临时链旧→新 | R2 结构化旧→新 | R3 叹号旧→新 | R4 三元旧→新 |
+|------|----------------|----------------|--------------|--------------|
+| hashmap | 30/293 → **32/293**（10.24%→10.92%） | 40/50 → 40/50 | 50/51 → 50/51 | 2/2 → 2/2 |
+| binary_heap | 8/87 → 8/87（9.20%） | 18/28 → 18/28 | 5/7 → 5/7 | 0/0 → 0/0 |
+| vec_deque | 36/230 → 36/230（15.65%） | 33/39 → 33/39 | 14/14 → 14/14 | 0/0 → 0/0 |
+| **合计** | **74/610 → 76/610**（12.13%→12.46%） | **91/117 → 91/117** | **69/72 → 69/72** | **2/2 → 2/2** |
+
+R1 净增 2（+0.33pt），全部来自 hashmap；R2/R3/R4 逐项零变化。
+
+### 10.4 行数对照（以手写原件为基准）
+
+| 文件 | SA 原行数 | 第 13 段 `.sa2` | 第 14 段 `.sa2` | 第 13 段净减 | 第 14 段净减 |
+|------|-----------|-----------------|-----------------|-------------|-------------|
+| hashmap | 2736 | 2456 | **2452** | 280（10.23%） | **284（10.38%）** |
+| binary_heap | 3004 | 2965 | 2965 | 39（1.30%） | 39（1.30%） |
+| vec_deque | 4925 | 4807 | 4807 | 118（2.40%） | 118（2.40%） |
+| **合计** | **10665** | **10228** | **10224** | **437（4.10%）** | **441（4.14%）** |
+
+### 10.5 为什么只有 hashmap 上涨，以及剩余卡点
+
+段 13 终态的全部剩余 R1 候选中，按 §32 谓词逐一判定：
+
+- 跨行但中间含 `store` / `br` / 标签 / `load` 的（如
+  `map_table_probe:75→87`、`vec_deque_try_remove:822→829`、
+  `vec_deque_rotate_right:1237→1243`）：跨基本块或改变内存，拒绝。
+- 生产者或消费者是 `call` 的跨行链（hashmap 12 处、vec_deque 8 处）：
+  调用时机不可证明，拒绝。
+- 生产者/消费者为 `load`/`store`/`ptr_add` 等非表达式层形态，或同一行内
+  出现两次操作数：不在 R1 折叠面内，保持原 SA。
+- 恰好两处满足全部安全条件，即 §10.2 的 `used_twice` 折叠，已全部采纳。
+
+台账按新口径重列（`util/leftovers_<name>.txt`）："eval order: gap is not
+provably transparent" 成为独立的未折原因，与"形状不可折"、"验证失败"分开
+计数。共享合并标签仍是独立阻塞项，本段按范围约定未做。
+
+### 10.6 验收证据
+
+- `zig test experiments/sa2/expand.zig`：**62/62**（原 58 项 + 4 项 phase-7）。
+- 第 1–6 期验收脚本（7/11/8/8/6/7）全部不退化。
+- 三文件终态 `.sa2` 经 `account.py` 逐个展开 + `sa check` + 行为探针：
+  `verify=true`、`probe=(32, "")`，与手写原件一致（沿用第 11 段同一 `@main`
+  探针）。
+- 留档：`util/<name>.util.s13.sa2`、`util/accounting.s13.json`；当前计数
+  `util/accounting.json`；逐站点台账 `util/leftovers_*.txt`。
+- 本段改动仅 `experiments/sa2/` 内：`expand.zig`、`SA2-DESIGN.md`、
+  `util/{rewrite.py,analyze.py,account.py}`、`util/<name>.util.sa2`、
+  `util/<name>.util.s13.sa2`、`util/accounting*.json`、`util/leftovers_*.txt`、
+  本文档。本地提交到 `sa2` 分支，不 push。

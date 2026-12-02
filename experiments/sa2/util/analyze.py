@@ -18,6 +18,10 @@ import re
 import sys
 from collections import defaultdict
 
+# Single source of truth for the segment-14 evaluation-order safety predicate:
+# the ledger must classify a site with the same rule the rewriter folds by.
+import rewrite as R
+
 LABEL = re.compile(r"^L[A-Za-z0-9_%]+:\s*$")
 BR = re.compile(r"^\s*br\s+(\S+)\s*->\s*(\S+)\s*,\s*(\S+)\s*$")
 JMP = re.compile(r"^\s*jmp\s+(\S+)\s*$")
@@ -155,9 +159,15 @@ def analyze(path):
             reason = ""
             if not foldable and not is_br:
                 reason = "consumer is not an expression assignment/br"
-            if call_in and not (uses[0] == di + 1 or
-                                all(not effective(lines[k]) for k in range(di + 1, uses[0]))):
-                reason = "call temp: intervening instructions change eval order"
+            # Segment 14: a non-adjacent pair is blocked unless the gap is
+            # provably transparent under the same predicate fold_candidates
+            # uses (SA2-DESIGN §31).  A call at either end is a state change.
+            gap = uses[0] - di - 1
+            if gap > 0:
+                operands = R.producer_operands(rhs_text)
+                if (call_in or bool(CALL.search(utext)) or operands is None or
+                        not R.transparent_between(lines, di, uses[0], operands)):
+                    reason = "eval order: gap is not provably transparent"
             res["r1"].append({"func": fname, "def": di + 1, "use": uses[0] + 1,
                               "var": var, "call": call_in, "foldable": foldable or is_br,
                               "reason": reason, "src": dtext, "dst": utext})
