@@ -151,6 +151,21 @@ fn regOf(op: Operand) ?u32 {
     };
 }
 
+/// Resolve an operand to a register id, handling both resolved `.reg`
+/// operands and `.text` register names (resolved through the symbol
+/// table). The flattened IR leaves some operands -- notably a `store`
+/// value -- as text names, and plain regOf() returns null for those.
+fn regOfSym(op: Operand, symbols: ?*const SymbolTable) ?u32 {
+    switch (op) {
+        .reg => |r| return r,
+        .text => |t| {
+            const syms = symbols orelse return null;
+            return syms.findId(t);
+        },
+        else => return null,
+    }
+}
+
 fn labelOf(op: Operand) ?u32 {
     return switch (op) {
         .label => |l| l,
@@ -409,6 +424,7 @@ fn vecLengthsEqual(
     vec_len_offset: u64,
     check_load_idx: usize,
     head_load_idx: usize,
+    symbols: ?*const SymbolTable,
 ) bool {
     // The two loads must be Vec_len loads at the same offset (caller
     // already checked bound_offset == head.bound_offset).
@@ -428,27 +444,17 @@ fn vecLengthsEqual(
         const header_idx = findLabelDef(insts, target) orelse continue;
         if (header_idx >= i) continue; // forward jump, not a back edge
         // Candidate build loop: body is [header_idx, i].
-        const c_check = countLenIncrements(insts, header_idx, i, check_base, vec_len_offset);
-        const c_head = countLenIncrements(insts, header_idx, i, head_base, vec_len_offset);
-        std.debug.print("vecLengthsEqual: candidate loop header={d} backedge={d} check_base={d} head_base={d} c_check={d} c_head={d}\n", .{ header_idx, i, check_base, head_base, c_check, c_head });
-        {
-            var k = header_idx;
-            while (k < i and k < header_idx + 40) : (k += 1) {
-                const st = storeOperands(insts[k]) orelse continue;
-                std.debug.print("  store idx={d} base={d} offset={d}\n", .{ k, st.base, st.offset });
-            }
-        }
+        const c_check = countLenIncrements(insts, header_idx, i, check_base, vec_len_offset, symbols);
+        const c_head = countLenIncrements(insts, header_idx, i, head_base, vec_len_offset, symbols);
         if (c_check == 1 and c_head == 1)
         {
             // Both Vecs incremented exactly once per iteration of L.
             // Now verify: (a) both started at 0 before L, (b) no other
             // store to either len field in [L end, check).
-            const z_check = vecLenIsZeroBefore(insts, 0, header_idx, check_base, vec_len_offset);
-            const z_head = vecLenIsZeroBefore(insts, 0, header_idx, head_base, vec_len_offset);
-            const n_check = noLenStoreBetween(insts, i, check_load_idx, check_base, vec_len_offset);
-            const n_head = noLenStoreBetween(insts, i, check_load_idx, head_base, vec_len_offset);
-            std.debug.print("vecLengthsEqual: zero check={} head={} noStore check={} head={}\n", .{ z_check, z_head, n_check, n_head });
-            if (z_check and z_head and n_check and n_head)
+            if (vecLenIsZeroBefore(insts, 0, header_idx, check_base, vec_len_offset, symbols) and
+                vecLenIsZeroBefore(insts, 0, header_idx, head_base, vec_len_offset, symbols) and
+                noLenStoreBetween(insts, i, check_load_idx, check_base, vec_len_offset) and
+                noLenStoreBetween(insts, i, check_load_idx, head_base, vec_len_offset))
             {
                 return true;
             }
@@ -460,23 +466,23 @@ fn vecLengthsEqual(
 /// Count len-increment stores to `base+offset` in insts[lo..hi):
 /// a `store base+offset, v` where v is defined (in the same range) by
 /// `add len, 1` with len loaded from `base+offset`. Returns the count.
-fn countLenIncrements(insts: []const Inst, lo: usize, hi: usize, base: u32, offset: u64) u32 {
+fn countLenIncrements(insts: []const Inst, lo: usize, hi: usize, base: u32, offset: u64, symbols: ?*const SymbolTable) u32 {
     var count: u32 = 0;
     var i = lo;
     while (i < hi and i < insts.len) : (i += 1) {
         const st = storeOperands(insts[i]) orelse continue;
         if (st.base != base or st.offset != offset) continue;
         // Stored value must be `len + 1` where len was loaded from base+offset.
-        const val = regOf(insts[i].operands[2]) orelse continue;
+        const val = regOfSym(insts[i].operands[2], symbols) orelse continue;
         const def_idx = findDef(insts, lo, i, val) orelse continue;
         const def = insts[def_idx];
         if (def.kind != .op or def.op_kind != .add) continue;
         const l = def.operands[1];
         const r = def.operands[2];
-        const one_side: ?Operand = if (regOf(l)) |_| r else if (regOf(r)) |_| l else null;
+        const one_side: ?Operand = if (regOfSym(l, symbols)) |_| r else if (regOfSym(r, symbols)) |_| l else null;
         const one = one_side orelse continue;
         if (immI64Of(one) != 1) continue;
-        const len_reg = if (regOf(l)) |lr| lr else regOf(r) orelse continue;
+        const len_reg = if (regOfSym(l, symbols)) |lr| lr else regOfSym(r, symbols) orelse continue;
         const len_def_idx = findDef(insts, lo, def_idx, len_reg) orelse continue;
         const len_def = insts[len_def_idx];
         const ld = loadOperands(len_def) orelse continue;
@@ -491,7 +497,7 @@ fn countLenIncrements(insts: []const Inst, lo: usize, hi: usize, base: u32, offs
 /// AND the Vec was freshly created by a `sa_vec_new()` call (VEC_NEW).
 /// Conservative: any other store, or a Vec whose creation cannot be
 /// traced to sa_vec_new, returns false.
-fn vecLenIsZeroBefore(insts: []const Inst, func_start: usize, loop_header_idx: usize, base: u32, offset: u64) bool {
+fn vecLenIsZeroBefore(insts: []const Inst, func_start: usize, loop_header_idx: usize, base: u32, offset: u64, symbols: ?*const SymbolTable) bool {
     var i = loop_header_idx;
     while (i > func_start) {
         i -= 1;
@@ -513,13 +519,13 @@ fn vecLenIsZeroBefore(insts: []const Inst, func_start: usize, loop_header_idx: u
     // call, which initializes len to 0. Otherwise unknown -> false.
     // (A Vec passed in as a parameter has unknown length and must NOT
     // be assumed 0 -- that would be unsound.)
-    return vecBaseIsFreshNew(insts, func_start, loop_header_idx, base);
+    return vecBaseIsFreshNew(insts, func_start, loop_header_idx, base, symbols);
 }
 
 /// True when register `base` traces (through assign/move copies) to a
 /// `call @sa_vec_new()` (VEC_NEW) before `before_idx`. A fresh Vec from
 /// sa_vec_new has len 0.
-fn vecBaseIsFreshNew(insts: []const Inst, func_start: usize, before_idx: usize, base: u32) bool {
+fn vecBaseIsFreshNew(insts: []const Inst, func_start: usize, before_idx: usize, base: u32, symbols: ?*const SymbolTable) bool {
     var cur = base;
     var depth: u32 = 0;
     while (depth < 16) : (depth += 1) {
@@ -527,7 +533,7 @@ fn vecBaseIsFreshNew(insts: []const Inst, func_start: usize, before_idx: usize, 
         const def = insts[def_idx];
         switch (def.kind) {
             .assign, .move_ => {
-                cur = regOf(def.operands[1]) orelse return false;
+                cur = regOfSym(def.operands[1], symbols) orelse return false;
             },
             .call => {
                 const body = callBodyText(def) orelse return false;
@@ -1589,7 +1595,7 @@ fn analyzeCheck(
                 // If proven, the check bound is equivalent to the head
                 // bound and the Farkas proof below goes through with the
                 // head fact. Otherwise this stays a classification.
-                if (!vecLengthsEqual(insts, func_start, bound_base, head.bound_base, bound_offset, bound_load_idx, head.bound_load_idx)) {
+                if (!vecLengthsEqual(insts, func_start, bound_base, head.bound_base, bound_offset, bound_load_idx, head.bound_load_idx, symbols)) {
                     iv_reason = "check bound base holds a different value than the head bound base";
                     break :iv_attempt;
                 }
