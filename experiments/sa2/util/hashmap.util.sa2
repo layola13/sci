@@ -15,22 +15,16 @@ L_ENTRY:
 @map_hash_ptr_seed(&key: ptr, seed: u64) -> u64:
 L_ENTRY:
     key_bits = bitcast key as u64
-    bits0 = xor key_bits, seed
     shift1 = 32 as u64
     shift2 = 16 as u64
     shift3 = 8 as u64
 
-    hash1 = bits0 ^ (bits0 >> shift1)
-    hash2 = hash1 ^ (hash1 >> shift2)
-    hash3 = hash2 ^ (hash2 >> shift3)
+    hash3 = (((key_bits ^ seed) ^ ((key_bits ^ seed) >> shift1)) ^ (((key_bits ^ seed) ^ ((key_bits ^ seed) >> shift1)) >> shift2)) ^ ((((key_bits ^ seed) ^ ((key_bits ^ seed) >> shift1)) ^ (((key_bits ^ seed) ^ ((key_bits ^ seed) >> shift1)) >> shift2)) >> shift3)
 
     !shift3
     !shift2
     !shift1
-    !bits0
     !key_bits
-    !hash2
-    !hash1
     !seed
     !key
     return hash3
@@ -202,11 +196,11 @@ L_ENTRY:
     old_slots = take map+HashMap_slots
     old_cap = load map+HashMap_cap as u64
     EXPAND NUM_U64_CHECKED_MUL new_bytes_ok, new_bytes, new_cap, HashMapSlot_SIZE
-    br new_bytes_ok -> L_REHASH_ALLOC, L_REHASH_OVERFLOW
+    if new_bytes_ok == 0 {
 
-L_REHASH_OVERFLOW:
-    panic(1302)
+        panic(1302)
 
+    }
 L_REHASH_ALLOC:
     new_slots = alloc new_bytes
     call @sa_mem_set(&new_slots, 0, new_bytes)
@@ -387,11 +381,11 @@ L_ENTRY:
     len = load map+HashMap_len as u64
     cap = load map+HashMap_cap as u64
     EXPAND NUM_U64_CHECKED_ADD needed_ok, needed, len, additional
-    br needed_ok -> L_RESERVE_NEEDED_OK, L_RESERVE_OVERFLOW
+    if needed_ok == 0 {
 
-L_RESERVE_OVERFLOW:
-    panic(1303)
+        panic(1303)
 
+    }
 L_RESERVE_NEEDED_OK:
     has_room = uge cap, needed
 
@@ -577,11 +571,11 @@ L_ENTRY:
     slots = load map+HashMap_slots as ptr
     cap = load map+HashMap_cap as u64
     EXPAND NUM_U64_CHECKED_MUL clear_bytes_ok, bytes, cap, HashMapSlot_SIZE
-    br clear_bytes_ok -> L_CLEAR_BYTES_OK, L_CLEAR_BYTES_OVERFLOW
+    if clear_bytes_ok == 0 {
 
-L_CLEAR_BYTES_OVERFLOW:
-    panic(1305)
+        panic(1305)
 
+    }
 L_CLEAR_BYTES_OK:
     has_slots = slots != 0
     if slots != 0 {
@@ -635,11 +629,11 @@ L_PUT_GROW_INIT:
 
 L_PUT_GROW_DOUBLE:
     EXPAND NUM_U64_CHECKED_ADD next_cap_raw_ok, next_cap_raw, cap, cap
-    br next_cap_raw_ok -> L_PUT_GROW_DOUBLE_OK, L_PUT_GROW_DOUBLE_OVERFLOW
+    if next_cap_raw_ok == 0 {
 
-L_PUT_GROW_DOUBLE_OVERFLOW:
-    panic(1304)
+        panic(1304)
 
+    }
 L_PUT_GROW_DOUBLE_OK:
     next_cap = next_cap_raw
     !next_cap_raw_ok
@@ -1005,20 +999,20 @@ L_ENTRY:
 L_MAP_VALUES_HEAD:
     idx = load idx_slot+0 as u64
     done = idx == cap
-    br done -> L_MAP_VALUES_DONE, L_MAP_VALUES_BODY
+    if done == 0 {
 
-L_MAP_VALUES_BODY:
-    slot_off = idx * HashMapSlot_SIZE
-    slot = ptr_add slots, slot_off
-    state = load slot+HashMapSlot_state as u8
+        slot_off = idx * HashMapSlot_SIZE
+        slot = ptr_add slots, slot_off
+        state = load slot+HashMapSlot_state as u8
 
-    if state == HashMap_STATE_FILLED {
-        value = load slot+HashMapSlot_value as ptr
-        value_bits = bitcast value as u64
-        out_vec = call @sa_vec_push(^out_vec, value_bits, 8)
-        !value_bits
-        !value
+        if state == HashMap_STATE_FILLED {
+            value = load slot+HashMapSlot_value as ptr
+            value_bits = bitcast value as u64
+            out_vec = call @sa_vec_push(^out_vec, value_bits, 8)
+            !value_bits
+            !value
 
+        }
     }
 L_MAP_VALUES_DONE:
     !done
@@ -1042,20 +1036,20 @@ L_ENTRY:
 L_MAP_VALUE_MUT_PTRS_HEAD:
     idx = load idx_slot+0 as u64
     done = idx == cap
-    br done -> L_MAP_VALUE_MUT_PTRS_DONE, L_MAP_VALUE_MUT_PTRS_BODY
+    if done == 0 {
 
-L_MAP_VALUE_MUT_PTRS_BODY:
-    slot_off = idx * HashMapSlot_SIZE
-    slot = ptr_add slots, slot_off
-    state = load slot+HashMapSlot_state as u8
+        slot_off = idx * HashMapSlot_SIZE
+        slot = ptr_add slots, slot_off
+        state = load slot+HashMapSlot_state as u8
 
-    if state == HashMap_STATE_FILLED {
-        value_ptr = ptr_add slot, HashMapSlot_value
-        value_ptr_bits = bitcast value_ptr as u64
-        out_vec = call @sa_vec_push(^out_vec, value_ptr_bits, 8)
-        !value_ptr_bits
-        !value_ptr
+        if state == HashMap_STATE_FILLED {
+            value_ptr = ptr_add slot, HashMapSlot_value
+            value_ptr_bits = bitcast value_ptr as u64
+            out_vec = call @sa_vec_push(^out_vec, value_ptr_bits, 8)
+            !value_ptr_bits
+            !value_ptr
 
+        }
     }
 L_MAP_VALUE_MUT_PTRS_DONE:
     !done
@@ -1070,11 +1064,11 @@ L_MAP_VALUE_MUT_PTRS_DONE:
 L_ENTRY:
     len = load map+HashMap_len as u64
     EXPAND NUM_U64_CHECKED_ADD map_iter_cap_hint_ok, map_iter_cap_hint, len, len
-    br map_iter_cap_hint_ok -> L_MAP_ITER_CAP_OK, L_MAP_ITER_CAP_OVERFLOW
+    if map_iter_cap_hint_ok == 0 {
 
-L_MAP_ITER_CAP_OVERFLOW:
-    panic(1309)
+        panic(1309)
 
+    }
 L_MAP_ITER_CAP_OK:
     out_vec = call @sa_vec_with_capacity(map_iter_cap_hint, 8)
     slots = load map+HashMap_slots as ptr
@@ -1086,25 +1080,25 @@ L_MAP_ITER_CAP_OK:
 L_MAP_ITER_HEAD:
     idx = load idx_slot+0 as u64
     done = idx == cap
-    br done -> L_MAP_ITER_DONE, L_MAP_ITER_BODY
+    if done == 0 {
 
-L_MAP_ITER_BODY:
-    slot_off = idx * HashMapSlot_SIZE
-    slot = ptr_add slots, slot_off
-    state = load slot+HashMapSlot_state as u8
+        slot_off = idx * HashMapSlot_SIZE
+        slot = ptr_add slots, slot_off
+        state = load slot+HashMapSlot_state as u8
 
-    if state == HashMap_STATE_FILLED {
-        key = load slot+HashMapSlot_key as ptr
-        value = load slot+HashMapSlot_value as ptr
-        key_bits = bitcast key as u64
-        value_bits = bitcast value as u64
-        out_vec = call @sa_vec_push(^out_vec, key_bits, 8)
-        out_vec = call @sa_vec_push(^out_vec, value_bits, 8)
-        !value_bits
-        !key_bits
-        !value
-        !key
+        if state == HashMap_STATE_FILLED {
+            key = load slot+HashMapSlot_key as ptr
+            value = load slot+HashMapSlot_value as ptr
+            key_bits = bitcast key as u64
+            value_bits = bitcast value as u64
+            out_vec = call @sa_vec_push(^out_vec, key_bits, 8)
+            out_vec = call @sa_vec_push(^out_vec, value_bits, 8)
+            !value_bits
+            !key_bits
+            !value
+            !key
 
+        }
     }
 L_MAP_ITER_DONE:
     !done
@@ -1121,11 +1115,11 @@ L_MAP_ITER_DONE:
 L_ENTRY:
     len = load map+HashMap_len as u64
     EXPAND NUM_U64_CHECKED_ADD map_iter_mut_cap_hint_ok, map_iter_mut_cap_hint, len, len
-    br map_iter_mut_cap_hint_ok -> L_MAP_ITER_MUT_CAP_OK, L_MAP_ITER_MUT_CAP_OVERFLOW
+    if map_iter_mut_cap_hint_ok == 0 {
 
-L_MAP_ITER_MUT_CAP_OVERFLOW:
-    panic(1310)
+        panic(1310)
 
+    }
 L_MAP_ITER_MUT_CAP_OK:
     out_vec = call @sa_vec_with_capacity(map_iter_mut_cap_hint, 8)
     slots = load map+HashMap_slots as ptr
@@ -1137,25 +1131,25 @@ L_MAP_ITER_MUT_CAP_OK:
 L_MAP_ITER_MUT_HEAD:
     idx = load idx_slot+0 as u64
     done = idx == cap
-    br done -> L_MAP_ITER_MUT_DONE, L_MAP_ITER_MUT_BODY
+    if done == 0 {
 
-L_MAP_ITER_MUT_BODY:
-    slot_off = idx * HashMapSlot_SIZE
-    slot = ptr_add slots, slot_off
-    state = load slot+HashMapSlot_state as u8
+        slot_off = idx * HashMapSlot_SIZE
+        slot = ptr_add slots, slot_off
+        state = load slot+HashMapSlot_state as u8
 
-    if state == HashMap_STATE_FILLED {
-        key = load slot+HashMapSlot_key as ptr
-        value_ptr = ptr_add slot, HashMapSlot_value
-        key_bits = bitcast key as u64
-        value_ptr_bits = bitcast value_ptr as u64
-        out_vec = call @sa_vec_push(^out_vec, key_bits, 8)
-        out_vec = call @sa_vec_push(^out_vec, value_ptr_bits, 8)
-        !value_ptr_bits
-        !key_bits
-        !value_ptr
-        !key
+        if state == HashMap_STATE_FILLED {
+            key = load slot+HashMapSlot_key as ptr
+            value_ptr = ptr_add slot, HashMapSlot_value
+            key_bits = bitcast key as u64
+            value_ptr_bits = bitcast value_ptr as u64
+            out_vec = call @sa_vec_push(^out_vec, key_bits, 8)
+            out_vec = call @sa_vec_push(^out_vec, value_ptr_bits, 8)
+            !value_ptr_bits
+            !key_bits
+            !value_ptr
+            !key
 
+        }
     }
 L_MAP_ITER_MUT_DONE:
     !done
@@ -1838,14 +1832,10 @@ L_HASH_STR_DONE:
     shift1 = 32 as u64
     shift2 = 16 as u64
     shift3 = 8 as u64
-    hash1 = raw ^ (raw >> shift1)
-    hash2 = hash1 ^ (hash1 >> shift2)
-    hash3 = hash2 ^ (hash2 >> shift3)
+    hash3 = ((raw ^ (raw >> shift1)) ^ ((raw ^ (raw >> shift1)) >> shift2)) ^ (((raw ^ (raw >> shift1)) ^ ((raw ^ (raw >> shift1)) >> shift2)) >> shift3)
     !shift3
     !shift2
     !shift1
-    !hash2
-    !hash1
     !raw
     !done
     !idx
@@ -1860,16 +1850,16 @@ L_ENTRY:
     a_len = load a+Vec_len as u64
     b_len = load b+Vec_len as u64
     same_len = a_len == b_len
-    br same_len -> L_STR_EQ_LOOP_INIT, L_STR_EQ_DIFF
+    if same_len == 0 {
 
-L_STR_EQ_DIFF:
-    !same_len
-    !b_len
-    !a_len
-    !b
-    !a
-    return 0
+        !same_len
+        !b_len
+        !a_len
+        !b
+        !a
+        return 0
 
+    }
 L_STR_EQ_LOOP_INIT:
     a_data = load a+Vec_ptr as ptr
     b_data = load b+Vec_ptr as ptr
@@ -2244,11 +2234,11 @@ L_PUT_STR_GROW_INIT:
 
 L_PUT_STR_GROW_DOUBLE:
     EXPAND NUM_U64_CHECKED_ADD next_cap_raw_ok, next_cap_raw, cap, cap
-    br next_cap_raw_ok -> L_PUT_STR_GROW_DOUBLE_OK, L_PUT_STR_GROW_DOUBLE_OVERFLOW
+    if next_cap_raw_ok == 0 {
 
-L_PUT_STR_GROW_DOUBLE_OVERFLOW:
-    panic(1304)
+        panic(1304)
 
+    }
 L_PUT_STR_GROW_DOUBLE_OK:
     next_cap = next_cap_raw
     !next_cap_raw_ok

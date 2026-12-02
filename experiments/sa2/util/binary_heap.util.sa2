@@ -82,27 +82,27 @@ L_ENTRY:
     heap = alloc BinaryHeap_SIZE
     target_cap = call @binary_heap_next_capacity(cap)
     target_zero = target_cap == 0
-    br target_zero -> L_WITH_CAP_EMPTY, L_WITH_CAP_ALLOC
+    if target_zero == 0 {
 
-L_WITH_CAP_ALLOC:
-    EXPAND NUM_U64_CHECKED_MUL bytes_ok, bytes, target_cap, BinaryHeap_SLOT_SIZE
+        EXPAND NUM_U64_CHECKED_MUL bytes_ok, bytes, target_cap, BinaryHeap_SLOT_SIZE
 
-    if bytes_ok {
-        buf = alloc bytes
-        call @sa_mem_set(&buf, 0, bytes)
-        store heap+BinaryHeap_buf, buf as ptr
-        store heap+BinaryHeap_cap, target_cap as u64
-        store heap+BinaryHeap_len, 0 as u64
-        ^buf
-        !bytes_ok
-        !bytes
-        !target_zero
-        !cap
-        return heap
+        if bytes_ok {
+            buf = alloc bytes
+            call @sa_mem_set(&buf, 0, bytes)
+            store heap+BinaryHeap_buf, buf as ptr
+            store heap+BinaryHeap_cap, target_cap as u64
+            store heap+BinaryHeap_len, 0 as u64
+            ^buf
+            !bytes_ok
+            !bytes
+            !target_zero
+            !cap
+            return heap
 
-    } else {
-        panic(1802)
+        } else {
+            panic(1802)
 
+        }
     }
 L_WITH_CAP_EMPTY:
     store heap+BinaryHeap_buf, 0 as ptr
@@ -428,22 +428,22 @@ L_GROW_INIT:
 
 L_GROW_DOUBLE:
     EXPAND NUM_U64_CHECKED_ADD next_cap_ok, next_cap_raw, old_cap, old_cap
-    br next_cap_ok -> L_GROW_DOUBLE_OK, L_GROW_CAP_OVERFLOW
+    if next_cap_ok == 0 {
 
-L_GROW_CAP_OVERFLOW:
-    panic(1803)
+        panic(1803)
 
+    }
 L_GROW_DOUBLE_OK:
     next_cap = next_cap_raw
     jmp L_GROW_ALLOC
 
 L_GROW_ALLOC:
     EXPAND NUM_U64_CHECKED_MUL copy_bytes_ok, copy_bytes, old_len, BinaryHeap_SLOT_SIZE
-    br copy_bytes_ok -> L_GROW_COPY_BYTES_OK, L_GROW_COPY_BYTES_OVERFLOW
+    if copy_bytes_ok == 0 {
 
-L_GROW_COPY_BYTES_OVERFLOW:
-    panic(1804)
+        panic(1804)
 
+    }
 L_GROW_COPY_BYTES_OK:
     EXPAND NUM_U64_CHECKED_MUL new_bytes_ok, new_bytes, next_cap, BinaryHeap_SLOT_SIZE
 
@@ -475,12 +475,12 @@ L_ENTRY:
     old_buf = take heap+BinaryHeap_buf
     len = load heap+BinaryHeap_len as u64
     target_zero = target_cap == 0
-    br target_zero -> L_REALLOC_EMPTY, L_REALLOC_ALLOC
+    if target_zero == 0 {
 
-L_REALLOC_ALLOC:
-    EXPAND NUM_U64_CHECKED_MUL realloc_new_bytes_ok, new_bytes, target_cap, BinaryHeap_SLOT_SIZE
-    br realloc_new_bytes_ok -> L_REALLOC_NEW_BYTES_OK, L_REALLOC_NEW_BYTES_OVERFLOW
+        EXPAND NUM_U64_CHECKED_MUL realloc_new_bytes_ok, new_bytes, target_cap, BinaryHeap_SLOT_SIZE
+        br realloc_new_bytes_ok -> L_REALLOC_NEW_BYTES_OK, L_REALLOC_NEW_BYTES_OVERFLOW
 
+    }
 L_REALLOC_NEW_BYTES_OVERFLOW:
     panic(1806)
 
@@ -525,11 +525,11 @@ L_ENTRY:
     len = load heap+BinaryHeap_len as u64
     cap = load heap+BinaryHeap_cap as u64
     EXPAND NUM_U64_CHECKED_ADD reserve_needed_ok, needed, len, additional
-    br reserve_needed_ok -> L_RESERVE_NEEDED_OK, L_RESERVE_OVERFLOW
+    if reserve_needed_ok == 0 {
 
-L_RESERVE_OVERFLOW:
-    panic(1810)
+        panic(1810)
 
+    }
 L_RESERVE_NEEDED_OK:
     has_room = uge cap, needed
 
@@ -561,11 +561,11 @@ L_ENTRY:
     len = load heap+BinaryHeap_len as u64
     cap = load heap+BinaryHeap_cap as u64
     EXPAND NUM_U64_CHECKED_ADD reserve_exact_needed_ok, needed, len, additional
-    br reserve_exact_needed_ok -> L_RESERVE_EXACT_NEEDED_OK, L_RESERVE_EXACT_OVERFLOW
+    if reserve_exact_needed_ok == 0 {
 
-L_RESERVE_EXACT_OVERFLOW:
-    panic(1811)
+        panic(1811)
 
+    }
 L_RESERVE_EXACT_NEEDED_OK:
     has_room = uge cap, needed
 
@@ -692,11 +692,11 @@ L_ENTRY:
     len = load heap+BinaryHeap_len as u64
     out_vec = alloc Vec_SIZE
     EXPAND NUM_U64_CHECKED_MUL sort_bytes_ok, bytes, len, BinaryHeap_SLOT_SIZE
-    br sort_bytes_ok -> L_SORT_BYTES_OK, L_SORT_BYTES_OVERFLOW
+    if sort_bytes_ok == 0 {
 
-L_SORT_BYTES_OVERFLOW:
-    panic(1808)
+        panic(1808)
 
+    }
 L_SORT_BYTES_OK:
     has_bytes = bytes != 0
     br has_bytes -> L_SORT_ALLOC, L_SORT_EMPTY

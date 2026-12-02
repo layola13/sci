@@ -2420,3 +2420,72 @@ test "phase8: indented internal labels in a structured loop body are preserved" 
     try std.testing.expect(std.mem.indexOf(u8, got, "    br c -> L_X, L_INNER") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "    L_X:\n") != null);
 }
+
+// ---- phase 9 (segment 17): widening gates for R1 / R5 ---------------------
+// The rewrite channel gained (a) signed opcode->infix spelling for consumers,
+// (b) literal multi-use folds, and (c) the mirror shared-join shape
+// `br cond -> T(shared), F(next)` -> `if cond == 0 { F }`.  These tests pin the
+// expander side: the spelled forms lower to the same corpus opcodes, the
+// duplicated literal keeps source operand order, and the mirrored if keeps a
+// single textual definition of the shared join label.
+
+test "phase9: signed infix lowers to the same corpus opcode as the SA spelling" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    x = a * b
+        \\    y = a == b
+        \\    return x
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_mul = std.mem.indexOf(u8, got, "__sa2_e_0 = mul a, b\n").?;
+    const p_eq = std.mem.indexOf(u8, got, "__sa2_e_1 = eq a, b\n").?;
+    try std.testing.expect(p_mul < p_eq);
+}
+
+test "phase9: a duplicated literal operand keeps left-to-right lowering" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    // The rewrite replaces `tmp = 0` by `(0)` at each consumer, so both
+    // operands of the comparison must land on the same SA instruction.
+    const src =
+        \\L_ENTRY:
+        \\    x = (0) u< n
+        \\    y = (0) * m
+        \\    return x
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_0 = ult 0, n\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_1 = mul 0, m\n") != null);
+}
+
+test "phase9: negated if arm preserves the shared join label verbatim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if done == 0 {
+        \\    L_BODY:
+        \\        x = mul a, 2
+        \\    }
+        \\L_SHARED:
+        \\    y = add x, 1
+        \\    return y
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_cmp = std.mem.indexOf(u8, got, "__sa2_e_0 = eq done, 0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "br __sa2_e_0 -> L_SA2_then_0, L_SA2_end_0").?;
+    try std.testing.expect(p_cmp < p_br);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_BODY:\n") != null);
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_end_0:\n").?;
+    const p_shared = std.mem.indexOf(u8, got, "L_SHARED:\n").?;
+    try std.testing.expect(p_end < p_shared); // reused join stays after the arm
+    var count: usize = 0;
+    var it = std.mem.splitSequence(u8, got, "L_SHARED:\n");
+    while (it.next()) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 2), count); // exactly one definition
+}

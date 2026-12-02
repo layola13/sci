@@ -2,9 +2,9 @@
   "hashmap": {
     "orig_lines": 2736,
     "base_lines": 2718,
-    "final_lines": 2451,
-    "reduction": 285,
-    "reduction_pct": 10.42,
+    "final_lines": 2441,
+    "reduction": 295,
+    "reduction_pct": 10.78,
     "verify": true,
     "verify_detail": "ok",
     "probe": [
@@ -13,14 +13,14 @@
     ],
     "r1": {
       "pool": 293,
-      "used": 32,
-      "left": 261
+      "used": 37,
+      "left": 256
     },
     "r2": {
       "pool": 50,
-      "used": 41,
-      "left": 9,
-      "structured_in_final": 41,
+      "used": 50,
+      "left": 0,
+      "structured_in_final": 53,
       "shapes": {
         "if_single": 35,
         "if_diamond": 1,
@@ -58,9 +58,9 @@
     },
     "r2": {
       "pool": 28,
-      "used": 19,
-      "left": 9,
-      "structured_in_final": 19,
+      "used": 26,
+      "left": 2,
+      "structured_in_final": 26,
       "shapes": {
         "if_single": 22,
         "if_diamond": 3,
@@ -82,9 +82,9 @@
   "vec_deque": {
     "orig_lines": 4925,
     "base_lines": 4907,
-    "final_lines": 4807,
-    "reduction": 118,
-    "reduction_pct": 2.4,
+    "final_lines": 4804,
+    "reduction": 121,
+    "reduction_pct": 2.46,
     "verify": true,
     "verify_detail": "ok",
     "probe": [
@@ -98,9 +98,9 @@
     },
     "r2": {
       "pool": 39,
-      "used": 33,
-      "left": 6,
-      "structured_in_final": 33,
+      "used": 36,
+      "left": 3,
+      "structured_in_final": 36,
       "shapes": {
         "if_single": 28,
         "if_diamond": 1,

@@ -1,5 +1,5 @@
 RULE	FUNC	LINE	REASON
-R1	binary_heap_swap	14	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_swap	14	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_swap	15	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_swap	18	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_swap	19	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
@@ -24,7 +24,7 @@ R1	sa_binary_heap_try_peek_mut_set_u64	203	foldable by shape but expansion faile
 R1	sa_binary_heap_try_peek_mut_set_u64	208	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_sift_up	232	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	binary_heap_sift_up	236	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	binary_heap_sift_up	239	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	binary_heap_sift_up	239	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	binary_heap_sift_up	240	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_sift_up	241	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	binary_heap_sift_up	242	eval order: intervening write/call/state-op/control-flow; kept unfolded
@@ -86,7 +86,6 @@ R1	sa_binary_heap_clear	869	consumer not an SA2 expression assignment/br (bitwis
 R1	sa_binary_heap_clear	877	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_append	905	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_binary_heap_append	909	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R2	sa_binary_heap_with_capacity	85	non-adjacent arms: restructuring failed sa check
 R2	binary_heap_sift_down	273	non-adjacent arms: restructuring failed sa check
 R2	binary_heap_sift_down	285	non-adjacent arms: restructuring failed sa check
 R2	binary_heap_sift_down	289	non-adjacent arms: restructuring failed sa check
@@ -94,14 +93,7 @@ R2	binary_heap_sift_down	296	non-adjacent arms: restructuring failed sa check
 R2	binary_heap_sift_down	300	shared join (multi-predecessor L_DONE_RIGHT_BRANCH): not the safe adjacent terminal-arm shape; duplicating the join or falling through into a non-adjacent block refused
 R2	binary_heap_sift_down	304	shared join (multi-predecessor L_DONE_RIGHT_BRANCH): not the safe adjacent terminal-arm shape; duplicating the join or falling through into a non-adjacent block refused
 R2	binary_heap_grow	421	non-adjacent arms: restructuring failed sa check
-R2	binary_heap_grow	431	non-adjacent arms: restructuring failed sa check
-R2	binary_heap_grow	442	non-adjacent arms: restructuring failed sa check
-R2	binary_heap_realloc	478	non-adjacent arms: restructuring failed sa check
-R2	binary_heap_realloc	482	non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_reserve	528	non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_reserve_exact	564	non-adjacent arms: restructuring failed sa check
 R2	sa_binary_heap_shrink_to	613	non-adjacent arms: restructuring failed sa check
-R2	sa_binary_heap_into_sorted_vec	695	non-adjacent arms: restructuring failed sa check
 R2	sa_binary_heap_into_sorted_vec	702	non-adjacent arms: restructuring failed sa check
 R2	sa_binary_heap_into_sorted_vec	726	non-adjacent arms: restructuring failed sa check
 R3	sa_binary_heap_try_with_capacity	119	eligible bang still present (not at a verifiable exit path)
