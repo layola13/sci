@@ -383,6 +383,159 @@ fn sameOperand(insts: []const Inst, func_start: usize, o1: Operand, pos1: usize,
 /// scan in analyzeCheck does this over [head chain start, check bound
 /// load)). Anything unrecognized returns false: the safe direction is
 /// to lose a proof, never to claim a false equivalence.
+/// Cross-Vec length equality (vectorize fix, Muse DM 27562 step 2).
+/// Returns true when the two Vec_len loads -- the check bound
+/// (`load check_base+offset`) and the head bound (`load head_base+offset`)
+/// -- provably return the same value at the check point, even though the
+/// bases are different Vecs. Sound and conservative: false unless proven.
+///
+/// Proof strategy (textual, matching this file's design): find a loop L
+/// textually before the check whose body increments BOTH Vecs' len fields
+/// by exactly 1, once each per iteration, with both Vecs starting at
+/// length 0 before L, and with no other store to either len field
+/// between L's end and the check. Then both lengths equal L's trip count
+/// at the check, hence are equal.
+///
+/// A len increment is the triple:
+///   tmp_len = load Vec+offset
+///   tmp_new = add tmp_len, 1        (direct, or copy form via add tmp, 0)
+///   store Vec+offset, tmp_new
+/// (The `!tmp` release markers between them are ignored.)
+fn vecLengthsEqual(
+    insts: []const Inst,
+    func_start: usize,
+    check_base: u32,
+    head_base: u32,
+    vec_len_offset: u64,
+    check_load_idx: usize,
+    head_load_idx: usize,
+) bool {
+    // The two loads must be Vec_len loads at the same offset (caller
+    // already checked bound_offset == head.bound_offset).
+    _ = head_load_idx;
+    // Scan backward from the check for a loop (backward jmp) whose body
+    // increments both len fields by 1, once each.
+    var i = check_load_idx;
+    while (i > func_start) {
+        i -= 1;
+        const inst = insts[i];
+        if (inst.kind != .jmp) continue;
+        const target = labelOf(inst.operands[1]) orelse continue;
+        const header_idx = findLabelDef(insts, target) orelse continue;
+        if (header_idx >= i) continue; // forward jump, not a back edge
+        // Candidate build loop: body is [header_idx, i].
+        if (countLenIncrements(insts, header_idx, i, check_base, vec_len_offset) == 1 and
+            countLenIncrements(insts, header_idx, i, head_base, vec_len_offset) == 1)
+        {
+            // Both Vecs incremented exactly once per iteration of L.
+            // Now verify: (a) both started at 0 before L, (b) no other
+            // store to either len field in [L end, check).
+            if (vecLenIsZeroBefore(insts, func_start, header_idx, check_base, vec_len_offset) and
+                vecLenIsZeroBefore(insts, func_start, header_idx, head_base, vec_len_offset) and
+                noLenStoreBetween(insts, i, check_load_idx, check_base, vec_len_offset) and
+                noLenStoreBetween(insts, i, check_load_idx, head_base, vec_len_offset))
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Count len-increment stores to `base+offset` in insts[lo..hi):
+/// a `store base+offset, v` where v is defined (in the same range) by
+/// `add len, 1` with len loaded from `base+offset`. Returns the count.
+fn countLenIncrements(insts: []const Inst, lo: usize, hi: usize, base: u32, offset: u64) u32 {
+    var count: u32 = 0;
+    var i = lo;
+    while (i < hi and i < insts.len) : (i += 1) {
+        const st = storeOperands(insts[i]) orelse continue;
+        if (st.base != base or st.offset != offset) continue;
+        // Stored value must be `len + 1` where len was loaded from base+offset.
+        const val = regOf(insts[i].operands[2]) orelse continue;
+        const def_idx = findDef(insts, lo, i, val) orelse continue;
+        const def = insts[def_idx];
+        if (def.kind != .op or def.op_kind != .add) continue;
+        const l = def.operands[1];
+        const r = def.operands[2];
+        const one_side: ?Operand = if (regOf(l)) |_| r else if (regOf(r)) |_| l else null;
+        const one = one_side orelse continue;
+        if (immI64Of(one) != 1) continue;
+        const len_reg = if (regOf(l)) |lr| lr else regOf(r) orelse continue;
+        const len_def_idx = findDef(insts, lo, def_idx, len_reg) orelse continue;
+        const len_def = insts[len_def_idx];
+        const ld = loadOperands(len_def) orelse continue;
+        if (ld.base == base and ld.offset == offset) count += 1;
+    }
+    return count;
+}
+
+/// True when Vec `base`'s len field is 0 just before `loop_header_idx`:
+/// the most recent store to `base+offset` before the loop (if any) stored
+/// immediate 0 (or a register provably 0), or there is no store at all
+/// AND the Vec was freshly created by a `sa_vec_new()` call (VEC_NEW).
+/// Conservative: any other store, or a Vec whose creation cannot be
+/// traced to sa_vec_new, returns false.
+fn vecLenIsZeroBefore(insts: []const Inst, func_start: usize, loop_header_idx: usize, base: u32, offset: u64) bool {
+    var i = loop_header_idx;
+    while (i > func_start) {
+        i -= 1;
+        const st = storeOperands(insts[i]) orelse continue;
+        if (st.base != base or st.offset != offset) continue;
+        // Most recent store to this len field before the loop.
+        const val = insts[i].operands[2];
+        if (immI64Of(val)) |v| return v == 0;
+        // Stored a register: only accept it if that register is provably 0
+        // (defined by `reg = 0` assign). Otherwise unknown -> false.
+        const r = regOf(val) orelse return false;
+        const def_idx = findDef(insts, func_start, i, r) orelse return false;
+        const def = insts[def_idx];
+        if (def.kind != .assign) return false;
+        return immI64Of(def.operands[1]) == 0;
+    }
+    // No store to this len field before the loop: accept only if the Vec
+    // base traces (through assign/move copies) to a fresh sa_vec_new()
+    // call, which initializes len to 0. Otherwise unknown -> false.
+    // (A Vec passed in as a parameter has unknown length and must NOT
+    // be assumed 0 -- that would be unsound.)
+    return vecBaseIsFreshNew(insts, func_start, loop_header_idx, base);
+}
+
+/// True when register `base` traces (through assign/move copies) to a
+/// `call @sa_vec_new()` (VEC_NEW) before `before_idx`. A fresh Vec from
+/// sa_vec_new has len 0.
+fn vecBaseIsFreshNew(insts: []const Inst, func_start: usize, before_idx: usize, base: u32) bool {
+    var cur = base;
+    var depth: u32 = 0;
+    while (depth < 16) : (depth += 1) {
+        const def_idx = findDef(insts, func_start, before_idx, cur) orelse return false;
+        const def = insts[def_idx];
+        switch (def.kind) {
+            .assign, .move_ => {
+                cur = regOf(def.operands[1]) orelse return false;
+            },
+            .call => {
+                const body = callBodyText(def) orelse return false;
+                // Callee text is like "@sa_vec_new()".
+                return std.mem.indexOf(u8, body, "sa_vec_new") != null;
+            },
+            else => return false,
+        }
+    }
+    return false;
+}
+
+/// True when there is no store to `base+offset` in insts[lo..hi).
+fn noLenStoreBetween(insts: []const Inst, lo: usize, hi: usize, base: u32, offset: u64) bool {
+    var i = lo;
+    while (i < hi and i < insts.len) : (i += 1) {
+        const st = storeOperands(insts[i]) orelse continue;
+        if (st.base == base and st.offset == offset) return false;
+    }
+    return true;
+}
+
+
 fn sameValue(insts: []const Inst, func_start: usize, r1: u32, pos1: usize, r2: u32, pos2: usize, depth: u32, min_head: *usize) bool {
     if (depth > 16) return false;
     if (r1 == r2) {
@@ -1415,8 +1568,19 @@ fn analyzeCheck(
         var head_chain_start = head.bound_load_idx;
         if (bound_base != head.bound_base) {
             if (!sameValue(insts, func_start, head.bound_base, head.bound_load_idx, bound_base, bound_load_idx, 0, &head_chain_start)) {
-                iv_reason = "check bound base holds a different value than the head bound base";
-                break :iv_attempt;
+                // Cross-Vec fallback (vectorize fix): the bases are
+                // different Vecs, but the LOADED lengths may still be
+                // equal (both built by the same loop to the same count).
+                // If proven, the check bound is equivalent to the head
+                // bound and the Farkas proof below goes through with the
+                // head fact. Otherwise this stays a classification.
+                if (!vecLengthsEqual(insts, func_start, bound_base, head.bound_base, bound_offset, bound_load_idx, head.bound_load_idx)) {
+                    iv_reason = "check bound base holds a different value than the head bound base";
+                    break :iv_attempt;
+                }
+                // Lengths proven equal: the check bound load reads the
+                // same value as the head bound load, so the head chain
+                // starts at the head bound load (as in the same-base case).
             }
         }
         if (versionAt(insts, func_start, head.bound_load_idx, head.bound_base) != versionAt(insts, func_start, bound_load_idx, bound_base)) {
