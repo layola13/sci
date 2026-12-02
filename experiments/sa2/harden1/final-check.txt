@@ -1,0 +1,9 @@
+name size orig_check expand structured expanded_check
+barrier 2869 "check ok: instructions=76 compile_tokens=152 verdict_cache=hit" - "1" "check ok: instructions=77 compile_tokens=154 verdict_cache=hit"
+growvec 9951 "check ok: instructions=417 compile_tokens=834 verdict_cache=hit" - "1" "check ok: instructions=417 compile_tokens=834 verdict_cache=hit"
+mock_io 3653 "check ok: instructions=131 compile_tokens=262 verdict_cache=hit" - "2" "check ok: instructions=134 compile_tokens=268 verdict_cache=hit"
+mpsc_list 7740 "check ok: instructions=2910 compile_tokens=5820 verdict_cache=hit" - "1" "check ok: instructions=2910 compile_tokens=5820 verdict_cache=hit"
+mutex 5087 "check ok: instructions=101 compile_tokens=202 verdict_cache=hit" - "2" "check ok: instructions=106 compile_tokens=212 verdict_cache=hit"
+once 12968 "check ok: instructions=72 compile_tokens=144 verdict_cache=hit" - "1" "check ok: instructions=76 compile_tokens=152 verdict_cache=hit"
+raw 9500 "check ok: instructions=161 compile_tokens=322 verdict_cache=hit" - "1" "check ok: instructions=166 compile_tokens=332 verdict_cache=hit"
+sort 3429 "check ok: instructions=307 compile_tokens=614 verdict_cache=hit" - "2" "check ok: instructions=314 compile_tokens=628 verdict_cache=hit"
