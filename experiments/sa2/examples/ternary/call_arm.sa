@@ -1,0 +1,21 @@
+// TERN-3 (handwritten): the call is evaluated only in the taken arm.
+// Expected exit code: 6.
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    flag = add 0, 1
+    slot = stack_alloc 8
+    br flag -> L_THEN, L_ELSE
+L_THEN:
+    t0 = call @f()
+    t1 = add t0, 1
+    store slot+0, t1 as i64
+    jmp L_MERGE
+L_ELSE:
+    store slot+0, 2 as i64
+L_MERGE:
+    x = load slot+0 as i64
+    return x

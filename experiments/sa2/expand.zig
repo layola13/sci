@@ -1,12 +1,12 @@
 //! SA2 expander prototype (phase 1 + loops + phase 2 scope-exit auto-!
-//! + phase 3 integer expressions).
+//! + phase 3 integer expressions + phase 4 ternary expressions).
 //!
 //! Reads .sa2 text and writes .sa text. Everything except structured
 //! `if <cond> { ... } [else { ... }]`, `while <cond> { ... }`,
-//! `for <cond> { ... }`, `break`, `continue` and integer expressions is
-//! passed through verbatim. No type inference, no closures, no string sugar,
-//! no new semantics. `while` and `for` share one expansion: labels + `br` +
-//! `jmp`.
+//! `for <cond> { ... }`, `break`, `continue`, integer expressions and
+//! `cond ? a : b` is passed through verbatim. No type inference, no closures,
+//! no string sugar, no new semantics. `while` and `for` share one expansion:
+//! labels + `br` + `jmp`.
 //!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
@@ -22,7 +22,15 @@
 //! `+=` / `-=` / `*=` become `x = x op e`. Every generated register uses a
 //! deterministic `__sa2_e_N` name. Floats and any form that cannot be mapped
 //! to a real corpus instruction are hard errors (boundaries), never silent
-//! fallbacks. See SA2-DESIGN.md.
+//! fallbacks.
+//!
+//! Phase 4 lowers `cond ? a : b` in expression position using the phase-1
+//! stack-slot merge shape: evaluate the condition (the phase-3 comparison
+//! expansion), allocate a stack slot, branch to a "then"/"else" arm, evaluate
+//! only the taken arm into the slot, rejoin, and load the slot. Arms are
+//! expressions only; a statement in an arm, a non-expression condition, or a
+//! result assigned to a release-eligible (owned) register are hard boundaries.
+//! See SA2-DESIGN.md.
 
 const std = @import("std");
 
@@ -83,6 +91,7 @@ const Ctx = struct {
     msg: []const u8 = "",
     loop_depth: usize = 0,
     expr_counter: usize = 0, // deterministic temp-name allocator for phase 3
+    tern_counter: usize = 0, // deterministic label allocator for phase 4
 };
 
 // ---- Phase 2: scope-exit auto-! state ------------------------------------
@@ -267,6 +276,13 @@ fn isIdentifier(s: []const u8) bool {
 //   primary     := INT | IDENT | call | '(' expr ')'
 //   call        := 'call' '@' IDENT '(' <raw balanced args> ')'
 //
+// Phase 4 extends the lowest precedence level with the right-associative
+// conditional operator (C-style):
+//   expr        := ternary
+//   ternary     := equality [ '?' expr ':' ternary ]
+// The condition is an `equality` (never a statement); the true arm is a full
+// expr (so nested ternaries are allowed); the false arm is a ternary.
+//
 // Every operator maps to a fixed SA instruction name that is actually used
 // by handwritten sa_std. Signed forms are chosen once (no type inference);
 // users needing unsigned forms write plain SA, which is passed through.
@@ -305,6 +321,7 @@ const Expr = union(enum) {
     call: []const u8, // opaque `call @f(args)` text
     bin: struct { op: Op, lhs: *Expr, rhs: *Expr },
     neg: *Expr,
+    ternary: struct { cond: *Expr, yes: *Expr, no: *Expr },
 };
 
 const Tok = union(enum) {
@@ -314,11 +331,13 @@ const Tok = union(enum) {
     op: Op,
     lparen,
     rparen,
+    question, // '?' — phase 4 ternary
+    colon, // ':' — phase 4 ternary
     eof,
     bad,
 };
 
-const ExprError = error{ BadExpression, OutOfMemory };
+const ExprError = error{ BadExpression, BadTernary, OutOfMemory };
 
 const ExprParser = struct {
     allocator: std.mem.Allocator,
@@ -326,6 +345,7 @@ const ExprParser = struct {
     pos: usize = 0,
     saw_op: bool = false, // true once any operator or parenthesis was consumed
     float_seen: bool = false,
+    question_seen: bool = false, // a '?' appeared: malformed ternary is a hard boundary
 
     fn atIntStart(c: u8) bool {
         return c >= '0' and c <= '9';
@@ -422,6 +442,18 @@ const ExprParser = struct {
                 return .{ .op = .ge };
             }
         }
+        // Phase 4: '?' and ':' are our syntax. Seeing a '?' marks this RHS as
+        // a ternary; a malformed one is a hard boundary, never a pass-through.
+        if (c == '?') {
+            self.pos += 1;
+            self.saw_op = true;
+            self.question_seen = true;
+            return .question;
+        }
+        if (c == ':') {
+            self.pos += 1;
+            return .colon;
+        }
         self.pos += 1;
         return switch (c) {
             '+' => blk: {
@@ -462,10 +494,12 @@ const ExprParser = struct {
         const save = self.pos;
         const saw = self.saw_op;
         const fl = self.float_seen;
+        const q = self.question_seen;
         const t = self.next();
         self.pos = save;
         self.saw_op = saw;
         self.float_seen = fl;
+        self.question_seen = q;
         return t;
     }
 
@@ -577,6 +611,17 @@ const ExprParser = struct {
                 else => break,
             }
         }
+        // Phase 4: right-associative ternary, lowest precedence. The true arm
+        // is a full expr (nested ternaries allowed); the false arm recurses
+        // here, also giving right associativity. Anything that fails to parse
+        // as an expression (e.g. a statement in an arm) is a hard boundary.
+        if (self.peek() == .question) {
+            _ = self.next(); // consume '?'
+            const yes = self.parseExpr() catch return error.BadTernary;
+            if (self.next() != .colon) return error.BadTernary;
+            const no = self.parseExpr() catch return error.BadTernary;
+            lhs = try self.newExpr(.{ .ternary = .{ .cond = lhs, .yes = yes, .no = no } });
+        }
         return lhs;
     }
 };
@@ -586,24 +631,58 @@ const ExprParser = struct {
 /// hard error for forms that are explicitly out of scope (floats).
 fn parseExpression(allocator: std.mem.Allocator, src: []const u8) !?*Expr {
     var p = ExprParser{ .allocator = allocator, .src = src };
-    const e = p.parseExpr() catch {
+    // Any '?' in an assignment RHS / condition commits to ternary syntax.
+    // Pre-scan so a non-expression condition (`slt a, b ? 1 : 2`) is a hard
+    // boundary even though the expression parser stops before reaching it.
+    p.question_seen = std.mem.indexOfScalar(u8, src, '?') != null;
+    const e = p.parseExpr() catch |err| {
         if (p.float_seen) return error.FloatOutOfScope;
+        // A '?' commits this RHS to ternary syntax: a malformed ternary is a
+        // hard boundary (statement in an arm, non-expression condition, ...),
+        // never a silent pass-through that lets `sa check` produce a cryptic error.
+        if (p.question_seen or err == error.BadTernary) return error.BadTernary;
         return null;
     };
     if (p.float_seen) return error.FloatOutOfScope;
     switch (p.next()) {
         .eof => {},
-        else => return null, // trailing tokens -> not our expression; pass through
+        else => {
+            if (p.question_seen) return error.BadTernary;
+            return null; // trailing tokens -> not our expression; pass through
+        },
     }
-    if (!p.saw_op) return null; // a bare literal/identifier/call is plain SA
+    if (!p.saw_op) {
+        // A ternary syntax marker was seen but no operator/parenthesis was
+        // consumed: the condition/arms were not a valid expression.
+        if (p.question_seen) return error.BadTernary;
+        return null; // a bare literal/identifier/call is plain SA
+    }
     return e;
 }
 
-fn newTemp(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
-    const name = try std.fmt.allocPrint(allocator, "__sa2_e_{d}", .{ctx.expr_counter});
+fn freshName(allocator: std.mem.Allocator, ctx: *Ctx, prefix: []const u8) ![]const u8 {
+    const name = try std.fmt.allocPrint(allocator, "{s}{d}", .{ prefix, ctx.expr_counter });
     ctx.expr_counter += 1;
     return name;
 }
+
+fn newTemp(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_e_");
+}
+
+/// Phase 4 stack slot: a distinct prefix so guardrail checks can recognise a
+/// ternary result assignment (`__sa2_t_<N>`) without a separate AST node.
+fn newSlot(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_s_");
+}
+
+fn newTernResult(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_t_");
+}
+
+// Explicit error set breaks the inferred-error-set loop between evalExpr and
+// evalCondExpr (each calls the other for a ternary condition).
+const EvalError = error{OutOfMemory};
 
 /// Lower `expr` to SA instructions in `out`, returning the operand register
 /// (or literal) holding the result. Emitted lines bypass phase-2 tracking:
@@ -614,7 +693,7 @@ fn evalExpr(
     expr: *Expr,
     indent: []const u8,
     ctx: *Ctx,
-) ![]const u8 {
+) EvalError![]const u8 {
     switch (expr.*) {
         .int => |s| return s,
         .ident => |s| return s,
@@ -637,7 +716,58 @@ fn evalExpr(
             try appendLine(out, allocator, "{s}{s} = {s} {s}, {s}", .{ indent, tmp, instr, lhs, rhs });
             return tmp;
         },
+        .ternary => |t| {
+            // Reuse the phase-3 condition expansion: a comparison root yields
+            // its cmp register directly; any other root gets `ne <v>, 0`.
+            const cond_reg = try evalCondExpr(out, allocator, t.cond, indent, ctx);
+            const n = ctx.tern_counter;
+            ctx.tern_counter += 1;
+            const slot = try newSlot(allocator, ctx);
+
+            // Phase-1 stack-slot merge shape: allocate, branch, evaluate only
+            // the taken arm into the slot, rejoin, then load the slot.
+            try appendLine(out, allocator, "{s}{s} = stack_alloc 8", .{ indent, slot });
+            try appendLine(out, allocator, "{s}br {s} -> L_SA2_tern_then_{d}, L_SA2_tern_else_{d}", .{ indent, cond_reg, n, n });
+            try appendLine(out, allocator, "L_SA2_tern_then_{d}:", .{n});
+            const yes = try evalExpr(out, allocator, t.yes, indent, ctx);
+            try appendLine(out, allocator, "{s}store {s}+0, {s} as i64", .{ indent, slot, yes });
+            try appendLine(out, allocator, "{s}jmp L_SA2_tern_end_{d}", .{ indent, n });
+            try appendLine(out, allocator, "L_SA2_tern_else_{d}:", .{n});
+            const no = try evalExpr(out, allocator, t.no, indent, ctx);
+            try appendLine(out, allocator, "{s}store {s}+0, {s} as i64", .{ indent, slot, no });
+            try appendLine(out, allocator, "L_SA2_tern_end_{d}:", .{n});
+            const result = try newTernResult(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = load {s}+0 as i64", .{ indent, result, slot });
+            return result;
+        },
     }
+}
+
+/// Evaluate an already-parsed condition expression into the boolean register
+/// fed to `br`. Shared by `expandCondition` and the ternary condition so both
+/// use exactly the phase-3 comparison/thuthiness expansion.
+fn evalCondExpr(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    expr: *Expr,
+    indent: []const u8,
+    ctx: *Ctx,
+) EvalError![]const u8 {
+    const reg0 = try evalExpr(out, allocator, expr, indent, ctx);
+    const is_cmp = switch (expr.*) {
+        .bin => |b| isCompareOp(b.op),
+        else => false,
+    };
+    if (is_cmp) return reg0;
+    // A bare identifier is already a boolean register (phase-1 convention);
+    // everything else uses the corpus `ne <v>, 0` truthiness form.
+    switch (expr.*) {
+        .ident => return reg0,
+        else => {},
+    }
+    const reg = try newTemp(allocator, ctx);
+    try appendLine(out, allocator, "{s}{s} = ne {s}, 0", .{ indent, reg, reg0 });
+    return reg;
 }
 
 const CondExpansion = struct {
@@ -658,14 +788,7 @@ fn expandCondition(
     if (isIdentifier(cond_text)) return .{ .prelude = "", .reg = cond_text };
     const expr = (try parseExpression(allocator, cond_text)) orelse return error.BadCondition;
     var buf = std.array_list.Managed(u8).init(allocator);
-    const reg0 = try evalExpr(&buf, allocator, expr, indent, ctx);
-    const is_cmp = switch (expr.*) {
-        .bin => |b| isCompareOp(b.op),
-        else => false,
-    };
-    if (is_cmp) return .{ .prelude = try buf.toOwnedSlice(), .reg = reg0 };
-    const reg = try newTemp(allocator, ctx);
-    try appendLine(&buf, allocator, "{s}{s} = ne {s}, 0", .{ indent, reg, reg0 });
+    const reg = try evalCondExpr(&buf, allocator, expr, indent, ctx);
     return .{ .prelude = try buf.toOwnedSlice(), .reg = reg };
 }
 
@@ -742,6 +865,7 @@ fn parseLoop(
     const cond_text = trim(t[prefix_len .. t.len - 1]);
     const indent = leadingWhitespace(lines[idx.*]);
     const cond_exp = expandCondition(allocator, cond_text, indent, ctx) catch |err| {
+        if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: condition must be an expression and arms must be expressions", err);
         return fail(ctx, line_no, "invalid loop condition (float/unmappable form is a boundary)", err);
     };
 
@@ -824,6 +948,7 @@ fn parseBlock(
             const cond_text = trim(t[3 .. t.len - 1]);
             const indent = leadingWhitespace(line);
             const cond_exp = expandCondition(allocator, cond_text, indent, ctx) catch |err| {
+                if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: condition must be an expression and arms must be expressions", err);
                 return fail(ctx, line_no, "invalid if condition (float/unmappable form is a boundary)", err);
             };
 
@@ -869,6 +994,7 @@ fn parseBlock(
         // `+=` / `-=` / `*=`) into plain SA lines. Non-expression lines are
         // still passed through verbatim.
         const expanded = expandAssignment(allocator, line, ctx) catch |err| {
+            if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
             return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
         };
         if (expanded) |snippet| {
@@ -920,10 +1046,27 @@ fn emitNodes(
     counter: *usize,
     loop_stack: *std.array_list.Managed(usize),
     state: *EmitState,
+    ctx: *Ctx,
 ) !void {
     for (nodes) |node| {
         switch (node) {
             .generated => |line| {
+                // Phase-4 guardrail: a ternary result (`name = __sa2_t_N`)
+                // assigned to a release-eligible (owned) register conflicts
+                // with scope-exit auto-! — the slot value is not the owned
+                // value and SA reports RegisterRedefinition/leak. Register a
+                // boundary, never fabricate ownership semantics.
+                const t = trim(line);
+                if (std.mem.indexOf(u8, t, " = __sa2_t_")) |eq| {
+                    const name = trim(t[0..eq]);
+                    if (isIdentifier(name)) {
+                        for (state.scopes.items) |scope| {
+                            if (inNames(scope.eligible.items, name)) {
+                                return fail(ctx, 0, "ternary slot/auto-! interference: result assigned to a release-eligible register", error.TernarySlotAutoBangConflict);
+                            }
+                        }
+                    }
+                }
                 // Phase-3 instruction lines: emitted verbatim, never tracked
                 // for phase-2 auto-! (they are implementation-detail temps).
                 try out.appendSlice(line);
@@ -969,7 +1112,7 @@ fn emitNodes(
                 state.consumed = try cloneNames(allocator, consumed_before.items);
                 try state.scopes.append(allocator, .{});
                 var then_buf = std.array_list.Managed(u8).init(allocator);
-                try emitNodes(&then_buf, allocator, ifn.then_nodes, counter, loop_stack, state);
+                try emitNodes(&then_buf, allocator, ifn.then_nodes, counter, loop_stack, state, ctx);
                 const then_term = endsWithTerminator(then_buf.items);
                 if (!then_term) {
                     const top = state.scopes.items.len - 1;
@@ -988,7 +1131,7 @@ fn emitNodes(
                     state.consumed = try cloneNames(allocator, consumed_before.items);
                     try state.scopes.append(allocator, .{});
                     var else_buf = std.array_list.Managed(u8).init(allocator);
-                    try emitNodes(&else_buf, allocator, else_nodes, counter, loop_stack, state);
+                    try emitNodes(&else_buf, allocator, else_nodes, counter, loop_stack, state, ctx);
                     const else_term = endsWithTerminator(else_buf.items);
                     if (!else_term) {
                         const top = state.scopes.items.len - 1;
@@ -1037,7 +1180,7 @@ fn emitNodes(
                 try state.scopes.append(allocator, .{ .is_loop_body = true });
                 var body_buf = std.array_list.Managed(u8).init(allocator);
                 try loop_stack.append(n);
-                try emitNodes(&body_buf, allocator, lp.body_nodes, counter, loop_stack, state);
+                try emitNodes(&body_buf, allocator, lp.body_nodes, counter, loop_stack, state, ctx);
                 _ = loop_stack.pop();
                 const body_term = endsWithTerminator(body_buf.items);
                 if (!body_term) {
@@ -1146,7 +1289,10 @@ pub fn main(init: std.process.Init) void {
     var loop_stack = std.array_list.Managed(usize).init(allocator);
     var state = EmitState{};
     state.scopes.append(allocator, .{}) catch oom(); // function body = scope 0
-    emitNodes(&out, allocator, nodes, &counter, &loop_stack, &state) catch oom();
+    emitNodes(&out, allocator, nodes, &counter, &loop_stack, &state, &ctx) catch |err| {
+        std.debug.print("error: line {d}: {s} ({s})\n", .{ ctx.line_no, ctx.msg, @errorName(err) });
+        std.process.exit(1);
+    };
 
     writeFile(output, out.items) catch |err| {
         std.debug.print("error: write {s}: {s}\n", .{ output, @errorName(err) });
@@ -1172,7 +1318,7 @@ fn expandForTest(allocator: std.mem.Allocator, source: []const u8) ![]const u8 {
     var loop_stack = std.array_list.Managed(usize).init(allocator);
     var state = EmitState{};
     try state.scopes.append(allocator, .{}); // function body = scope 0
-    try emitNodes(&out, allocator, nodes, &counter, &loop_stack, &state);
+    try emitNodes(&out, allocator, nodes, &counter, &loop_stack, &state, &ctx);
     return out.items;
 }
 
@@ -1670,4 +1816,131 @@ test "phase3: malformed compound assignment is a hard error" {
     defer arena.deinit();
     const src = "    x += \n";
     try std.testing.expectError(error.BadCompoundAssign, expandForTest(arena.allocator(), src));
+}
+
+// ---- phase 4: ternary expression tests ----
+
+test "phase4: basic ternary uses the stack-slot merge shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = c ? a : b\n");
+    const p_slot = std.mem.indexOf(u8, got, "    __sa2_s_0 = stack_alloc 8\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br c -> L_SA2_tern_then_0, L_SA2_tern_else_0\n").?;
+    const p_then = std.mem.indexOf(u8, got, "L_SA2_tern_then_0:\n").?;
+    const p_store_a = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, a as i64\n").?;
+    const p_jmp = std.mem.indexOf(u8, got, "    jmp L_SA2_tern_end_0\n").?;
+    const p_else = std.mem.indexOf(u8, got, "L_SA2_tern_else_0:\n").?;
+    const p_store_b = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, b as i64\n").?;
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_tern_end_0:\n").?;
+    const p_load = std.mem.indexOf(u8, got, "    __sa2_t_1 = load __sa2_s_0+0 as i64\n").?;
+    const p_x = std.mem.indexOf(u8, got, "    x = __sa2_t_1\n").?;
+    try std.testing.expect(p_slot < p_br and p_br < p_then);
+    try std.testing.expect(p_then < p_store_a and p_store_a < p_jmp and p_jmp < p_else);
+    try std.testing.expect(p_else < p_store_b and p_store_b < p_end and p_end < p_load and p_load < p_x);
+}
+
+test "phase4: comparison condition reuses cmp + br (no truthiness)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a < b ? a : b\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = slt a, b\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_tern_then_0, L_SA2_tern_else_0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = ne") == null);
+}
+
+test "phase4: nested ternary gets independent slots and labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = a ? b : c ? d : e\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_then_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_then_1:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_end_0:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_tern_end_1:") != null);
+    // Inner ternary is in the false arm, evaluated before the outer store.
+    const p_inner = std.mem.indexOf(u8, got, "L_SA2_tern_then_1:").?;
+    const p_outer_store = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, __sa2_t_").?;
+    try std.testing.expect(p_inner < p_outer_store);
+}
+
+test "phase4: arm with call lowers to a temp inside the arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = c ? call @f() + 1 : 2\n");
+    const p_call = std.mem.indexOf(u8, got, "    __sa2_e_1 = call @f()\n").?;
+    const p_add = std.mem.indexOf(u8, got, "    __sa2_e_2 = add __sa2_e_1, 1\n").?;
+    const p_store = std.mem.indexOf(u8, got, "    store __sa2_s_0+0, __sa2_e_2 as i64\n").?;
+    try std.testing.expect(p_call < p_add and p_add < p_store);
+}
+
+test "phase4: arithmetic/comparison in an arm is lowered" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    x = c ? a + 1 < b : b\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = add a, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = slt __sa2_e_1, b\n") != null);
+}
+
+test "phase4: ternary in a loop condition is re-evaluated at the loop head" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\L_ENTRY:
+        \\    while (flag ? i < n : i < 1) {
+        \\        return 1
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_head = std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n").?;
+    const p_slot = std.mem.indexOf(u8, got, "    __sa2_s_0 = stack_alloc 8\n").?;
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_tern_end_0:\n").?;
+    const p_truth = std.mem.indexOf(u8, got, "    __sa2_e_4 = ne __sa2_t_3, 0\n").?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_4 -> L_SA2_loop_0_body, L_SA2_loop_0_end\n").?;
+    try std.testing.expect(p_head < p_slot and p_slot < p_end and p_end < p_truth and p_truth < p_br);
+}
+
+test "phase4: ternary temps are deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    x = c ? a : b\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "phase4: statement in an arm is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x = c ? return 1 : 2\n";
+    try std.testing.expectError(error.BadTernary, expandForTest(arena.allocator(), src));
+}
+
+test "phase4: non-expression condition is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "    x = slt a, b ? 1 : 2\n";
+    try std.testing.expectError(error.BadTernary, expandForTest(arena.allocator(), src));
+}
+
+test "phase4: slot result assigned to an owned register is a hard boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@mk() -> ^ptr:
+        \\L_ENTRY:
+        \\    p = alloc 8
+        \\    return p
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    q = call @mk()
+        \\    v = load q+0 as i64
+        \\    q = flag ? v : v
+        \\    return v
+        \\
+    ;
+    try std.testing.expectError(error.TernarySlotAutoBangConflict, expandForTest(a, src));
 }

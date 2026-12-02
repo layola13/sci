@@ -1,0 +1,19 @@
+// TERN-4 (handwritten): arithmetic + comparison condition reuses the phase-3
+// cmp expansion (`add` then `slt`), then the stack-slot merge.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 3
+    b = add 0, 9
+    t0 = add a, 1
+    c = slt t0, b
+    slot = stack_alloc 8
+    br c -> L_THEN, L_ELSE
+L_THEN:
+    store slot+0, a as i64
+    jmp L_MERGE
+L_ELSE:
+    store slot+0, b as i64
+L_MERGE:
+    x = load slot+0 as i64
+    return x

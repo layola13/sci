@@ -1,0 +1,9 @@
+// TERN-4 (SA2): compound comparison condition in a ternary.
+// a=3, b=9 -> a+1 < b true -> x = a = 3.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 3
+    b = add 0, 9
+    x = a + 1 < b ? a : b
+    return x

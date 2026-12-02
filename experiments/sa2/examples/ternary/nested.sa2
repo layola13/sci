@@ -1,0 +1,12 @@
+// TERN-2 (SA2): right-associative nested ternary.
+// a=0 (false), c=1 (true) -> x = d = 2.
+// Expected exit code: 2.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 0
+    b = add 0, 1
+    c = add 0, 1
+    d = add 0, 2
+    e = add 0, 3
+    x = a ? b : c ? d : e
+    return x

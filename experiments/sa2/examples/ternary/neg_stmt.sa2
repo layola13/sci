@@ -1,0 +1,6 @@
+// BOUNDARY: a statement (`return`) in a ternary arm -> loud error.
+@main() -> i32:
+L_ENTRY:
+    c = add 0, 1
+    x = c ? return 1 : 2
+    return x
