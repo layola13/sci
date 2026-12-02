@@ -1,0 +1,20 @@
+// NEG3: return inside nested loops; scopes o / i / d all release,
+// innermost first, before the return.
+@main() -> i32:
+L_ENTRY:
+    o = alloc 8
+    more = 1
+    while more {
+        c = 1
+        if c {
+            i = alloc 8
+            imore = 1
+            while imore {
+                d = alloc 8
+                return 7
+            }
+        }
+        more = 0
+    }
+    !o
+    return 0

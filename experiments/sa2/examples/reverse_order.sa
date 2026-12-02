@@ -1,0 +1,14 @@
+// P2 (handwritten): two heap values released in reverse declaration order.
+// Expected exit code: 42.
+@main() -> i32:
+L_ENTRY:
+    a = alloc 8
+    store a+0, 40 as i64
+    b = alloc 8
+    store b+0, 2 as i64
+    x = load a+0 as i64
+    y = load b+0 as i64
+    z = add x, y
+    !b
+    !a
+    return z

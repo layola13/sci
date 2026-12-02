@@ -1,0 +1,11 @@
+// NEG2: @mk returns p (a move); no `!p` may be generated in @mk.
+@mk() -> ^ptr:
+L_ENTRY:
+    p = alloc 8
+    return p
+
+@main() -> i32:
+L_ENTRY:
+    q = call @mk()
+    !q
+    return 0

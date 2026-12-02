@@ -1,0 +1,9 @@
+// P1 (handwritten): one heap value released before return.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    p = alloc 8
+    store p+0, 7 as i64
+    v = load p+0 as i64
+    !p
+    return v

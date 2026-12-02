@@ -1,0 +1,16 @@
+// P5 (SA2 rewrite): both arm-local `!` omitted; each arm gets its own release.
+// Expected exit code: 21.
+@main() -> i32:
+L_ENTRY:
+    cond = 1
+    if cond {
+        p = alloc 8
+        store p+0, 21 as i64
+        v = load p+0 as i64
+        return v
+    } else {
+        q = alloc 8
+        store q+0, 22 as i64
+        w = load q+0 as i64
+        return w
+    }

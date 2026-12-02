@@ -1,0 +1,13 @@
+// P4 (SA2 rewrite): `!q` omitted; the moved `p` must stay unreleased.
+// Expected exit code: 13.
+@mk() -> ^ptr:
+L_ENTRY:
+    p = alloc 8
+    store p+0, 13 as i64
+    return p
+
+@main() -> i32:
+L_ENTRY:
+    q = call @mk()
+    v = load q+0 as i64
+    return v
