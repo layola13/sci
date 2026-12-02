@@ -13,7 +13,7 @@ EXP="$OUT/sa2expand"
 
 mkdir -p "$OUT"
 if [[ ! -x "$EXP" ]]; then
-    zig build-exe "$HERE/expand.zig" -femit-bin="$EXP"
+    zig build-exe "$ROOT/src/sa2/expand.zig" -femit-bin="$EXP"
 fi
 
 pass=0

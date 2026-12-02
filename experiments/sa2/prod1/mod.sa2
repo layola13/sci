@@ -1,0 +1,33 @@
+// Imported SA2 module — one use of each sugar form:
+//   expression: base = 2 + 3 * 4 (and total = base + s)
+//   for:        sum of 1..3
+//   if:         take the true arm on a non-zero total
+//   auto-!:     p = alloc 8 is released on the if-arm return, no explicit `!p`
+// Expected: @compute() returns 20.
+@compute() -> i32:
+L_ENTRY:
+    base = 2 + 3 * 4
+    i_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store sum_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    more = sle i, 3
+    for more {
+        s = load sum_slot+0 as i64
+        s_next = add s, i
+        store sum_slot+0, s_next as i64
+        i_next = add i, 1
+        store i_slot+0, i_next as i64
+        i = load i_slot+0 as i64
+        more = sle i, 3
+    }
+    s = load sum_slot+0 as i64
+    total = base + s
+    if total {
+        p = alloc 8
+        store p+0, total as i64
+        v = load p+0 as i64
+        return v
+    }
+    return -1

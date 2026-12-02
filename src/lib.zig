@@ -12,6 +12,7 @@ pub const common = struct {
 };
 
 pub const flattener = @import("flattener.zig");
+pub const sa2 = @import("sa2.zig");
 pub const driver = @import("driver/zigcc.zig");
 pub const emit_options = @import("emit_options.zig");
 pub const emit_llvm_llvmc = @import("emit_llvm_llvmc.zig");

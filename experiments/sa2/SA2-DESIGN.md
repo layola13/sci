@@ -932,3 +932,73 @@ T:  <共享汇合，≥2 前驱>     # 原文复用，不复制、不与别的�
 4.18%）同样不足。剩余大池（多使用非字面量 temp def、`memory_addr` 4,979、
 `EXPAND` 1,526）均触 §42 安全边界或 §9/铁规，`EXPAND` 与 `memory_addr`
 须用户裁决；不以放宽安全条件换数字。
+
+## 45. 第 18 段：展开器的正式组件形态
+
+第 1–17 段的 `experiments/sa2/expand.zig` 是原型（单文件 + 自带 `main` +
+68 项内联测试）。产品化第一步只改变它的**居住位置与调用方式**，不改变
+§0 铁规、不改变任何展开规则：
+
+- 正式组件：`src/sa2/expand.zig`（实现）、`src/sa2.zig`（对外 facade）、
+  `src/sa2/import_cache.zig`（导入期缓存与响亮报错）。`src/lib.zig` 以
+  `pub const sa2 = @import("sa2.zig")` 暴露。`experiments/sa2/expand.zig`
+  降级为 6 行 back-compat shim；六份验收脚本改为直接编译
+  `$ROOT/src/sa2/expand.zig`，`zig test src/sa2/expand.zig` 承接 68 项测试。
+- 对程序化调用方公开三样东西：`expander_version`（字符串常量，展开输出
+  一旦可变就必须改）、`Diag{ line_no, msg }`（1 基行号 + 静态原因串）与
+  `expandSource(allocator, source, diag) -> Expansion{ text, structured_blocks }`。
+  CLI `main` 与导入钩子共用同一核心，不再有两份展开逻辑。
+- `expandSource` 内部自开 `ArenaAllocator`：历史展开助手（`freshName` 等）
+  从不释放临时名字符串，CLI 原本靠进程级 arena 兜底；正式组件不能在编译器
+  的 leak-checked 分配器上泄漏，因此只把最终 SA 文本 `dupe` 给调用方。
+
+## 46. 第 18 段：@import 路径上的唯一钩子
+
+钩子只有一处：`src/flattener/injectimportedfile.zig` 的
+`materializeImportedSource`（ resolver 读出源文本之后、flattener 拼接之前）。
+
+- 判定用**已解析的 entry_path 后缀** `.sa2`，不改 `module_resolver` 的
+  `source_extensions` / `probe_order` / `locator`，也不改 `isPackageIdentity`：
+  实测 `@import "mod.sa2"` 已能由既有 `resolveRelativeImport` 回退循环定位，
+  故无需触碰解析核心。
+- 直接导入 `.sa` / `.sai` / `.sal` 完全跳过该分支，返回 resolver 给的原
+  字节，行为逐字节不变；`.sa2` 展开后的 SA 文本回到既有
+  `expandImportsIntoTable` 递归，因此 `.sa2` 模块内部仍可 `@import` SA 文件，
+  基准目录为 `.sa2` 所在目录，行号来源归到 `.sa2` 路径。
+- 展开先于 `@target` materialization：缓存里存的是**未做目标裁剪**的展开
+  文本，目标裁剪每次按当前 target 重新执行，故缓存不会把 wasm32 变体喂给
+  native 编译（也无需把 target 塞进 key）。
+
+## 47. 第 18 段：缓存键、位置与失效
+
+- 键 = `hex(sha256("sa2-import-v1" || 0 || expander_version || 0 ||
+  sha256(.sa2 源字节)))`，64 个小写 hex 字符，即**逐模块**内容寻址。
+- 位置：`$SA2_CACHE_DIR/<key>`；未设置时 `<cwd>/.sa_cache/sa2/<key>`。
+  文件内容就是展开后的 SA 文本，命中时直接读回，不调用展开器。进程内用
+  `std.atomic.Mutex` 串行化读/展开/写；写失败只退化为下次重展开。
+- 失效规则（无需显式淘汰）：改 `.sa2` 源字节 → 源哈希变 → 新键；改展开
+  规则 → 必须同时改 `expander_version` → 新键。旧键变成不可达垃圾，可
+  直接删缓存目录。失败（边界报错）**不写缓存**。缓存命中不依赖文件
+  mtime，故拷贝/还原源文件只要字节相同就仍命中。
+- 验收证据：`experiments/sa2/prod1/accept.sh` 清空缓存后首次编译记
+  `cache MISS`，第二遍记 `cache HIT` 且缓存文件 `stat %y` 不变（无重写）。
+
+## 48. 第 18 段：失败时响亮报错的形态
+
+展开失败绝不静默降级、不产出半成品 SA、不写缓存。钩子打印一行到 stderr：
+
+```text
+[SA2] expansion FAILED <resolved .sa2 abs path>:<1-based line>: <reason> (<ErrorName>)
+```
+
+随后返回 `error.Sa2ExpansionFailed`，编译器以 `ForbiddenSyntax` 终止本次
+构建（非 0 退出）。`reason` 来自 `Diag.msg`（展开器的静态原因串，如
+`expression error (float/unknown form is a boundary)`），行号是 `.sa2`
+源行而非展开后行号。样例 `prod1/bad/bad.sa2` 第 6 行的浮点表达式给出
+
+```text
+[SA2] expansion FAILED .../prod1/bad/bad.sa2:6: expression error (float/unknown form is a boundary) (FloatOutOfScope)
+```
+
+并把构建挡在 `sa build-exe` 阶段；验收脚本核对退出码、该行的路径/行号/原因
+三段，以及失败未产生缓存文件。

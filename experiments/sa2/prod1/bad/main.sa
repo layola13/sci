@@ -1,0 +1,7 @@
+// Negative probe root: importing a .sa2 with an unmappable expression must
+// abort the build with a loud diagnostic.
+@import "bad.sa2"
+
+@main() -> i32:
+L_ENTRY:
+    return 0

@@ -1,0 +1,12 @@
+// Manual-expansion counterpart of ../main.sa: identical except the module is
+// the checked-in expanded SA text (../manual/mod.sa) instead of a .sa2 import.
+@import "sa_std/io/print.sai"
+@import "mod.sa"
+
+@const OUT = utf8:"SA2-OK 20\n"
+
+@main() -> i32:
+L_ENTRY:
+    v = call @compute()
+    call @sa_print_bytes(&OUT, 10)
+    return v
