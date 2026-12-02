@@ -1,0 +1,338 @@
+RULE	FUNC	LINE	REASON
+R1	map_hash_ptr	11	call temp with intervening instructions: evaluation order cannot be preserved
+R1	map_hash_ptr_seed	17	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	19	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	20	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	21	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	23	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	25	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	27	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_ptr_seed	28	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	50	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	54	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	55	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	64	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	70	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	72	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	73	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	77	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	78	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	83	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	84	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	110	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe	111	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe	145	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_insert	165	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_insert	167	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_insert	168	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_next_capacity	187	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_next_capacity	191	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_rehash	220	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	240	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_rehash	245	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_rehash	249	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	251	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	252	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_rehash	256	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	257	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	258	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	260	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	261	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_rehash	271	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing	308	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_probe_existing	312	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_probe_existing	313	call temp with intervening instructions: evaluation order cannot be preserved
+R1	map_probe_existing	317	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing	318	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_probe_existing	322	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing	323	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing	324	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_with_capacity	384	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_with_capacity_seed	391	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_with_capacity_seed	395	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_with_capacity	410	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_len	419	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_capacity	425	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_reserve	431	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_reserve	432	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_reserve	440	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_reserve	444	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_shrink_to	476	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_shrink_to	477	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_shrink_to	489	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_shrink_to	505	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_shrink_to_fit	536	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_shrink_to_fit	537	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_shrink_to_fit	542	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_shrink_to_fit	565	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_shrink_to_fit	566	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_is_empty	597	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_is_empty	598	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_is_empty	599	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key	606	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key	608	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_contains_key	612	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_contains_key	613	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_contains_key	614	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key	617	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key	618	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key	619	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_clear	641	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_clear	649	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_free	669	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_free	670	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put	687	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	688	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	690	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	691	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put	733	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put	738	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	739	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	740	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	742	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put	750	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	751	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put	755	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put	761	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get	813	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get	817	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get	818	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_get	822	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get	823	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get	827	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get	828	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get	829	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get	830	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get	866	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get	867	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get	871	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get	872	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_key_value	895	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_key_value	896	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get_key_value	901	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_key_value	902	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_mut_ptr	930	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_mut_ptr	931	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get_mut_ptr	935	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_mut_ptr	936	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_disjoint_mut_ptrs	958	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get_disjoint_mut_ptrs	962	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_disjoint_mut_ptrs	963	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get_disjoint_mut_ptrs	967	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_disjoint_mut_ptrs	968	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_insert	1025	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_try_insert	1036	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_insert	1037	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_keys_vec	1073	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_keys_vec	1075	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_keys_vec	1076	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_keys_vec	1083	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_keys_vec	1087	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_keys_vec	1089	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_keys_vec	1090	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_keys_vec	1094	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_keys_vec	1095	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_keys_vec	1102	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_values_vec	1124	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_values_vec	1126	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_values_vec	1127	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_values_vec	1134	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_values_vec	1138	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_values_vec	1140	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_values_vec	1141	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_values_vec	1145	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_values_vec	1146	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_values_vec	1153	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1175	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_value_mut_ptrs_vec	1177	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1178	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1185	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_value_mut_ptrs_vec	1189	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1191	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1192	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_value_mut_ptrs_vec	1196	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_value_mut_ptrs_vec	1197	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_value_mut_ptrs_vec	1204	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1226	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1235	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1236	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1243	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_vec	1247	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1249	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1250	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_vec	1254	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1255	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_vec	1256	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_vec	1257	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_vec	1267	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1291	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1300	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1301	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1308	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_mut_ptrs_vec	1312	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1314	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1315	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_mut_ptrs_vec	1319	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1320	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_iter_mut_ptrs_vec	1321	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_mut_ptrs_vec	1322	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_iter_mut_ptrs_vec	1332	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_remove_entry	1356	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_remove_entry	1357	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del	1384	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1385	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1386	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del	1390	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del	1391	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_del	1395	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1396	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del	1400	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1401	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1403	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1404	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del	1405	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	1996	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	1997	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	1998	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2008	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_hash_str_seed	2012	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_hash_str_seed	2013	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2014	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2015	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2016	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2017	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2019	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2034	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2035	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2036	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2037	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2039	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2041	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_hash_str_seed	2042	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_str_key_eq	2063	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_str_key_eq	2064	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_str_key_eq	2076	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_str_key_eq	2077	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_str_key_eq	2084	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_str_key_eq	2088	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_str_key_eq	2089	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_str_key_eq	2090	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_str_key_eq	2091	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_str_key_eq	2092	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_str_key_eq	2096	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe_str	2150	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2154	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe_str	2155	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe_str	2164	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2170	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe_str	2173	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2177	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2182	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe_str	2183	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2230	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2231	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_table_probe_str	2232	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_table_probe_str	2268	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing_str	2289	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_probe_existing_str	2293	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_probe_existing_str	2294	call temp with intervening instructions: evaluation order cannot be preserved
+R1	map_probe_existing_str	2298	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing_str	2299	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	map_probe_existing_str	2303	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing_str	2304	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	map_probe_existing_str	2305	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_str	2349	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_try_get_str	2350	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get_str	2354	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_try_get_str	2355	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_str	2379	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get_str	2383	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get_str	2384	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_get_str	2388	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_str	2389	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get_str	2393	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_str	2394	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_get_str	2395	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_get_str	2396	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key_str	2431	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key_str	2433	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_contains_key_str	2437	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_contains_key_str	2438	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_contains_key_str	2439	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key_str	2442	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key_str	2443	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_contains_key_str	2444	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2469	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2470	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2472	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2473	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put_str	2515	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put_str	2520	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2521	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2522	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2524	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put_str	2532	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2533	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_put_str	2537	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_put_str	2543	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_insert_str	2593	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_del_str	2605	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2606	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2607	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del_str	2611	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del_str	2612	call temp with intervening instructions: evaluation order cannot be preserved
+R1	sa_map_del_str	2616	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2617	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_del_str	2621	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2622	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2624	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2625	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_del_str	2626	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_remove_entry_str	2676	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_remove_entry_str	2677	foldable by shape but expansion failed sa check or probe; kept as boundary
+R1	sa_map_remove_entry_str	2682	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R1	sa_map_remove_entry_str	2683	consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)
+R2	map_next_capacity	179	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_rehash	214	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_rehash	232	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_rehash	237	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_reserve	399	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_shrink_to	442	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_clear	589	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_free	617	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	638	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	641	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	650	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	689	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	857	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	862	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	972	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	979	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_values_vec	1023	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_value_mut_ptrs_vec	1060	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_vec	1088	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_vec	1104	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_mut_ptrs_vec	1139	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_iter_mut_ptrs_vec	1155	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_hash_str_seed	1830	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1886	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1906	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1914	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2263	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2266	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2275	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2314	shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check
+R3	sa_map_try_with_capacity	377	eligible bang still present (not at a verifiable exit path)
+R4	map_table_probe	46	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe	47	stack slot still used as loop-carried merge, not a diamond
+R4	map_rehash	227	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_keys_vec	965	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_values_vec	1016	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_value_mut_ptrs_vec	1053	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_vec	1097	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_mut_ptrs_vec	1148	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1820	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1821	stack slot still used as loop-carried merge, not a diamond
+R4	map_str_key_eq	1899	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1967	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1968	stack slot still used as loop-carried merge, not a diamond
