@@ -2341,3 +2341,82 @@ test "phase7: a pure as-cast line passes through unchanged as a transparent line
     try std.testing.expect(std.mem.indexOf(u8, got, "    shift1 = 32 as u64\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
 }
+
+// ---- phase 8 (segment 15): shared merge labels ----------------------------
+// The rewrite channel structures a br whose join label S is shared by >=2
+// incoming edges: the terminal arm moves into an `if` and the false path
+// falls through into S.  These tests pin the expander's side of that contract:
+// S is emitted verbatim (never consumed or duplicated), every incoming edge
+// to it still resolves, and a relocated terminating arm keeps its releases.
+
+test "phase8: terminating if arm keeps the synthetic join before a shared label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    if c {
+        \\        !x
+        \\        return 1
+        \\    }
+        \\L_SHARED:
+        \\    br d -> L_A, L_B
+        \\L_A:
+        \\    jmp L_SHARED
+        \\L_B:
+        \\    return 2
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    const p_end = std.mem.indexOf(u8, got, "L_SA2_end_0:\n").?;
+    const p_shared = std.mem.indexOf(u8, got, "L_SHARED:\n").?;
+    try std.testing.expect(p_end < p_shared); // synthetic join precedes reused label
+    try std.testing.expect(std.mem.indexOf(u8, got, "br c -> L_SA2_then_0, L_SA2_end_0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    jmp L_SHARED\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "br d -> L_A, L_B") != null);
+    const p_then = std.mem.indexOf(u8, got, "L_SA2_then_0:\n").?;
+    const p_ret = std.mem.indexOf(u8, got, "        return 1\n").?;
+    try std.testing.expect(p_then < p_ret and p_ret < p_end);
+}
+
+test "phase8: both edges into a shared join survive expansion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    br c -> L_T, L_SHARED
+        \\L_T:
+        \\    jmp L_SHARED
+        \\L_SHARED:
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "br c -> L_T, L_SHARED") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    jmp L_SHARED\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SHARED:\n") != null);
+    // Exactly one textual definition of the join label.
+    var count: usize = 0;
+    var it = std.mem.splitSequence(u8, got, "L_SHARED:\n");
+    while (it.next()) |_| count += 1;
+    try std.testing.expectEqual(@as(usize, 2), count); // one definition + split tail
+}
+
+test "phase8: indented internal labels in a structured loop body are preserved" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    while more {
+        \\    L_INNER:
+        \\        br c -> L_X, L_INNER
+        \\    L_X:
+        \\        more = 0
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_INNER:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br c -> L_X, L_INNER") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_X:\n") != null);
+}

@@ -92,17 +92,33 @@ def leftover_ledger(name, orig, final):
     # R2 leftovers: remaining br control-flow shapes in final
     for fname, region in funcs:
         bl = R.blocks(region)
-        for lab, body in bl:
+        bl_of = {lab: i for i, (lab, _) in enumerate(bl) if lab}
+        incoming = R._incoming_edges(region)
+        for bi, (lab, body) in enumerate(bl):
             if not body:
                 continue
             bidx, last = R.last_eff(body)
             br = R.BR.match(last.strip()) if last else None
-            if br:
-                if "%" in last:
-                    why = "macro %name label: macro body passed through verbatim"
-                else:
-                    why = "shared join / loop-carried condition / non-adjacent arms: restructuring failed sa check"
-                out.append(("R2", fname, bidx + 1, why))
+            if not br:
+                continue
+            cond, T, F = br.groups()
+            if "%" in last:
+                why = "macro %name label: macro body passed through verbatim"
+            elif incoming.get(F, 0) >= 2 or incoming.get(T, 0) >= 2:
+                # Segment 15: the shared-join channel only accepts the shape
+                # where the shared join is the immediately-next block and the
+                # other arm is a single-entry terminal block. Everything else
+                # would need a duplicated join body or a fall-through into a
+                # non-adjacent multi-predecessor block — refused, not guessed.
+                why = ("shared join (multi-predecessor %s): not the safe adjacent "
+                       "terminal-arm shape; duplicating the join or falling "
+                       "through into a non-adjacent block refused" %
+                       (F if incoming.get(F, 0) >= 2 else T))
+            elif bl_of.get(T, -1) > bi + 1 or bl_of.get(F, -1) > bi + 1:
+                why = "non-adjacent arms: restructuring failed sa check"
+            else:
+                why = "loop-carried condition / same-state merge: restructuring failed sa check"
+            out.append(("R2", fname, bidx + 1, why))
     # R3 leftovers: eligible bangs still present in final
     for fname, region in funcs:
         eligible = set()

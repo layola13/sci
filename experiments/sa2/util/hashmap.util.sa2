@@ -168,7 +168,11 @@ L_ENTRY:
 L_ENTRY:
     cap = HashMap_INITIAL_CAP
     requested_is_zero = requested == 0
-    br requested_is_zero -> L_NEXT_CAP_ZERO, L_NEXT_CAP_LOOP
+    if requested_is_zero {
+        !requested_is_zero
+        !requested
+        return 0
+    }
 
 L_NEXT_CAP_LOOP:
     cap_ge_requested = uge cap, requested
@@ -192,11 +196,6 @@ L_NEXT_CAP_DONE:
     !requested_is_zero
     !requested
     return cap
-
-L_NEXT_CAP_ZERO:
-    !requested_is_zero
-    !requested
-    return 0
 
 @map_rehash(&map: ptr, new_cap: u64) -> void:
 L_ENTRY:
