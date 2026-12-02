@@ -142,11 +142,11 @@ L_ENTRY:
     old_cap = load deque+VecDeque_cap as u64
     head = load deque+VecDeque_head as u64
     EXPAND NUM_U64_CHECKED_MUL realloc_bytes_ok, new_bytes, target_cap, VecDeque_SLOT_SIZE
-    br realloc_bytes_ok -> L_DEQUE_REALLOC_BYTES_OK, L_DEQUE_REALLOC_OVERFLOW
+    if realloc_bytes_ok == 0 {
 
-L_DEQUE_REALLOC_OVERFLOW:
-    panic(1903)
+        panic(1903)
 
+    }
 L_DEQUE_REALLOC_BYTES_OK:
     new_buf = alloc new_bytes
     call @sa_mem_set(&new_buf, 0, new_bytes)
@@ -202,11 +202,11 @@ L_ENTRY:
     len = load deque+VecDeque_len as u64
     cap = load deque+VecDeque_cap as u64
     EXPAND NUM_U64_CHECKED_ADD reserve_needed_ok, needed, len, additional
-    br reserve_needed_ok -> L_DEQUE_RESERVE_NEEDED_OK, L_DEQUE_RESERVE_OVERFLOW
+    if reserve_needed_ok == 0 {
 
-L_DEQUE_RESERVE_OVERFLOW:
-    panic(1904)
+        panic(1904)
 
+    }
 L_DEQUE_RESERVE_NEEDED_OK:
     has_room = uge cap, needed
 
@@ -238,11 +238,11 @@ L_ENTRY:
     len = load deque+VecDeque_len as u64
     cap = load deque+VecDeque_cap as u64
     EXPAND NUM_U64_CHECKED_ADD reserve_exact_needed_ok, needed, len, additional
-    br reserve_exact_needed_ok -> L_DEQUE_RESERVE_EXACT_NEEDED_OK, L_DEQUE_RESERVE_EXACT_OVERFLOW
+    if reserve_exact_needed_ok == 0 {
 
-L_DEQUE_RESERVE_EXACT_OVERFLOW:
-    panic(1905)
+        panic(1905)
 
+    }
 L_DEQUE_RESERVE_EXACT_NEEDED_OK:
     has_room = uge cap, needed
 
@@ -1233,9 +1233,8 @@ L_ENTRY:
     short = ule len, 1
     br short -> L_ROTATE_RIGHT_DONE_SHORT, L_ROTATE_RIGHT_RUN
 L_ROTATE_RIGHT_RUN:
-    shift = urem count, len
-    back_shift = len - shift
-    no_move = shift == 0
+    back_shift = len - (count u% len)
+    no_move = (count u% len) == 0
     br no_move -> L_ROTATE_RIGHT_DONE_RUN, L_ROTATE_RIGHT_BODY
 L_ROTATE_RIGHT_BODY:
     head = load deque+VecDeque_head as u64
@@ -1244,7 +1243,6 @@ L_ROTATE_RIGHT_BODY:
     store deque+VecDeque_head, next_head as u64
     !next_head
     !back_shift
-    !shift
     !cap
     !head
     !no_move
@@ -1262,7 +1260,6 @@ L_ROTATE_RIGHT_DONE_SHORT:
 L_ROTATE_RIGHT_DONE_RUN:
     !no_move
     !back_shift
-    !shift
     !short
     !len
     !count

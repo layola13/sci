@@ -229,10 +229,7 @@ R1	sa_vec_deque_try_split_off	1457	consumer not an SA2 expression assignment/br 
 R1	sa_vec_deque_append	1491	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_vec_deque_append	1498	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_vec_deque_append	1502	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R2	vec_deque_realloc	145	non-adjacent arms: restructuring failed sa check
 R2	vec_deque_realloc	160	non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_reserve	205	non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_reserve_exact	241	non-adjacent arms: restructuring failed sa check
 R2	sa_vec_deque_contains	656	non-adjacent arms: restructuring failed sa check
 R2	sa_vec_deque_contains	663	non-adjacent arms: restructuring failed sa check
 R2	sa_vec_deque_try_insert	748	non-adjacent arms: restructuring failed sa check
@@ -242,13 +239,13 @@ R2	sa_vec_deque_try_pop_back	1051	non-adjacent arms: restructuring failed sa che
 R2	sa_vec_deque_rotate_left	1195	non-adjacent arms: restructuring failed sa check
 R2	sa_vec_deque_rotate_left	1199	non-adjacent arms: restructuring failed sa check
 R2	sa_vec_deque_rotate_right	1234	non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_rotate_right	1239	non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_split_off	1325	non-adjacent arms: restructuring failed sa check
-R2	sa_vec_deque_try_split_off	1337	non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_rotate_right	1238	non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_split_off	1322	non-adjacent arms: restructuring failed sa check
+R2	sa_vec_deque_try_split_off	1334	non-adjacent arms: restructuring failed sa check
 R4	vec_deque_next_capacity	93	stack slot still used as loop-carried merge, not a diamond
 R4	vec_deque_realloc	153	stack slot still used as loop-carried merge, not a diamond
 R4	sa_vec_deque_contains	649	stack slot still used as loop-carried merge, not a diamond
 R4	sa_vec_deque_try_insert	754	stack slot still used as loop-carried merge, not a diamond
 R4	sa_vec_deque_try_remove	823	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_truncate_front	1295	stack slot still used as loop-carried merge, not a diamond
-R4	sa_vec_deque_try_split_off	1330	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_truncate_front	1292	stack slot still used as loop-carried merge, not a diamond
+R4	sa_vec_deque_try_split_off	1327	stack slot still used as loop-carried merge, not a diamond

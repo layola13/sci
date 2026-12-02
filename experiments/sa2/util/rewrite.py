@@ -62,9 +62,20 @@ UNSIGNED_INFIX = {"ult": "u<", "ule": "u<=", "ugt": "u>", "uge": "u>=",
                   "udiv": "u/", "urem": "u%"}
 UNSIGNED_OPCODE = re.compile(r"^(ult|ule|ugt|uge|udiv|urem)\s+(\S+)\s*,\s*(\S+)\s*$")
 
+# Segment 17: signed arithmetic / signed comparison opcode forms have SA2
+# infix counterparts from phases 3/6 (add->+, mul->*, eq->==, ult handled
+# above, ...).  Generated SLA SA emits `tmp_N = mul a, b` rather than infix;
+# without this translation such a line cannot serve as an R1 fold consumer.
+# This is a mechanical opcode->infix spelling change only — no new operator,
+# no new SA instruction, no semantics change.
+SIGNED_INFIX = {"add": "+", "sub": "-", "mul": "*", "sdiv": "/", "srem": "%",
+                "eq": "==", "ne": "!=", "slt": "<", "sle": "<=", "sgt": ">", "sge": ">="}
+SIGNED_OPCODE = re.compile(
+    r"^(add|sub|mul|sdiv|srem|eq|ne|slt|sle|sgt|sge)\s+(\S+)\s*,\s*(\S+)\s*$")
+
 
 def opcode_to_infix(s):
-    """`op a, b` -> `a <sym> b` for mapped bitwise/unsigned ops; else None."""
+    """`op a, b` -> `a <sym> b` for mapped opcode forms; else None."""
     t = s.strip()
     m = BITWISE_OPCODE.match(t)
     if m:
@@ -72,6 +83,9 @@ def opcode_to_infix(s):
     m = UNSIGNED_OPCODE.match(t)
     if m:
         return "%s %s %s" % (m.group(2), UNSIGNED_INFIX[m.group(1)], m.group(3))
+    m = SIGNED_OPCODE.match(t)
+    if m:
+        return "%s %s %s" % (m.group(2), SIGNED_INFIX[m.group(1)], m.group(3))
     return None
 
 
@@ -115,6 +129,10 @@ STATE_OP = re.compile(
     r"\b(store|alloc|stack_alloc|load|transfer|take|phi|br_null|panic|ret|return|br|jmp|call)\b"
 )
 PURE_CAST = re.compile(r"^-?\w+(?:\s+as\s+\w+)?$")
+# Segment 17: a literal producer has no operands, no call and no state — its
+# value is the same immediate at every program point, so it may be duplicated
+# into every consumer (multi-use fold) without any evaluation-order risk.
+LITERAL = re.compile(r"^-?\d+(?:\s+as\s+\w+)?$")
 
 
 def producer_operands(def_text):
@@ -638,6 +656,26 @@ def _incoming_edges(region):
     return incoming
 
 
+def _incoming_edges_with_fall(region):
+    """Like `_incoming_edges`, plus genuine fall-through predecessors.
+
+    A block that ends in a plain assignment / structured if falls through to
+    the next labelled block; such an edge is a real predecessor of that join.
+    A `br`'s false edge is already counted by `_incoming_edges`, so br blocks
+    must not add a second (phantom) fall-through edge (that would inflate the
+    pool the way the segment-16 baseline counter did).
+    """
+    inc = _incoming_edges(region)
+    bl = blocks(region)
+    for i, (lab, body) in enumerate(bl):
+        _, last = last_eff(body)
+        if last is None or JMP.match(last.strip()) or BR.match(last.strip()):
+            continue
+        if i + 1 < len(bl) and bl[i + 1][0]:
+            inc[bl[i + 1][0]] += 1
+    return inc
+
+
 def shared_join_candidates(lines):
     """R5 (segment 15): structure a br whose join label is shared.
 
@@ -729,6 +767,56 @@ def shared_join_candidates(lines):
                                             "kind": "shared-join-if", "cond": cond,
                                             "join": F, "arm": T,
                                             "incoming": incoming[F]}))
+    # Segment 17 (R5 widening): the mirror shape, where the *true* arm T is
+    # the shared join and the false arm F is the single-entry next block.
+    # Rewrite `br cond -> T, F` into `if cond == 0 { <F body> }` and let the
+    # false path fall through into the one shared T label (reused verbatim).
+    # Same §35-38 discipline: shared join is never duplicated or merged; F is
+    # single-entry, carries no internal labels and no control-flow boundary
+    # other than its own last effective line; cond is a plain identifier so
+    # `cond == 0` is a phase-3-valid comparison (no operator precedence worry).
+    for fname, region in funcs:
+        bl = blocks(region)
+        bl_of = {lab: i for i, (lab, _) in enumerate(bl) if lab}
+        incoming = _incoming_edges_with_fall(region)
+        for bi, (blab, bbody) in enumerate(bl):
+            if not bbody or bi + 1 >= len(bl):
+                continue
+            bidx, blast = last_eff(bbody)
+            br = BR.match(blast.strip()) if blast else None
+            if not br:
+                continue
+            cond, T, F = br.groups()
+            if not re.match(r"^[A-Za-z_]\w*$", cond):
+                continue
+            if T not in bl_of or incoming.get(T, 0) < 2:
+                continue
+            if bl_of.get(F) != bi + 1 or incoming.get(F, 0) != 1:
+                continue
+            fi = bl_of[F]
+            fbody = bl[fi][1]
+            # F stays in place (only wrapped in the if arm), so its internal
+            # labels/structured blocks keep their single textual definition.
+            # Refuse a second entry into the middle of F still: incoming==1
+            # already guarantees single entry.
+            start, end = bidx, fbody[-1][0] + 1
+            new = []
+            for idx, txt in region:
+                if idx < start or idx >= end:
+                    continue
+                if idx == bidx:
+                    new.append("    if %s == 0 {" % cond)
+                elif idx in {j for j, _ in fbody}:
+                    if LABEL.match(txt):
+                        continue
+                    new.append("    " + txt if txt.startswith("    ") else txt)
+                else:
+                    new.append(txt)
+            new.append("    }")
+            edits.append((start, end, new, {"func": fname, "line": bidx + 1,
+                                            "kind": "shared-join-mirror-if",
+                                            "cond": cond, "join": T, "arm": F,
+                                            "incoming": incoming[T]}))
     edits.sort(key=lambda e: e[0])
     chosen, last_end = [], -1
     for e in edits:
@@ -822,7 +910,21 @@ def ternary_candidates(lines):
 
 
 def fold_candidates(lines):
-    """R1: single-def / single-use temps folded into the consumer expression."""
+    """R1 (segment 17): fold a single-def temp into its consumer(s).
+
+    Classes accepted (all verified by expand + sa check + probe):
+
+    * single-use, producer/consumer SA2 expressions — segment 11;
+    * single-use with a provably transparent gap — segment 14 (§31-34);
+    * multi-use with a literal producer — segment 17.  A literal has no
+      operands, no call and no state; its value is path-independent, so
+      duplicating it into every consumer cannot change when/what is computed.
+      All §31-34 hazards are vacuous (nothing to redefine, release or call).
+    * multi-use with a non-literal producer — segment 17, only when EVERY
+      (def, use) pair passes the full §31-34 transparency predicate and the
+      producer has no call/state.  Unrecognised shapes are refused, never
+      guessed (loud refusal).
+    """
     funcs, _ = split_regions(lines)
     edits = []
     for fname, region in funcs:
@@ -838,58 +940,75 @@ def fold_candidates(lines):
             dm = ASSIGN.match(lines[di].strip())
             if not dm:
                 continue
-            # Segment 12: bitwise opcode forms (`xor a, b`, `shr a, k`, ...)
-            # are now first-class SA2 infix expressions; translate before the
-            # expression check and before folding into the consumer.
+            # Segment 12/17: opcode forms (`xor a, b`, `mul a, b`, `ult a, b`)
+            # are first-class SA2 infix expressions; translate before folding.
             def_text = sa2_expr_text(dm.group(2))
             if def_text is None:
                 continue
             uses = use_indices(lines, region, var, di)
-            if len(uses) != 1:
+            if not uses:
                 continue
-            ui = uses[0]
-            um = ASSIGN.match(lines[ui].strip())
-            if not um or um.group(1) == var:
+
+            # Classify every consumer.  Only an assignment RHS is accepted:
+            # a raw `br <expr>` is not lowered by the expander (phase-3
+            # condition expansion only applies inside structured if/while),
+            # so folding into a br condition would emit invalid SA.  EXPAND
+            # macro args, store/call args, ptr_add/load are hard refusals —
+            # no guessing.
+            consumers = {}
+            for ui in set(uses):
+                s = lines[ui].strip()
+                um = ASSIGN.match(s)
+                if um and um.group(1) != var:
+                    ct = sa2_expr_text(um.group(2))
+                    if ct is None:
+                        break
+                    consumers[ui] = ("assign", um, ct)
+                else:
+                    break
+            if len(consumers) != len(set(uses)):
                 continue
-            cons_text = sa2_expr_text(um.group(2))
-            if cons_text is None:
+
+            is_literal = bool(LITERAL.match(dm.group(2).strip()))
+            operands = producer_operands(dm.group(2))
+            if operands is None:
                 continue
-            # Segment 14: adjacent pairs keep the original behavior; a gap is
-            # folded only when every intervening line is provably transparent
-            # (§31 of SA2-DESIGN.md).  A call at either end is a state change,
-            # so a non-adjacent call chain is never folded.  Full verify gates
-            # every candidate either way.
-            gap = ui - di - 1
-            if gap > 0:
-                if CALL.search(dm.group(2)) or CALL.search(um.group(2)):
+            if CALL.search(dm.group(2)) or STATE_OP.search(dm.group(2)):
+                # A call/state in the producer cannot be duplicated, and a
+                # non-adjacent move across it is unsafe.  Adjacent single-use
+                # calls were accepted before (evaluated exactly once); keep
+                # that one case.
+                if not (len(uses) == 1 and uses[0] == di + 1 and CALL.search(dm.group(2))):
                     continue
-                operands = producer_operands(dm.group(2))
-                if operands is None or not transparent_between(lines, di, ui, operands):
-                    continue
-            # operand boundary: replace whole-token var
-            newrhs = re.sub(r"(?<![A-Za-z0-9_%])" + re.escape(var) + r"(?![A-Za-z0-9_%])",
-                            "(" + def_text + ")", cons_text)
-            bang_idxs = [idx for idx, text in region
-                         if BANG.match(text) and BANG.match(text).group(1) == var]
+            # §31-34 for every non-adjacent, non-literal fold.
+            if any(ui - di - 1 > 0 and not is_literal and
+                   (CALL.search(consumers[ui][2]) or
+                    not transparent_between(lines, di, ui, operands))
+                   for ui in consumers):
+                continue
+
+            pat = re.compile(r"(?<![A-Za-z0-9_%])" + re.escape(var) + r"(?![A-Za-z0-9_%])")
+            changed = {}
+            for ui, (_, um_, cons_text) in consumers.items():
+                indent = lines[ui][:len(lines[ui]) - len(lines[ui].lstrip())]
+                newrhs = pat.sub("(" + def_text + ")", cons_text)
+                changed[ui] = indent + um_.group(1) + " = " + newrhs
+
+            bang_idxs = {idx for idx, text in region
+                         if BANG.match(text) and BANG.match(text).group(1) == var}
             newlines = []
             for idx, text in region:
-                if idx == di:
+                if idx == di or idx in bang_idxs:
                     continue
-                idx2 = idx
-                if idx in bang_idxs:
-                    continue
-                if idx == ui:
-                    indent = text[:len(text) - len(text.lstrip())]
-                    text = indent + um.group(1) + " = " + newrhs
-                newlines.append((idx2, text))
-            # map back to a contiguous edit over the whole function region
+                newlines.append(changed.get(idx, text))
             start = region[0][0]
             end = region[-1][0] + 1
-            orig = [lines[i] for i in range(start, end)]
-            new = [t for i, t in newlines]
+            new = [t for t in newlines]
             edits.append((start, end, new, {"func": fname, "var": var,
-                                            "def": di + 1, "use": ui + 1,
-                                            "kind": "fold"}))
+                                            "def": di + 1,
+                                            "use": ",".join(str(u + 1) for u in sorted(consumers)),
+                                            "kind": "fold", "uses": len(uses),
+                                            "literal": is_literal}))
     return edits
 
 

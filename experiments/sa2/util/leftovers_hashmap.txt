@@ -82,7 +82,7 @@ R1	sa_map_clear	649	foldable by shape but expansion failed sa check or probe; ke
 R1	sa_map_free	669	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_free	670	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put	687	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_put	688	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_put	688	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put	690	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put	691	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put	733	foldable by shape but expansion failed sa check or probe; kept as boundary
@@ -189,7 +189,7 @@ R1	sa_map_del	1396	foldable by shape but expansion failed sa check or probe; kep
 R1	sa_map_del	1400	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del	1401	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del	1403	eval order: intervening write/call/state-op/control-flow; kept unfolded
-R1	sa_map_del	1404	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del	1404	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del	1405	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_str_seed	1996	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	map_hash_str_seed	1997	eval order: intervening write/call/state-op/control-flow; kept unfolded
@@ -263,7 +263,7 @@ R1	sa_map_contains_key_str	2442	consumer not an SA2 expression assignment/br (bi
 R1	sa_map_contains_key_str	2443	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_contains_key_str	2444	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_put_str	2469	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
-R1	sa_map_put_str	2470	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_put_str	2470	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put_str	2472	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_put_str	2473	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_put_str	2515	foldable by shape but expansion failed sa check or probe; kept as boundary
@@ -286,52 +286,40 @@ R1	sa_map_del_str	2617	foldable by shape but expansion failed sa check or probe;
 R1	sa_map_del_str	2621	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del_str	2622	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del_str	2624	eval order: intervening write/call/state-op/control-flow; kept unfolded
-R1	sa_map_del_str	2625	eval order: intervening write/call/state-op/control-flow; kept unfolded
+R1	sa_map_del_str	2625	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_del_str	2626	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_remove_entry_str	2676	consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)
 R1	sa_map_remove_entry_str	2677	foldable by shape but expansion failed sa check or probe; kept as boundary
 R1	sa_map_remove_entry_str	2682	eval order: intervening write/call/state-op/control-flow; kept unfolded
 R1	sa_map_remove_entry_str	2683	eval order: intervening write/call/state-op/control-flow; kept unfolded
-R2	map_rehash	205	non-adjacent arms: restructuring failed sa check
-R2	map_rehash	223	non-adjacent arms: restructuring failed sa check
-R2	map_rehash	228	non-adjacent arms: restructuring failed sa check
-R2	sa_map_reserve	390	non-adjacent arms: restructuring failed sa check
-R2	sa_map_shrink_to	433	non-adjacent arms: restructuring failed sa check
-R2	sa_map_clear	580	non-adjacent arms: restructuring failed sa check
-R2	sa_map_free	608	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	626	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	629	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	638	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put	677	non-adjacent arms: restructuring failed sa check
-R2	sa_map_try_get_disjoint_mut_ptrs	842	non-adjacent arms: restructuring failed sa check
-R2	sa_map_try_get_disjoint_mut_ptrs	847	non-adjacent arms: restructuring failed sa check
-R2	sa_map_keys_vec	957	non-adjacent arms: restructuring failed sa check
-R2	sa_map_keys_vec	964	shared join (multi-predecessor L_MAP_KEYS_NEXT): not the safe adjacent terminal-arm shape; duplicating the join or falling through into a non-adjacent block refused
-R2	sa_map_values_vec	1008	non-adjacent arms: restructuring failed sa check
-R2	sa_map_value_mut_ptrs_vec	1045	non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_vec	1073	non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_vec	1089	non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_mut_ptrs_vec	1124	non-adjacent arms: restructuring failed sa check
-R2	sa_map_iter_mut_ptrs_vec	1140	non-adjacent arms: restructuring failed sa check
-R2	map_hash_str_seed	1815	non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1863	non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1883	non-adjacent arms: restructuring failed sa check
-R2	map_str_key_eq	1891	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2235	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2238	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2247	non-adjacent arms: restructuring failed sa check
-R2	sa_map_put_str	2286	non-adjacent arms: restructuring failed sa check
-R3	sa_map_try_with_capacity	368	eligible bang still present (not at a verifiable exit path)
-R4	map_table_probe	40	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe	41	stack slot still used as loop-carried merge, not a diamond
-R4	map_rehash	218	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_keys_vec	950	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_values_vec	1001	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_value_mut_ptrs_vec	1038	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_iter_vec	1082	stack slot still used as loop-carried merge, not a diamond
-R4	sa_map_iter_mut_ptrs_vec	1133	stack slot still used as loop-carried merge, not a diamond
-R4	map_hash_str_seed	1805	stack slot still used as loop-carried merge, not a diamond
-R4	map_hash_str_seed	1806	stack slot still used as loop-carried merge, not a diamond
-R4	map_str_key_eq	1876	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe_str	1944	stack slot still used as loop-carried merge, not a diamond
-R4	map_table_probe_str	1945	stack slot still used as loop-carried merge, not a diamond
+R2	map_rehash	217	non-adjacent arms: restructuring failed sa check
+R2	map_rehash	222	non-adjacent arms: restructuring failed sa check
+R2	sa_map_shrink_to	427	non-adjacent arms: restructuring failed sa check
+R2	sa_map_free	602	non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	620	non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	623	non-adjacent arms: restructuring failed sa check
+R2	sa_map_put	671	non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	836	non-adjacent arms: restructuring failed sa check
+R2	sa_map_try_get_disjoint_mut_ptrs	841	non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	951	non-adjacent arms: restructuring failed sa check
+R2	sa_map_keys_vec	958	shared join (multi-predecessor L_MAP_KEYS_NEXT): not the safe adjacent terminal-arm shape; duplicating the join or falling through into a non-adjacent block refused
+R2	map_hash_str_seed	1809	non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1873	non-adjacent arms: restructuring failed sa check
+R2	map_str_key_eq	1881	non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2225	non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2228	non-adjacent arms: restructuring failed sa check
+R2	sa_map_put_str	2276	non-adjacent arms: restructuring failed sa check
+R3	sa_map_try_with_capacity	362	eligible bang still present (not at a verifiable exit path)
+R4	map_table_probe	34	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe	35	stack slot still used as loop-carried merge, not a diamond
+R4	map_rehash	212	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_keys_vec	944	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_values_vec	995	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_value_mut_ptrs_vec	1032	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_vec	1076	stack slot still used as loop-carried merge, not a diamond
+R4	sa_map_iter_mut_ptrs_vec	1127	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1799	stack slot still used as loop-carried merge, not a diamond
+R4	map_hash_str_seed	1800	stack slot still used as loop-carried merge, not a diamond
+R4	map_str_key_eq	1866	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1934	stack slot still used as loop-carried merge, not a diamond
+R4	map_table_probe_str	1935	stack slot still used as loop-carried merge, not a diamond
