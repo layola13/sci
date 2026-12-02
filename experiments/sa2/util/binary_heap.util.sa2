@@ -225,8 +225,7 @@ L_ENTRY:
         return
 
     } else {
-        idx_minus_one = index - 1
-        parent = udiv idx_minus_one, 2
+        parent = (index - 1) u/ 2
         buf = take heap+BinaryHeap_buf
         child_off = index * BinaryHeap_SLOT_SIZE
         parent_off = parent * BinaryHeap_SLOT_SIZE
@@ -246,7 +245,6 @@ L_ENTRY:
           !parent_ptr
           !child_off
           !parent_off
-          !idx_minus_one
           !buf
           !parent
           !index
@@ -261,7 +259,6 @@ L_ENTRY:
         !parent_ptr
         !child_off
         !parent_off
-        !idx_minus_one
         !buf
         !parent
         !index

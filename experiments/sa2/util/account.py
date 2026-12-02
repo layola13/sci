@@ -85,7 +85,7 @@ def leftover_ledger(name, orig, final):
         if x["call"] and "eval order" in x["reason"]:
             why = "call temp with intervening instructions: evaluation order cannot be preserved"
         elif not x["foldable"]:
-            why = "consumer not an SA2 expression assignment/br (and/xor/shr/ptr_add/load/store)"
+            why = "consumer not an SA2 expression assignment/br (bitwise/unsigned arithmetic/ptr_add/load/store)"
         else:
             why = "foldable by shape but expansion failed sa check or probe; kept as boundary"
         out.append(("R1", x["func"], x["def"], why))

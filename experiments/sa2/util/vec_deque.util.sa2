@@ -160,9 +160,7 @@ L_DEQUE_REALLOC_COPY_HEAD:
     br done -> L_DEQUE_REALLOC_COPY_DONE, L_DEQUE_REALLOC_COPY_BODY
 
 L_DEQUE_REALLOC_COPY_BODY:
-    old_sum = head + idx
-    old_phys = urem old_sum, old_cap
-    old_off = old_phys * VecDeque_SLOT_SIZE
+    old_off = ((head + idx) u% old_cap) * VecDeque_SLOT_SIZE
     old_ptr = ptr_add old_buf, old_off
     new_off = idx * VecDeque_SLOT_SIZE
     new_ptr = ptr_add new_buf, new_off
@@ -176,8 +174,6 @@ L_DEQUE_REALLOC_COPY_BODY:
     !new_off
     !old_ptr
     !old_off
-    !old_phys
-    !old_sum
     !done
     !idx
     jmp L_DEQUE_REALLOC_COPY_HEAD
@@ -453,8 +449,7 @@ L_ENTRY:
     }
     head = load deque+VecDeque_head as u64
     cap = load deque+VecDeque_cap as u64
-    front_room = cap - head
-    wrapped = ugt len, front_room
+    wrapped = len u> (cap - head)
 
     if wrapped {
       call @vec_deque_realloc(&deque, cap)
@@ -463,7 +458,6 @@ L_ENTRY:
       store out_slice+Slice_len, len as u64
       !new_buf
       !wrapped
-      !front_room
       !cap
       !head
       !empty
@@ -482,7 +476,6 @@ L_ENTRY:
     !head_off
     !buf
     !wrapped
-    !front_room
     !cap
     !head
     !empty
@@ -499,15 +492,11 @@ L_ENTRY:
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
       cap = load deque+VecDeque_cap as u64
-      head_plus = head + index
-      phys_index = urem head_plus, cap
-      off = phys_index * VecDeque_SLOT_SIZE
+      off = ((head + index) u% cap) * VecDeque_SLOT_SIZE
       slot = ptr_add buf, off
       value = load slot+0 as u64
       !slot
       !off
-      !head_plus
-      !phys_index
       !buf
       !head
       !cap
@@ -532,17 +521,13 @@ L_ENTRY:
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
       cap = load deque+VecDeque_cap as u64
-      head_plus = head + index
-      phys_index = urem head_plus, cap
-      off = phys_index * VecDeque_SLOT_SIZE
+      off = ((head + index) u% cap) * VecDeque_SLOT_SIZE
       slot = ptr_add buf, off
       value = load slot+0 as u64
       store out_value_slot+0, value as u64
       !value
       !slot
       !off
-      !phys_index
-      !head_plus
       !cap
       !head
       !buf
@@ -571,15 +556,11 @@ L_ENTRY:
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
       cap = load deque+VecDeque_cap as u64
-      head_plus = head + index
-      phys_index = urem head_plus, cap
-      off = phys_index * VecDeque_SLOT_SIZE
+      off = ((head + index) u% cap) * VecDeque_SLOT_SIZE
       slot = ptr_add buf, off
       store out_ptr_slot+0, slot as ptr
       !slot
       !off
-      !phys_index
-      !head_plus
       !cap
       !head
       !buf
@@ -636,15 +617,11 @@ L_ENTRY:
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
       cap = load deque+VecDeque_cap as u64
-      head_plus = head + index
-      phys_index = urem head_plus, cap
-      off = phys_index * VecDeque_SLOT_SIZE
+      off = ((head + index) u% cap) * VecDeque_SLOT_SIZE
       slot = ptr_add buf, off
       store slot+0, value as u64
       !slot
       !off
-      !phys_index
-      !head_plus
       !cap
       !head
       !buf
@@ -679,9 +656,7 @@ L_CONTAINS_HEAD:
     br done -> L_CONTAINS_MISS, L_CONTAINS_BODY
 
 L_CONTAINS_BODY:
-    head_plus = head + idx
-    phys_index = urem head_plus, cap
-    off = phys_index * VecDeque_SLOT_SIZE
+    off = ((head + idx) u% cap) * VecDeque_SLOT_SIZE
     slot = ptr_add buf, off
     value = load slot+0 as u64
     matched = value == needle
@@ -695,8 +670,6 @@ L_CONTAINS_NEXT:
     !value
     !slot
     !off
-    !phys_index
-    !head_plus
     !done
     !idx
     jmp L_CONTAINS_HEAD
@@ -706,8 +679,6 @@ L_CONTAINS_HIT:
     !value
     !slot
     !off
-    !phys_index
-    !head_plus
     !done
     !idx
     !cap
@@ -732,21 +703,15 @@ L_CONTAINS_MISS:
 @export sa_vec_deque_swap(&deque: ptr, left: u64, right: u64) -> i32:
 L_ENTRY:
     len = load deque+VecDeque_len as u64
-    left_ok = ult left, len
-    right_ok = ult right, len
-    both_ok = and left_ok, right_ok
+    both_ok = (left u< len) & (right u< len)
 
     if both_ok {
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
       cap = load deque+VecDeque_cap as u64
-      left_sum = head + left
-      left_phys = urem left_sum, cap
-      left_off = left_phys * VecDeque_SLOT_SIZE
+      left_off = ((head + left) u% cap) * VecDeque_SLOT_SIZE
       left_ptr = ptr_add buf, left_off
-      right_sum = head + right
-      right_phys = urem right_sum, cap
-      right_off = right_phys * VecDeque_SLOT_SIZE
+      right_off = ((head + right) u% cap) * VecDeque_SLOT_SIZE
       right_ptr = ptr_add buf, right_off
       left_value = load left_ptr+0 as u64
       right_value = load right_ptr+0 as u64
@@ -756,18 +721,12 @@ L_ENTRY:
       !left_value
       !right_ptr
       !right_off
-      !right_phys
-      !right_sum
       !left_ptr
       !left_off
-      !left_phys
-      !left_sum
       !cap
       !head
       !buf
       !both_ok
-      !right_ok
-      !left_ok
       !len
       !right
       !left
@@ -776,8 +735,6 @@ L_ENTRY:
 
     }
     !both_ok
-    !right_ok
-    !left_ok
     !len
     !right
     !left
@@ -992,17 +949,13 @@ L_ENTRY:
     if room {
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
-      tail_sum = head + len
-      tail_index = urem tail_sum, cap
-      tail_off = tail_index * VecDeque_SLOT_SIZE
+      tail_off = ((head + len) u% cap) * VecDeque_SLOT_SIZE
       tail_ptr = ptr_add buf, tail_off
       store tail_ptr+0, value as u64
       next_len = len + 1
       store deque+VecDeque_len, next_len as u64
       !tail_ptr
       !tail_off
-      !tail_index
-      !tail_sum
       !next_len
       !room
       !buf
@@ -1027,8 +980,7 @@ L_ENTRY:
     if room {
       buf = load deque+VecDeque_buf as ptr
       head = load deque+VecDeque_head as u64
-      head_plus = head + (cap - 1)
-      new_head = urem head_plus, cap
+      new_head = (head + (cap - 1)) u% cap
       head_off = new_head * VecDeque_SLOT_SIZE
       head_ptr = ptr_add buf, head_off
       store head_ptr+0, value as u64
@@ -1038,7 +990,6 @@ L_ENTRY:
       !head_ptr
       !head_off
       !new_head
-      !head_plus
       !room
       !buf
       !head
@@ -1067,15 +1018,13 @@ L_POP_FRONT_READY:
     head_off = head * VecDeque_SLOT_SIZE
     head_ptr = ptr_add buf, head_off
     value = load head_ptr+0 as u64
-    next_head = head + 1
-    next_head2 = urem next_head, cap
+    next_head2 = (head + 1) u% cap
 L_POP_FRONT_STORE:
     next_len = len - 1
     store out_value_slot+0, value as u64
     store deque+VecDeque_len, next_len as u64
     store deque+VecDeque_head, next_head2 as u64
     !next_head2
-    !next_head
     !next_len
     !value
     !head_ptr
@@ -1104,9 +1053,7 @@ L_POP_BACK_READY:
     buf = load deque+VecDeque_buf as ptr
     head = load deque+VecDeque_head as u64
     cap = load deque+VecDeque_cap as u64
-    tail_sum = head + (len - 1)
-    tail_index = urem tail_sum, cap
-    tail_off = tail_index * VecDeque_SLOT_SIZE
+    tail_off = ((head + (len - 1)) u% cap) * VecDeque_SLOT_SIZE
     tail_ptr = ptr_add buf, tail_off
     value = load tail_ptr+0 as u64
     next_len = len - 1
@@ -1114,8 +1061,6 @@ L_POP_BACK_STORE:
     store out_value_slot+0, value as u64
     store deque+VecDeque_len, next_len as u64
     store deque+VecDeque_head, head as u64
-    !tail_sum
-    !tail_index
     !tail_ptr
     !tail_off
     !next_len
@@ -1169,15 +1114,11 @@ L_ENTRY:
         buf = load deque+VecDeque_buf as ptr
         head = load deque+VecDeque_head as u64
         cap = load deque+VecDeque_cap as u64
-        tail_sum = head + (len - 1)
-        tail_index = urem tail_sum, cap
-        tail_off = tail_index * VecDeque_SLOT_SIZE
+        tail_off = ((head + (len - 1)) u% cap) * VecDeque_SLOT_SIZE
         tail_ptr = ptr_add buf, tail_off
         value = load tail_ptr+0 as u64
         !tail_ptr
         !tail_off
-        !tail_index
-        !tail_sum
         !cap
         !head
         !buf
@@ -1259,10 +1200,8 @@ L_ROTATE_LEFT_RUN:
 L_ROTATE_LEFT_BODY:
     head = load deque+VecDeque_head as u64
     cap = load deque+VecDeque_cap as u64
-    next_sum = head + shift
-    next_head = urem next_sum, cap
+    next_head = (head + shift) u% cap
     store deque+VecDeque_head, next_head as u64
-    !next_sum
     !next_head
     !shift
     !cap
@@ -1301,10 +1240,8 @@ L_ROTATE_RIGHT_RUN:
 L_ROTATE_RIGHT_BODY:
     head = load deque+VecDeque_head as u64
     cap = load deque+VecDeque_cap as u64
-    next_sum = head + back_shift
-    next_head = urem next_sum, cap
+    next_head = (head + back_shift) u% cap
     store deque+VecDeque_head, next_head as u64
-    !next_sum
     !next_head
     !back_shift
     !shift

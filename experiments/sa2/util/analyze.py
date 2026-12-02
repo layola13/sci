@@ -29,7 +29,7 @@ BANG = re.compile(r"^\s*!([A-Za-z_]\w*)\s*$")
 STACK = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*stack_alloc\b")
 STORE = re.compile(r"^\s*store\s+([A-Za-z_]\w*)\+([^\s,]+)\s*,\s*(.*?)\s+as\s+\S+\s*$")
 LOAD = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*load\s+([A-Za-z_]\w*)\+\S+\s+as\s+\S+\s*$")
-OPS = re.compile(r"(?<![<>=!])([+\-*/%&^|]|<<|>>|==|!=|<=|>=|<|>)(?![=])")
+OPS = re.compile(r"(?<![<>=!])(u<=|u>=|u<|u>|u/|u%|[+\-*/%&^|]|<<|>>|==|!=|<=|>=|<|>)(?![=])")
 CALL = re.compile(r"\bcall\s+@")
 TERM_TOK = re.compile(r"^\s*(return|ret|jmp|br|br_null|panic)\b")
 

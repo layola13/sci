@@ -1,0 +1,11 @@
+// UNSIGNED-2 (SA2): u/ -> udiv, u% -> urem.
+// 17 u/ 5 = 3, 17 u% 5 = 2 -> 5.
+// Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    a = 17
+    b = 5
+    x = a u/ b
+    y = a u% b
+    t0 = add x, y
+    return t0

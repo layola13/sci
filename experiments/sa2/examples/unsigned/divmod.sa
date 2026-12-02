@@ -1,0 +1,10 @@
+// UNSIGNED-2 (handwritten): 17 udiv 5 = 3, 17 urem 5 = 2 -> 5.
+// Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    a = 17
+    b = 5
+    t0 = udiv a, b
+    t1 = urem a, b
+    t2 = add t0, t1
+    return t2

@@ -1,0 +1,18 @@
+// UNSIGNED-3 (handwritten): (5+1) ult 3 = 0; (17 udiv 5)+1 = 4;
+// (5 ult 3) eq 0 = 1 -> 5.
+// Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    a = 5
+    b = 3
+    c = 17
+    d = 5
+    t0 = add a, 1
+    t1 = ult t0, b
+    t2 = udiv c, d
+    t3 = add t2, 1
+    t4 = ult a, b
+    t5 = eq t4, 0
+    t6 = add t1, t3
+    t7 = add t6, t5
+    return t7

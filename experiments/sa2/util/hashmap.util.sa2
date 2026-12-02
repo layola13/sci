@@ -624,8 +624,7 @@ L_ENTRY:
     tombs = load map+HashMap_tombs as u64
     used_twice = (len + tombs) << 1
     cap_is_zero = cap == 0
-    pressure = uge used_twice, cap
-    grow = or cap_is_zero, pressure
+    grow = cap_is_zero | (used_twice u>= cap)
     br grow -> L_PUT_GROW, L_PUT_PROBE_DIRECT
 
 L_PUT_GROW:
@@ -704,7 +703,6 @@ L_PUT_END:
     !len
     !tombs
     !used_twice
-    !pressure
     !grow
     !slots
     !map
@@ -2237,8 +2235,7 @@ L_ENTRY:
     tombs = load map+HashMap_tombs as u64
     used_twice = (len + tombs) << 1
     cap_is_zero = cap == 0
-    pressure = uge used_twice, cap
-    grow = or cap_is_zero, pressure
+    grow = cap_is_zero | (used_twice u>= cap)
     br grow -> L_PUT_STR_GROW, L_PUT_STR_PROBE_DIRECT
 
 L_PUT_STR_GROW:
@@ -2317,7 +2314,6 @@ L_PUT_STR_END:
     !len
     !tombs
     !used_twice
-    !pressure
     !grow
     !slots
     !map

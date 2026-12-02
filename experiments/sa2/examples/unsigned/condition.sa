@@ -1,0 +1,12 @@
+// UNSIGNED-4 (handwritten): 3 ult 5 -> then arm -> 7.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    a = 3
+    b = 5
+    t0 = ult a, b
+    br t0 -> L_THEN, L_ELSE
+L_THEN:
+    return 7
+L_ELSE:
+    return 9

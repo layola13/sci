@@ -1,0 +1,5 @@
+// UNSIGNED-NEG: float operand in an unsigned comparison is a hard boundary.
+@main() -> i32:
+L_ENTRY:
+    x = a u< 1.5
+    return x
