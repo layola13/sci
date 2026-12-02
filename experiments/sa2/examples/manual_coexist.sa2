@@ -1,0 +1,8 @@
+// P3 (SA2 rewrite): `!b` stays manual (must not be doubled); `!a` omitted.
+// Expected exit code: 0.
+@main() -> i32:
+L_ENTRY:
+    a = alloc 8
+    b = alloc 8
+    !b
+    return 0

@@ -1,0 +1,20 @@
+// SA2 rewrite of the real corpus sample: `!set` (an eligible local call
+// result) is omitted; auto-! at the return restores it.
+@sa_set_with_capacity(cap: u64) -> ^ptr:
+L_ENTRY:
+    p = alloc 8
+    return p
+
+@export sa_set_try_with_capacity(cap: u64, &out_set_slot: ptr) -> i32:
+L_ENTRY:
+    set = call @sa_set_with_capacity(cap)
+    store out_set_slot+0, set as ptr
+    !out_set_slot
+    !cap
+    return 1
+
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    rc = call @sa_set_try_with_capacity(3, &slot)
+    return rc

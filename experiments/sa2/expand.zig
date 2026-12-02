@@ -1,10 +1,17 @@
-//! SA2 expander prototype (phase 1 + loops: if/else, for/while, break/continue).
+//! SA2 expander prototype (phase 1 + loops + phase 2 scope-exit auto-!).
 //!
 //! Reads .sa2 text and writes .sa text. Everything except structured
 //! `if <cond> { ... } [else { ... }]`, `while <cond> { ... }`,
 //! `for <cond> { ... }`, `break` and `continue` is passed through verbatim.
-//! No type inference, no closures, no string sugar, no `!` insertion.
+//! No type inference, no closures, no string sugar, no new semantics.
 //! `while` and `for` share one expansion: labels + `br` + `jmp`.
+//!
+//! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
+//! in a lexical scope (`x = ...` inside the body) is released with `!x` on
+//! every exit path from that scope (block end, break, continue, return), in
+//! reverse declaration order / innermost-scope-first. A name already released
+//! or moved on that path is not emitted again. There is no last-use analysis:
+//! scope exit is the only release point the expander knows.
 //! See SA2-DESIGN.md.
 
 const std = @import("std");
@@ -63,6 +70,146 @@ const Ctx = struct {
     msg: []const u8 = "",
     loop_depth: usize = 0,
 };
+
+// ---- Phase 2: scope-exit auto-! state ------------------------------------
+
+/// One lexical scope. `decls` is the declaration-order list of register names
+/// introduced by `x = ...` lines inside this scope. `is_loop_body` marks a
+/// loop-body scope: `break`/`continue` stop unwinding there.
+const Scope = struct {
+    decls: std.ArrayListUnmanaged([]const u8) = .empty,
+    // Only declarations whose RHS is a resource-producing form (`alloc`,
+    // `call`) are release-eligible. This is a lexical RHS classification:
+    // stack_alloc results are non-releasable (StackEscape trap), and a
+    // scalar `!x` flips the register to Consumed, which SA's verifier
+    // rejects at any merge where the other path leaves x untracked. No
+    // type inference and no last-use analysis is involved.
+    eligible: std.ArrayListUnmanaged([]const u8) = .empty,
+    is_loop_body: bool = false,
+};
+
+/// Emission state carried through the AST walk. `scopes` is the active scope
+/// stack (index 0 = function body); `consumed` is the path-local set of names
+/// already released or moved on the current path, so an exit never emits a
+/// second `!` for them.
+const EmitState = struct {
+    scopes: std.ArrayListUnmanaged(Scope) = .empty,
+    consumed: std.ArrayListUnmanaged([]const u8) = .empty,
+};
+
+fn inNames(list: []const []const u8, name: []const u8) bool {
+    for (list) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
+fn consumeName(allocator: std.mem.Allocator, state: *EmitState, name: []const u8) !void {
+    if (name.len == 0) return;
+    if (!inNames(state.consumed.items, name)) try state.consumed.append(allocator, name);
+}
+
+fn cloneNames(allocator: std.mem.Allocator, list: []const []const u8) !std.ArrayListUnmanaged([]const u8) {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    try out.appendSlice(allocator, list);
+    return out;
+}
+
+/// Names consumed on *all* incoming paths are definitely consumed at a merge.
+fn intersectNames(allocator: std.mem.Allocator, a: []const []const u8, b: []const []const u8) !std.ArrayListUnmanaged([]const u8) {
+    var out: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (a) |n| {
+        if (inNames(b, n)) try out.append(allocator, n);
+    }
+    return out;
+}
+
+/// The operand token of `return <tok>` / `ret <tok>` when `<tok>` is a single
+/// identifier (the moved value). Literals and expressions are not moves.
+fn returnOperandIdent(t: []const u8) ?[]const u8 {
+    if (!(std.mem.startsWith(u8, t, "return ") or std.mem.startsWith(u8, t, "ret "))) return null;
+    const rest = if (std.mem.startsWith(u8, t, "return ")) t[7..] else t[4..];
+    const tok = trim(rest);
+    if (isIdentifier(tok)) return tok;
+    return null;
+}
+
+fn isReturnLine(t: []const u8) bool {
+    return std.mem.eql(u8, t, "return") or std.mem.startsWith(u8, t, "return ") or
+        std.mem.eql(u8, t, "ret") or std.mem.startsWith(u8, t, "ret ");
+}
+
+/// Register name defined by a leading `name = ...` assignment, else null.
+/// Only a plain identifier before `=` counts; `buf+0 = ...` or `= x` do not.
+fn declName(t: []const u8) ?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, t, '=') orelse return null;
+    // Reject comparison operators (==, !=, <=, >=) before the assignment.
+    if (eq > 0) {
+        const prev = t[eq - 1];
+        if (prev == '=' or prev == '!' or prev == '<' or prev == '>') return null;
+    }
+    const name = trim(t[0..eq]);
+    if (!isIdentifier(name)) return null;
+    return name;
+}
+
+/// Consume the moved value of `transfer <container>, <value>` and of a bare
+/// `^x` move line. These (plus `return v`) are the SA forms that actually
+/// transfer ownership: `sa check` verifies that a plain `store ... , p` or
+/// `call @f(p)` leaves p Active (a leak), so those are NOT moves here.
+fn transferMoveOperand(t: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, t, "transfer ")) {
+        const comma = std.mem.indexOfScalar(u8, t, ',') orelse return null;
+        const value = trim(t[comma + 1 ..]);
+        if (isIdentifier(value)) return value;
+    }
+    if (t.len > 1 and t[0] == '^') {
+        const name = trim(t[1..]);
+        if (isIdentifier(name)) return name;
+    }
+    return null;
+}
+
+/// Emit `!<name>` for every declared name of scopes[from_index..down_to_index]
+/// (innermost scope first, reverse declaration order) that has not been
+/// consumed on this path. Marks emitted names consumed.
+fn emitScopeExits(
+    out: *std.array_list.Managed(u8),
+    allocator: std.mem.Allocator,
+    state: *EmitState,
+    from_index: usize,
+    down_to_index: usize,
+    indent: []const u8,
+) !void {
+    if (state.scopes.items.len == 0) return;
+    var si = from_index;
+    while (true) {
+        const scope = &state.scopes.items[si];
+        var di = scope.decls.items.len;
+        while (di > 0) {
+            di -= 1;
+            const name = scope.decls.items[di];
+            if (!inNames(scope.eligible.items, name)) continue;
+            if (!inNames(state.consumed.items, name)) {
+                try appendLine(out, allocator, "{s}!{s}", .{ indent, name });
+                try consumeName(allocator, state, name);
+            }
+        }
+        if (si == down_to_index or si == 0) break;
+        si -= 1;
+    }
+}
+
+/// Drop a scope's declared names from the path-local consumed set (the names
+/// leave scope, so they must not suppress a release of a same-named outer
+/// variable later).
+fn dropScopeNames(allocator: std.mem.Allocator, state: *EmitState, scope: *const Scope) !void {
+    var kept: std.ArrayListUnmanaged([]const u8) = .empty;
+    for (state.consumed.items) |name| {
+        if (!inNames(scope.decls.items, name)) try kept.append(allocator, name);
+    }
+    state.consumed = kept;
+}
 
 fn oom() noreturn {
     std.debug.print("error: out of memory\n", .{});
@@ -286,66 +433,162 @@ fn emitNodes(
     nodes: []const Node,
     counter: *usize,
     loop_stack: *std.array_list.Managed(usize),
+    state: *EmitState,
 ) !void {
     for (nodes) |node| {
         switch (node) {
             .raw => |line| {
+                const t = trim(line);
+                const indent = leadingWhitespace(line);
+
+                // A `name = ...` assignment declares `name` in the innermost
+                // active scope (first assignment wins; reassignments do not
+                // create a second declaration).
+                if (declName(t)) |name| {
+                    const cur = &state.scopes.items[state.scopes.items.len - 1];
+                    if (!inNames(cur.decls.items, name)) {
+                        try cur.decls.append(allocator, name);
+                        const eq = std.mem.indexOfScalar(u8, t, '=').?;
+                        const rhs = trim(t[eq + 1 ..]);
+                        if (std.mem.startsWith(u8, rhs, "alloc ") or std.mem.startsWith(u8, rhs, "call ")) {
+                            try cur.eligible.append(allocator, name);
+                        }
+                    }
+                }
+                // Manual `!x` consumes x on this path.
+                if (t.len > 1 and t[0] == '!') try consumeName(allocator, state, trim(t[1..]));
+                // SA ownership moves: `transfer c, v`, bare `^x`.
+                if (transferMoveOperand(t)) |name| try consumeName(allocator, state, name);
+
+                // `return` (and `ret`) is an exit from every active scope.
+                if (isReturnLine(t)) {
+                    if (returnOperandIdent(t)) |name| try consumeName(allocator, state, name);
+                    try emitScopeExits(out, allocator, state, state.scopes.items.len - 1, 0, indent);
+                }
                 try out.appendSlice(line);
                 try out.append('\n');
             },
             .if_node => |ifn| {
                 const n = counter.*;
                 counter.* += 1;
+                const consumed_before = state.consumed;
 
+                // ---- then arm ----
+                state.consumed = try cloneNames(allocator, consumed_before.items);
+                try state.scopes.append(allocator, .{});
                 var then_buf = std.array_list.Managed(u8).init(allocator);
-                try emitNodes(&then_buf, allocator, ifn.then_nodes, counter, loop_stack);
+                try emitNodes(&then_buf, allocator, ifn.then_nodes, counter, loop_stack, state);
                 const then_term = endsWithTerminator(then_buf.items);
+                if (!then_term) {
+                    const top = state.scopes.items.len - 1;
+                    try emitScopeExits(&then_buf, allocator, state, top, top, ifn.indent);
+                    try appendLine(&then_buf, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
+                }
+                const then_scope = state.scopes.pop().?;
+                try dropScopeNames(allocator, state, &then_scope);
+                const then_consumed = state.consumed;
 
+                // ---- else arm / merge ----
                 if (ifn.else_nodes) |else_nodes| {
+                    state.consumed = try cloneNames(allocator, consumed_before.items);
+                    try state.scopes.append(allocator, .{});
                     var else_buf = std.array_list.Managed(u8).init(allocator);
-                    try emitNodes(&else_buf, allocator, else_nodes, counter, loop_stack);
+                    try emitNodes(&else_buf, allocator, else_nodes, counter, loop_stack, state);
                     const else_term = endsWithTerminator(else_buf.items);
+                    if (!else_term) {
+                        const top = state.scopes.items.len - 1;
+                        try emitScopeExits(&else_buf, allocator, state, top, top, ifn.indent);
+                        try appendLine(&else_buf, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
+                    }
+                    const else_scope = state.scopes.pop().?;
+                    try dropScopeNames(allocator, state, &else_scope);
+                    const else_consumed = state.consumed;
+
+                    if (then_term and else_term) {
+                        state.consumed = consumed_before;
+                    } else if (then_term) {
+                        state.consumed = else_consumed;
+                    } else if (else_term) {
+                        state.consumed = then_consumed;
+                    } else {
+                        state.consumed = try intersectNames(allocator, then_consumed.items, else_consumed.items);
+                    }
 
                     try appendLine(out, allocator, "{s}br {s} -> L_SA2_then_{d}, L_SA2_else_{d}", .{ ifn.indent, ifn.cond, n, n });
                     try appendLine(out, allocator, "L_SA2_then_{d}:", .{n});
                     try out.appendSlice(then_buf.items);
-                    if (!then_term) try appendLine(out, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
                     try appendLine(out, allocator, "L_SA2_else_{d}:", .{n});
                     try out.appendSlice(else_buf.items);
-                    if (!else_term) try appendLine(out, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
                     if (!then_term or !else_term) try appendLine(out, allocator, "L_SA2_end_{d}:", .{n});
                 } else {
+                    // No else arm: the false path reaches the join unchanged.
+                    if (then_term) {
+                        state.consumed = consumed_before;
+                    } else {
+                        state.consumed = try intersectNames(allocator, then_consumed.items, consumed_before.items);
+                    }
                     try appendLine(out, allocator, "{s}br {s} -> L_SA2_then_{d}, L_SA2_end_{d}", .{ ifn.indent, ifn.cond, n, n });
                     try appendLine(out, allocator, "L_SA2_then_{d}:", .{n});
                     try out.appendSlice(then_buf.items);
-                    if (!then_term) try appendLine(out, allocator, "{s}jmp L_SA2_end_{d}", .{ ifn.indent, n });
                     try appendLine(out, allocator, "L_SA2_end_{d}:", .{n});
                 }
             },
             .loop_node => |lp| {
                 const n = counter.*;
                 counter.* += 1;
+                const consumed_before = state.consumed;
 
+                state.consumed = try cloneNames(allocator, consumed_before.items);
+                try state.scopes.append(allocator, .{ .is_loop_body = true });
                 var body_buf = std.array_list.Managed(u8).init(allocator);
-                // The parser guarantees every break/continue has an enclosing
-                // loop, so the stack is non-empty whenever one is emitted.
                 try loop_stack.append(n);
-                try emitNodes(&body_buf, allocator, lp.body_nodes, counter, loop_stack);
+                try emitNodes(&body_buf, allocator, lp.body_nodes, counter, loop_stack, state);
                 _ = loop_stack.pop();
                 const body_term = endsWithTerminator(body_buf.items);
+                if (!body_term) {
+                    const top = state.scopes.items.len - 1;
+                    try emitScopeExits(&body_buf, allocator, state, top, top, lp.indent);
+                    try appendLine(&body_buf, allocator, "{s}jmp L_SA2_loop_{d}_cond", .{ lp.indent, n });
+                }
+                const loop_scope = state.scopes.pop().?;
+                try dropScopeNames(allocator, state, &loop_scope);
+                // The loop may run zero times, so nothing from the body is
+                // definitely consumed at the loop exit.
+                state.consumed = consumed_before;
 
                 try appendLine(out, allocator, "L_SA2_loop_{d}_cond:", .{n});
                 try appendLine(out, allocator, "{s}br {s} -> L_SA2_loop_{d}_body, L_SA2_loop_{d}_end", .{ lp.indent, lp.cond, n, n });
                 try appendLine(out, allocator, "L_SA2_loop_{d}_body:", .{n});
                 try out.appendSlice(body_buf.items);
-                if (!body_term) try appendLine(out, allocator, "{s}jmp L_SA2_loop_{d}_cond", .{ lp.indent, n });
                 try appendLine(out, allocator, "L_SA2_loop_{d}_end:", .{n});
             },
             .break_node => |indent| {
+                // break exits all scopes down to and including the innermost
+                // loop body; outer loop bodies are not exited.
+                var target: usize = 0;
+                var si = state.scopes.items.len;
+                while (si > 0) {
+                    si -= 1;
+                    if (state.scopes.items[si].is_loop_body) {
+                        target = si;
+                        break;
+                    }
+                }
+                try emitScopeExits(out, allocator, state, state.scopes.items.len - 1, target, indent);
                 const n = loop_stack.items[loop_stack.items.len - 1];
                 try appendLine(out, allocator, "{s}jmp L_SA2_loop_{d}_end", .{ indent, n });
             },
             .continue_node => |indent| {
+                var target: usize = 0;
+                var si = state.scopes.items.len;
+                while (si > 0) {
+                    si -= 1;
+                    if (state.scopes.items[si].is_loop_body) {
+                        target = si;
+                        break;
+                    }
+                }
+                try emitScopeExits(out, allocator, state, state.scopes.items.len - 1, target, indent);
                 const n = loop_stack.items[loop_stack.items.len - 1];
                 try appendLine(out, allocator, "{s}jmp L_SA2_loop_{d}_cond", .{ indent, n });
             },
@@ -401,7 +644,9 @@ pub fn main(init: std.process.Init) void {
     var out = std.array_list.Managed(u8).init(allocator);
     var counter: usize = 0;
     var loop_stack = std.array_list.Managed(usize).init(allocator);
-    emitNodes(&out, allocator, nodes, &counter, &loop_stack) catch oom();
+    var state = EmitState{};
+    state.scopes.append(allocator, .{}) catch oom(); // function body = scope 0
+    emitNodes(&out, allocator, nodes, &counter, &loop_stack, &state) catch oom();
 
     writeFile(output, out.items) catch |err| {
         std.debug.print("error: write {s}: {s}\n", .{ output, @errorName(err) });
@@ -425,7 +670,9 @@ fn expandForTest(allocator: std.mem.Allocator, source: []const u8) ![]const u8 {
     var out = std.array_list.Managed(u8).init(allocator);
     var counter: usize = 0;
     var loop_stack = std.array_list.Managed(usize).init(allocator);
-    try emitNodes(&out, allocator, nodes, &counter, &loop_stack);
+    var state = EmitState{};
+    try state.scopes.append(allocator, .{}); // function body = scope 0
+    try emitNodes(&out, allocator, nodes, &counter, &loop_stack, &state);
     return out.items;
 }
 
@@ -594,4 +841,152 @@ test "loop expression condition is rejected" {
     var ctx = Ctx{};
     var idx: usize = 0;
     try std.testing.expectError(error.BadCondition, parseBlock(a, lines_list.items, &idx, &ctx, false));
+}
+
+// ---- phase 2: scope-exit auto-! tests ----
+
+test "phase2: reverse declaration order at return" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = alloc 8
+        \\    b = alloc 8
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_a = std.mem.indexOf(u8, got, "    !a\n").?;
+    const p_b = std.mem.indexOf(u8, got, "    !b\n").?;
+    try std.testing.expect(p_b < p_a); // b declared later -> released first
+    try std.testing.expect(p_a < std.mem.indexOf(u8, got, "    return 0").?);
+}
+
+test "phase2: manual ! is not doubled" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = alloc 8
+        \\    !a
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, trim(line), "!a")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "phase2: returned value is not released" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@mk() -> ^ptr:
+        \\L_ENTRY:
+        \\    p = alloc 8
+        \\    return p
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    q = call @mk()
+        \\    !q
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    // Exactly two `!` lines total: the manual `!q` and nothing for p.
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (trim(line).len > 0 and trim(line)[0] == '!') count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "phase2: return inside nested scopes releases every level" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    o = alloc 8
+        \\    more = 1
+        \\    while more {
+        \\        c = 1
+        \\        if c {
+        \\            i = alloc 8
+        \\            imore = 1
+        \\            while imore {
+        \\                d = alloc 8
+        \\                return 7
+        \\            }
+        \\        }
+        \\        more = 0
+        \\    }
+        \\    !o
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    const p_ret = std.mem.indexOf(u8, got, "                return 7").?;
+    const p_d = std.mem.lastIndexOf(u8, got[0..p_ret], "                !d\n").?;
+    const p_i = std.mem.lastIndexOf(u8, got[0..p_ret], "                !i\n").?;
+    const p_o = std.mem.lastIndexOf(u8, got[0..p_ret], "                !o\n").?;
+    try std.testing.expect(p_d < p_i and p_i < p_o); // innermost scope first
+}
+
+test "phase2: break and continue release loop-body declarations" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    more = 1
+        \\    while more {
+        \\        t = alloc 8
+        \\        if more {
+        \\            break
+        \\        }
+        \\        if more {
+        \\            continue
+        \\        }
+        \\        more = 0
+        \\    }
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    // One release before each of: break-jmp, continue-jmp, back-edge jmp.
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.eql(u8, trim(line), "!t")) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 3), count);
+}
+
+test "phase2: stack_alloc is exempt from auto-!" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    slot = stack_alloc 8
+        \\    return 0
+        \\
+    ;
+    const got = try expandForTest(a, src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "!slot") == null);
 }

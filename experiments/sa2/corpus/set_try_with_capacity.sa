@@ -1,0 +1,23 @@
+// Real corpus sample: sa_std/collections/hashset/hashset.sa:193
+//   @export sa_set_try_with_capacity, copied verbatim.
+// The callee is a local stub (the real sa_std callee is an @export elsewhere),
+// and @main is added so the sample has observable runtime behavior.
+@sa_set_with_capacity(cap: u64) -> ^ptr:
+L_ENTRY:
+    p = alloc 8
+    return p
+
+@export sa_set_try_with_capacity(cap: u64, &out_set_slot: ptr) -> i32:
+L_ENTRY:
+    set = call @sa_set_with_capacity(cap)
+    store out_set_slot+0, set as ptr
+    !set
+    !out_set_slot
+    !cap
+    return 1
+
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    rc = call @sa_set_try_with_capacity(3, &slot)
+    return rc

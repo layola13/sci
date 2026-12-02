@@ -1,0 +1,18 @@
+// P5 (handwritten): each if arm declares and releases its own heap value.
+// Expected exit code: 21.
+@main() -> i32:
+L_ENTRY:
+    cond = 1
+    br cond -> L_THEN, L_ELSE
+L_THEN:
+    p = alloc 8
+    store p+0, 21 as i64
+    v = load p+0 as i64
+    !p
+    return v
+L_ELSE:
+    q = alloc 8
+    store q+0, 22 as i64
+    w = load q+0 as i64
+    !q
+    return w
