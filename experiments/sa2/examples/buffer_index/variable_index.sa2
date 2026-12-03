@@ -1,0 +1,14 @@
+// Segment 33 variable index: zero-init buffer, index write and literal read.
+// Expected exit code: 3.
+@main() -> i32:
+L_ENTRY:
+    buf vals i64 3
+    i = 0
+    more = i < 3
+    for more {
+        vals[i] = i + 1
+        i = i + 1
+        more = i < 3
+    }
+    r = vals[2]
+    return r

@@ -1,0 +1,7 @@
+// Segment 33 negative: index receiver is a raw register, not a buffer binding.
+@main() -> i32:
+L_ENTRY:
+    data = stack_alloc 40
+    i = 0
+    x = data[i]
+    return x

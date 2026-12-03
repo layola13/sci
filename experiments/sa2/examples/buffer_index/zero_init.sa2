@@ -1,0 +1,10 @@
+// Segment 33 basic: declared i64 buffer with deterministic zero stores.
+// Expected exit code: 4.
+@main() -> i32:
+L_ENTRY:
+    buf data i64 3
+    data[1] = 4
+    x = data[1]
+    z = data[0]
+    r = x + z
+    return r
