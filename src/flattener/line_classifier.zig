@@ -364,7 +364,16 @@ fn classifyAssignment(line: *ClassifiedLine, lhs_text: []const u8, rhs_text: []c
 
     const op = splitFirstWord(rhs);
     if (op.word.len != 0) {
-        if (common_instruction.parseOpKind(op.word)) |op_kind| {
+        // DEF-D3 (defect 3, tar_parsepax): a bare register whose name
+        // collides with an operator keyword (e.g. `rem`, the remainder
+        // op) must NOT be parsed as an operator invocation. An operator
+        // needs operands; with nothing after the word it is a plain
+        // register name, so fall through to the .assign case below.
+        // Before this, `sbuf = rem` fell into the .op branch, the
+        // operand parse failed on the empty rest, and the line was
+        // rejected as .unknown (ForbiddenSyntax, trap 1001).
+        if (std.mem.trim(u8, op.rest, " \t").len != 0) {
+            if (common_instruction.parseOpKind(op.word)) |op_kind| {
             line.* = makeLine(.instruction, line.raw, line.trimmed);
             line.inst_form = .op;
             addPart(line, 0, lhs);
@@ -405,6 +414,7 @@ fn classifyAssignment(line: *ClassifiedLine, lhs_text: []const u8, rhs_text: []c
                     addPart(line, 3, pair.right);
                     return true;
                 },
+            }
             }
         }
     }

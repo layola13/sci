@@ -183,3 +183,21 @@ test "native register extraction keeps bare identifiers and skips llvm sigils" {
     try std.testing.expectEqualStrings("i32", names[4]);
     try std.testing.expectEqualStrings("bar", names[5]);
 }
+
+test "defect3: bare register named like an operator is an assign, not an op" {
+    // `rem` is the SA remainder operator, but a bare `x = rem` (no
+    // operands) is a register copy, not an operator invocation. Before
+    // the fix, classifyAssignment entered the .op branch, the operand
+    // parse failed on the empty rest, and the line was .unknown
+    // (ForbiddenSyntax, trap 1001) in tar_parsepax's `sbuf = rem`.
+    const assign = classifyLine("    sbuf = rem");
+    try std.testing.expectEqual(LineKind.instruction, assign.kind);
+    try std.testing.expectEqual(InstructionForm.assign, assign.inst_form.?);
+    try std.testing.expectEqualStrings("sbuf", assign.parts[0]);
+    try std.testing.expectEqualStrings("rem", assign.parts[1]);
+
+    // A real operator invocation still parses as .op.
+    const op = classifyLine("    tmp_1 = rem a, b");
+    try std.testing.expectEqual(LineKind.instruction, op.kind);
+    try std.testing.expectEqual(InstructionForm.op, op.inst_form.?);
+}
