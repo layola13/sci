@@ -20,6 +20,13 @@
 //! bound to a literal by an earlier construction; no type inference and no
 //! format-chain sugar. See SA2-DESIGN.md §66-70.
 //!
+//! Phase 6 (segment 27) adds Vec method sugar: an explicit `vec NAME ELEM`
+//! declaration (i64 or an already-declared struct) binds a Vec name; methods
+//! on a value constructed by `NAME.new()` lower to the c06 handwritten
+//! sa_vec_* / Vec_ptr / ptr_add / load / store protocol. An undeclared
+//! receiver is a loud boundary — no type inference, no ownership tracking.
+//! See SA2-DESIGN.md §72-76.
+//!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
 //! every exit path from that scope (block end, break, continue, return), in
@@ -116,6 +123,13 @@ const Ctx = struct {
     string_scopes: std.ArrayListUnmanaged(StringScope) = .empty,
     // Deterministic, global across the file: names the generated utf8 consts.
     string_counter: usize = 0,
+    // Segment 27: one Vec declaration/binding table per parseBlock (same
+    // block/shadow rule as const/struct/string). A method call is legal only
+    // when the receiver was explicitly constructed from a declared Vec name
+    // in this or an enclosing block. No type inference, no ownership tracking.
+    vec_scopes: std.ArrayListUnmanaged(VecScope) = .empty,
+    // Deterministic collision-free names for get/set pointer temporaries.
+    vec_temp_counter: usize = 0,
 };
 
 // ---- Segment 21: `const` literal constants -------------------------------
@@ -2151,6 +2165,332 @@ fn stringErrorMessage(err: anyerror) []const u8 {
     };
 }
 
+// ---- Segment 27: Vec declarations and method sugar -----------------------
+//
+// `vec NAME i64` (or `vec NAME DeclaredStruct`) is a zero-byte-emission,
+// declaration-position table entry. `NAME.new()` constructs an explicitly
+// declared Vec value; push / len / ptr / get / set on that value lower to the
+// exact c06 handwritten protocol (sa_vec_* calls and Vec_ptr / ptr_add /
+// load / store). No type inference, no ownership inference, no temporary
+// tracking: an undeclared receiver is a loud, line-numbered boundary, and
+// undeclared sites keep writing the raw protocol unchanged.
+// See SA2-DESIGN.md §72-76.
+
+const VecDecl = struct {
+    name: []const u8,
+    elem: []const u8, // "i64" or a previously declared struct name
+};
+
+const VecValue = struct {
+    name: []const u8,
+    decl: []const u8, // the declared Vec name this value was constructed from
+    elem: []const u8,
+};
+
+const VecScope = struct {
+    decls: std.ArrayListUnmanaged(VecDecl) = .empty,
+    values: std.ArrayListUnmanaged(VecValue) = .empty,
+};
+
+/// A `vec` token only denotes the sugar declaration when it has the full
+/// `vec NAME ELEM` shape. An existing `.sa2` register literally named `vec`
+/// (`vec = alloc Vec_SIZE`) is plain SA and must pass through untouched.
+fn vecDeclTokenAt(s: []const u8, i: usize) bool {
+    if (i + 3 > s.len or !std.mem.eql(u8, s[i .. i + 3], "vec")) return false;
+    if (i > 0 and (std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '@')) return false;
+    if (i + 3 < s.len and (std.ascii.isAlphanumeric(s[i + 3]) or s[i + 3] == '_')) return false;
+    var p = skipStructSpace(s, i + 3);
+    const name_end = structWordEnd(s, p);
+    if (name_end == p) return false;
+    p = skipStructSpace(s, name_end);
+    return structWordEnd(s, p) > p;
+}
+
+fn isVecKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "vec")) return false;
+    if (!(t.len == 3 or t[3] == ' ' or t[3] == '\t')) return false;
+    // `vec = alloc ...` is an existing SA register named vec, not a decl.
+    const p = skipStructSpace(t, 3);
+    return !(p < t.len and t[p] == '=');
+}
+
+/// Declaration-shaped `vec` outside declaration position (quote/comment
+/// aware), so `@import "sa_std/vec.sa"`, `@sa_vec_new` and a register named
+/// `vec` never trip the declaration guard.
+fn containsVecToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and vecDeclTokenAt(s, i)) return true;
+        i += 1;
+    }
+    return false;
+}
+
+fn lookupVec(ctx: *const Ctx, name: []const u8) ?*const VecDecl {
+    var si = ctx.vec_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const ds = ctx.vec_scopes.items[si].decls.items;
+        var di = ds.len;
+        while (di > 0) {
+            di -= 1;
+            if (std.mem.eql(u8, ds[di].name, name)) return &ds[di];
+        }
+    }
+    return null;
+}
+
+fn lookupVecValue(ctx: *const Ctx, name: []const u8) ?*const VecValue {
+    var si = ctx.vec_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const vs = ctx.vec_scopes.items[si].values.items;
+        var vi = vs.len;
+        while (vi > 0) {
+            vi -= 1;
+            if (std.mem.eql(u8, vs[vi].name, name)) return &vs[vi];
+        }
+    }
+    return null;
+}
+
+/// `vec NAME ELEM` on one line. ELEM is `i64` or an already declared struct
+/// name — the same released token set as struct declarations (§62). Any other
+/// token is a loud boundary; the declaration itself emits no bytes.
+fn parseVecDecl(allocator: std.mem.Allocator, line: []const u8, ctx: *const Ctx) !VecDecl {
+    const t = trim(line);
+    var p = skipStructSpace(t, 3);
+    const name_end = structWordEnd(t, p);
+    if (name_end == p) return error.VecMissingName;
+    const name = t[p..name_end];
+    if (!isIdentifier(name)) return error.VecMissingName;
+    p = skipStructSpace(t, name_end);
+    if (p >= t.len) return error.VecMalformed;
+    const elem_end = structWordEnd(t, p);
+    if (elem_end == p) return error.VecMalformed;
+    const elem = t[p..elem_end];
+    p = skipStructSpace(t, elem_end);
+    if (p != t.len and !std.mem.startsWith(u8, t[p..], "//")) return error.VecMalformed;
+    if (!std.mem.eql(u8, elem, "i64")) {
+        if (lookupStruct(ctx, elem) == null) {
+            if (std.mem.eql(u8, elem, "i32") or std.mem.eql(u8, elem, "ptr") or
+                std.mem.eql(u8, elem, "u64") or std.mem.eql(u8, elem, "u8"))
+                return error.VecElemTypeUnsupported;
+            return error.VecElemTypeUndeclared;
+        }
+    }
+    _ = allocator;
+    return .{ .name = name, .elem = elem };
+}
+
+/// Store type / byte width of one element. `i64` uses the c06 handwritten
+/// shape verbatim (4-byte `i32` slot); a declared struct uses its 8-byte
+/// pointer slot from §24. Neither is guessed from a value or a context.
+const VecElemShape = struct { width: usize, ty: []const u8 };
+
+fn vecElemShape(elem: []const u8) VecElemShape {
+    return if (std.mem.eql(u8, elem, "i64")) .{ .width = 4, .ty = "i32" } else .{ .width = 8, .ty = "ptr" };
+}
+
+const VecCall = struct {
+    recv: []const u8,
+    method: []const u8,
+    args: []const []const u8,
+};
+
+fn stripVecTrailingComment(s: []const u8) []const u8 {
+    var in_string = false;
+    for (s, 0..) |c, i| {
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') return trim(s[0..i]);
+    }
+    return trim(s);
+}
+
+/// Parse `<recv>.<method>(<plain args>)` covering the whole expression. Args
+/// are plain tokens (identifiers / integer literals); no nested calls, no
+/// expressions, no temporaries — anything else is not a released method form.
+fn parseVecCall(allocator: std.mem.Allocator, s_in: []const u8) ?VecCall {
+    const s = stripVecTrailingComment(s_in);
+    const dot = std.mem.indexOfScalar(u8, s, '.') orelse return null;
+    const recv = trim(s[0..dot]);
+    if (!isIdentifier(recv)) return null;
+    var p = skipStructSpace(s, dot + 1);
+    const mend = structWordEnd(s, p);
+    if (mend == p) return null;
+    const method = s[p..mend];
+    p = skipStructSpace(s, mend);
+    if (p >= s.len or s[p] != '(') return null;
+    const close = std.mem.lastIndexOfScalar(u8, s, ')') orelse return null;
+    if (close < p) return null;
+    if (trim(s[close + 1 ..]).len != 0) return null;
+    const body = s[p + 1 .. close];
+    var args = std.array_list.Managed([]const u8).init(allocator);
+    defer args.deinit();
+    var from: usize = 0;
+    while (true) {
+        const comma = std.mem.indexOfScalarPos(u8, body, from, ',');
+        const end = comma orelse body.len;
+        const arg = trim(body[from..end]);
+        if (arg.len == 0 and (comma != null or body.len != 0)) return null;
+        if (arg.len != 0) args.append(arg) catch return null;
+        if (comma == null) break;
+        from = comma.? + 1;
+    }
+    const owned = allocator.dupe([]const u8, args.items) catch return null;
+    return .{ .recv = recv, .method = method, .args = owned };
+}
+
+fn isVecIntLiteral(s: []const u8) bool {
+    if (s.len == 0) return false;
+    var i: usize = if (s[0] == '-') 1 else 0;
+    if (i == s.len) return false;
+    while (i < s.len) : (i += 1) if (!std.ascii.isDigit(s[i])) return false;
+    return true;
+}
+
+fn isVecOperand(s: []const u8) bool {
+    return isIdentifier(s) or isVecIntLiteral(s);
+}
+
+fn isOwnVecError(err: anyerror) bool {
+    return switch (err) {
+        error.VecMissingName, error.VecMalformed, error.VecElemTypeUnsupported,
+        error.VecElemTypeUndeclared, error.VecRedefinition, error.VecNotDecl,
+        error.VecUndeclaredReceiver, error.VecMethodUnsupported,
+        error.VecMethodMalformed, error.VecMethodBadContext => true,
+        else => false,
+    };
+}
+
+fn vecErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.VecMissingName => "vec declaration missing name (expected `vec NAME i64`)",
+        error.VecMalformed => "malformed vec declaration (expected `vec NAME ELEM` on one line)",
+        error.VecElemTypeUnsupported => "vec element type not released: only `i64` and already-declared struct names (SA2-DESIGN.md §72)",
+        error.VecElemTypeUndeclared => "vec element type must be `i64` or an already-declared struct name",
+        error.VecRedefinition => "vec redeclared in the same scope",
+        error.VecNotDecl => "vec is only allowed as a declaration at line start (SA2-DESIGN.md §72)",
+        error.VecUndeclaredReceiver => "Vec method receiver is not an explicitly declared Vec binding (SA2-DESIGN.md §73)",
+        error.VecMethodUnsupported => "Vec method not released (new / push / len / ptr / get / set only)",
+        error.VecMethodMalformed => "malformed Vec method call (plain arguments only, no nested calls or temporaries)",
+        error.VecMethodBadContext => "Vec method is only allowed as a whole assignment RHS or a bare `v.set(...)` statement (SA2-DESIGN.md §73)",
+        else => "Vec sugar boundary (SA2-DESIGN.md §72-76)",
+    };
+}
+
+/// Lower one released method call. `lhs` is null for a bare `set` statement.
+/// Lowered lines are appended verbatim; only `new` is emitted as a tracked
+/// assignment so phase-2 auto-! reproduces the c06 `!v` at scope exit.
+fn lowerVecCall(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    call: VecCall,
+    lhs: ?[]const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) !bool {
+    const is_new = std.mem.eql(u8, call.method, "new");
+    if (is_new) {
+        const decl = lookupVec(ctx, call.recv) orelse return error.VecUndeclaredReceiver;
+        if (call.args.len != 0 or lhs == null) return error.VecMethodMalformed;
+        const scope = &ctx.vec_scopes.items[ctx.vec_scopes.items.len - 1];
+        for (scope.values.items) |v| if (std.mem.eql(u8, v.name, lhs.?)) return error.VecRedefinition;
+        try scope.values.append(allocator, .{ .name = lhs.?, .decl = decl.name, .elem = decl.elem });
+        try appendLine(out, allocator, "{s}{s} = call @sa_vec_new()", .{ indent, lhs.? });
+        return true; // tracked: phase 2 emits the matching `!lhs` at scope exit
+    }
+
+    const value = lookupVecValue(ctx, call.recv) orelse return error.VecUndeclaredReceiver;
+    const shape = vecElemShape(value.elem);
+    if (std.mem.eql(u8, call.method, "push")) {
+        if (lhs == null or call.args.len != 1 or !isVecOperand(call.args[0])) return error.VecMethodMalformed;
+        try appendLine(out, allocator, "{s}{s} = call @sa_vec_push(^{s}, {s}, {d})", .{
+            indent, lhs.?, value.name, call.args[0], shape.width,
+        });
+    } else if (std.mem.eql(u8, call.method, "len")) {
+        if (lhs == null or call.args.len != 0) return error.VecMethodMalformed;
+        try appendLine(out, allocator, "{s}{s} = load {s}+Vec_len as u64", .{ indent, lhs.?, value.name });
+    } else if (std.mem.eql(u8, call.method, "ptr")) {
+        if (lhs == null or call.args.len != 0) return error.VecMethodMalformed;
+        try appendLine(out, allocator, "{s}{s} = load {s}+Vec_ptr as ptr", .{ indent, lhs.?, value.name });
+    } else if (std.mem.eql(u8, call.method, "get") or std.mem.eql(u8, call.method, "set")) {
+        const is_set = std.mem.eql(u8, call.method, "set");
+        const want_args: usize = if (is_set) 3 else 2;
+        if (call.args.len != want_args) return error.VecMethodMalformed;
+        const base = call.args[0];
+        if (!isIdentifier(base)) return error.VecMethodMalformed;
+        const idx = call.args[1];
+        if (!isVecIntLiteral(idx) or idx[0] == '-') return error.VecMethodMalformed;
+        const off = std.fmt.parseInt(usize, idx, 10) catch return error.VecMethodMalformed;
+        if (!is_set and lhs == null) return error.VecMethodMalformed;
+        if (is_set and lhs != null) return error.VecMethodBadContext;
+        if (is_set and !isVecOperand(call.args[2])) return error.VecMethodMalformed;
+        // Deterministic, collision-free temp name; p0/p1/p2 for the c06 reads.
+        const temp = try std.fmt.allocPrint(allocator, "p{d}", .{ctx.vec_temp_counter});
+        ctx.vec_temp_counter += 1;
+        try appendLine(out, allocator, "{s}{s} = ptr_add {s}, {d}", .{
+            indent, temp, base, off * shape.width,
+        });
+        if (is_set) {
+            try appendLine(out, allocator, "{s}store {s}+0, {s} as {s}", .{
+                indent, temp, call.args[2], shape.ty,
+            });
+        } else {
+            try appendLine(out, allocator, "{s}{s} = load {s}+0 as {s}", .{
+                indent, lhs.?, temp, shape.ty,
+            });
+        }
+        try appendLine(out, allocator, "{s}!{s}", .{ indent, temp });
+    } else {
+        return error.VecMethodUnsupported;
+    }
+    return false;
+}
+
+/// Any `.new(` / `.push(` / `.len(` / `.ptr(` / `.get(` / `.set(` left on a
+/// line the method path did not consume is a loud boundary. Native SA text
+/// (`@import "sa_std/vec.sa"`, raw `call @sa_vec_*`) has no such surface.
+fn hasBadVecSurface(line: []const u8) bool {
+    const t = trim(line);
+    if (std.mem.startsWith(u8, t, "@import") or std.mem.startsWith(u8, t, "//")) return false;
+    const methods = [_][]const u8{ "new", "push", "len", "ptr", "get", "set" };
+    var i: usize = 0;
+    var in_string = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (!in_string and c == '.') {
+            for (methods) |m| {
+                if (std.mem.startsWith(u8, line[i + 1 ..], m)) {
+                    const end = i + 1 + m.len;
+                    var p = end;
+                    while (p < line.len and (line[p] == ' ' or line[p] == '\t')) p += 1;
+                    if (p < line.len and line[p] == '(') return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
 /// Count `{` / `}` outside strings and `//` comments, for the future-decl
 /// pre-scan only. This is a lexical guard, not a parser: nested blocks are
 /// skipped so a block-local const never enters the enclosing scope's table.
@@ -2397,6 +2737,12 @@ fn parseBlock(
     defer {
         _ = ctx.string_scopes.pop();
     }
+    // Segment 27: Vec declarations and constructed values follow the same
+    // block scoping, popped on every exit path including errors.
+    try ctx.vec_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.vec_scopes.pop();
+    }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
     while (idx.* < lines.len) {
@@ -2454,6 +2800,26 @@ fn parseBlock(
             return fail(ctx, line_no, structErrorMessage(error.StructNotDecl), error.StructNotDecl);
         }
 
+        // Segment 27: `vec NAME ELEM` is a zero-byte declaration-position
+        // entry. It runs after struct declarations so a struct name is a legal
+        // element type, and before const substitution / literal rewrites.
+        const t_vec_decl = trim(effective_line);
+        if (isVecKeywordAt(t_vec_decl)) {
+            const decl = parseVecDecl(allocator, effective_line, ctx) catch |err| {
+                return fail(ctx, line_no, vecErrorMessage(err), err);
+            };
+            const scope = &ctx.vec_scopes.items[ctx.vec_scopes.items.len - 1];
+            for (scope.decls.items) |old| {
+                if (std.mem.eql(u8, old.name, decl.name))
+                    return fail(ctx, line_no, vecErrorMessage(error.VecRedefinition), error.VecRedefinition);
+            }
+            try scope.decls.append(allocator, decl);
+            idx.* += 1;
+            continue;
+        } else if (containsVecToken(t_vec_decl)) {
+            return fail(ctx, line_no, vecErrorMessage(error.VecNotDecl), error.VecNotDecl);
+        }
+
         if (hasAnyConst(ctx) and !std.mem.startsWith(u8, t_eff, "@const")) {
             effective_line = substituteConsts(allocator, ctx, effective_line) catch |err| {
                 return fail(ctx, line_no, constErrorMessage(err), err);
@@ -2489,6 +2855,45 @@ fn parseBlock(
         }
         if (hasBadStructLiteral(t_struct, ctx)) {
             return fail(ctx, line_no, structErrorMessage(error.StructLiteralBadContext), error.StructLiteralBadContext);
+        }
+
+        // Segment 27: a whole-RHS Vec method call (or a bare `v.set(...)`)
+        // is the only method surface. Both descend to existing protocol lines;
+        // every other occurrence is a loud boundary. This runs before the
+        // string scan so `v.len()` / `v.ptr()` are not read as string fields.
+        const t_vec = trim(effective_line);
+        var vec_call: ?VecCall = null;
+        var vec_lhs: ?[]const u8 = null;
+        if (assignmentLiteralRhs(t_vec)) |asn| {
+            if (parseVecCall(allocator, asn.rhs)) |c| {
+                vec_call = c;
+                vec_lhs = asn.name;
+            }
+        }
+        if (vec_call == null) {
+            if (parseVecCall(allocator, t_vec)) |c| {
+                vec_call = c;
+                vec_lhs = null;
+            }
+        }
+        if (vec_call) |c| {
+            var snippet = std.array_list.Managed(u8).init(allocator);
+            const vec_indent = leadingWhitespace(effective_line);
+            const tracked = lowerVecCall(allocator, &snippet, c, vec_lhs, vec_indent, ctx) catch |err| {
+                if (isOwnVecError(err))
+                    return fail(ctx, line_no, vecErrorMessage(err), err);
+                return fail(ctx, line_no, "Vec sugar boundary", err);
+            };
+            var vit = std.mem.splitScalar(u8, snippet.items, '\n');
+            while (vit.next()) |gl| {
+                if (gl.len == 0) continue;
+                try nodes.append(if (tracked) .{ .raw = gl } else .{ .generated = gl });
+            }
+            idx.* += 1;
+            continue;
+        }
+        if (hasBadVecSurface(t_vec)) {
+            return fail(ctx, line_no, vecErrorMessage(error.VecMethodBadContext), error.VecMethodBadContext);
         }
 
         // Segment 25: a bare string literal or a whole-RHS `.len` / `.ptr`
@@ -2875,7 +3280,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v6";
+pub const expander_version = "sa2-expand-v7";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -4650,6 +5055,194 @@ test "segment25: lowering is deterministic across repeated expansions" {
         "    s = \"a\\nb\"\n" ++
         "    n = s.len\n" ++
         "    p = s.ptr\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+// ---- Segment 27: Vec declaration + method sugar ---------------------------
+
+test "segment27: vec declaration emits nothing; new lowers to the c06 call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    vec V i64\n    v = V.new()\n");
+    try std.testing.expectEqualStrings("    v = call @sa_vec_new()\n\n", got);
+}
+
+test "segment27: push lowers to the exact c06 sa_vec_push shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    vec V i64\n" ++
+            "    v = V.new()\n" ++
+            "    a = 2\n" ++
+            "    v = v.push(a)\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    v = call @sa_vec_push(^v, a, 4)\n") != null);
+}
+
+test "segment27: len and ptr lower to the exact field loads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    vec V i64\n" ++
+            "    v = V.new()\n" ++
+            "    n = v.len()\n" ++
+            "    p = v.ptr()\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    n = load v+Vec_len as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p = load v+Vec_ptr as ptr\n") != null);
+}
+
+test "segment27: get lowers to ptr_add / load / explicit release" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    vec V i64\n" ++
+            "    v = V.new()\n" ++
+            "    base = v.ptr()\n" ++
+            "    x = v.get(base, 2)\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p0 = ptr_add base, 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = load p0+0 as i32\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    !p0\n") != null);
+}
+
+test "segment27: set lowers to ptr_add / store / explicit release" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    vec V i64\n" ++
+            "    v = V.new()\n" ++
+            "    base = v.ptr()\n" ++
+            "    v.set(base, 1, 7)\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p0 = ptr_add base, 4\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store p0+0, 7 as i32\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    !p0\n") != null);
+}
+
+test "segment27: a declared struct element uses the 8-byte pointer slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    struct P { x: i64 }\n" ++
+            "    vec V P\n" ++
+            "    v = V.new()\n" ++
+            "    v = v.push(a)\n" ++
+            "    x = v.get(base, 1)\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    v = call @sa_vec_push(^v, a, 8)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p0 = ptr_add base, 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = load p0+0 as ptr\n") != null);
+}
+
+test "segment27: let form lowers identically to the bare form" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src = "    vec V i64\n    v = V.new()\n";
+    const bare = try expandForTest(a, src);
+    const let_form = try expandForTest(a, "    vec V i64\n    let v = V.new()\n");
+    try std.testing.expectEqualStrings(bare, let_form);
+}
+
+test "segment27: c06 method rewrite expands byte-for-byte like the c06 protocol" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    vec V i64\n" ++
+            "    v = V.new()\n" ++
+            "    a = 2\n" ++
+            "    v = v.push(a)\n" ++
+            "    base = v.ptr()\n" ++
+            "    x0 = v.get(base, 0)\n" ++
+            "    x1 = v.get(base, 1)\n" ++
+            "    !base\n" ++
+            "    t = x0 + x1\n" ++
+            "    return t\n");
+    const want =
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = call @sa_vec_new()\n" ++
+        "    a = 2\n" ++
+        "    v = call @sa_vec_push(^v, a, 4)\n" ++
+        "    base = load v+Vec_ptr as ptr\n" ++
+        "    p0 = ptr_add base, 0\n" ++
+        "    x0 = load p0+0 as i32\n" ++
+        "    !p0\n" ++
+        "    p1 = ptr_add base, 4\n" ++
+        "    x1 = load p1+0 as i32\n" ++
+        "    !p1\n" ++
+        "    !base\n" ++
+        "    __sa2_e_0 = add x0, x1\n" ++
+        "    t = __sa2_e_0\n" ++
+        "    !v\n" ++
+        "    return t\n\n";
+    try std.testing.expectEqualStrings(want, got);
+}
+
+test "segment27: undeclared receiver and element types are loud" {
+    const cases = [_]struct { src: []const u8, err: anyerror }{
+        .{ .src = "    x = call @f()\n    n = x.len()\n", .err = error.VecUndeclaredReceiver },
+        .{ .src = "    vec V Nope\n", .err = error.VecElemTypeUndeclared },
+        .{ .src = "    vec V i32\n", .err = error.VecElemTypeUnsupported },
+        .{ .src = "    vec V i64\n    vec V i64\n", .err = error.VecRedefinition },
+        .{ .src = "    x = vec V i64\n", .err = error.VecNotDecl },
+        .{ .src = "    vec\n", .err = error.VecMissingName },
+        .{ .src = "    vec V i64 8\n", .err = error.VecMalformed },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(c.err, expandForTest(arena.allocator(), c.src));
+    }
+}
+
+test "segment27: bad contexts and unsupported methods are loud" {
+    const cases = [_]struct { src: []const u8, err: anyerror }{
+        .{ .src = "    r = call @f(v.push(a))\n", .err = error.VecMethodBadContext },
+        .{ .src = "    vec V i64\n    v = V.new()\n    n = v.foo()\n", .err = error.VecMethodUnsupported },
+        .{ .src = "    vec V i64\n    v = V.new()\n    x = v.get(p, 1 + 2)\n", .err = error.VecMethodMalformed },
+        .{ .src = "    vec V i64\n    v = V.new()\n    z = v.set(p, 0, 1)\n", .err = error.VecMethodBadContext },
+        .{ .src = "    vec V i64\n    v = V.new()\n    if v.len() {\n        return 1\n    }\n    return 0\n", .err = error.VecMethodBadContext },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(c.err, expandForTest(arena.allocator(), c.src));
+    }
+}
+
+test "segment27: bindings are block-scoped; outer declarations stay visible" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // A Vec declared in an inner block does not leak to the enclosing block.
+    try std.testing.expectError(error.VecUndeclaredReceiver, expandForTest(a,
+        "    c = 1\n" ++
+            "    if c {\n" ++
+            "        vec V i64\n" ++
+            "        v = V.new()\n" ++
+            "    }\n" ++
+            "    n = v.len()\n"));
+    // An outer declaration is visible in a nested block.
+    const got = try expandForTest(a,
+        "    vec V i64\n" ++
+            "    v = V.new()\n" ++
+            "    c = 1\n" ++
+            "    if c {\n" ++
+            "        n = v.len()\n" ++
+            "    }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "n = load v+Vec_len as u64") != null);
+}
+
+test "segment27: lowering is deterministic across repeated expansions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "    vec V i64\n" ++
+        "    v = V.new()\n" ++
+        "    base = v.ptr()\n" ++
+        "    x = v.get(base, 0)\n";
     const one = try expandForTest(a, src);
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);

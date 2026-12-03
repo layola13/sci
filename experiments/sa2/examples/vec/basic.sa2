@@ -1,0 +1,18 @@
+// Vec method sugar on an explicitly declared binding.
+// new + push + len + get + set; expected exit code 11.
+@import "sa_std/vec.sa"
+@main() -> i32:
+L_ENTRY:
+    vec V i64
+    v = V.new()
+    v = v.push(1)
+    v = v.push(2)
+    base = v.ptr()
+    v.set(base, 0, 7)
+    x = v.get(base, 0)
+    y = v.get(base, 1)
+    !base
+    t = x + y
+    n = v.len()
+    s = t + n
+    return s
