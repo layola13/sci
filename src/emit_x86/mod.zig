@@ -1505,9 +1505,11 @@ pub fn emitSourceEx(allocator: std.mem.Allocator, source: []const u8, writer: *s
         if (std.mem.eql(u8, func.name, "sa_print_i64")) continue;
         try emitFunction(writer, func);
     }
+    // Bump-heap size: 8 MiB = next power of two above the largest single
+    // program demand across all asm corpora (7 MiB, peer_b64nbig.sa).
     try writer.writeAll(
         \\    .lcomm __pi_buf, 32
-        \\    .lcomm __sa_heap, 65536
+        \\    .lcomm __sa_heap, 8388608
         \\    .lcomm __sa_heap_off, 8
         \\    .lcomm __sa_fallible_buf, 16
         \\    .text
@@ -2196,7 +2198,7 @@ test "emits pointer, take and cast forms" {
     try emitSource(allocator, src, &aw.writer);
     const out = aw.writer.buffered();
     const needles = [_][]const u8{
-        ".lcomm __sa_heap, 65536", "movq __sa_heap_off(%rip), %rax",
+        ".lcomm __sa_heap, 8388608", "movq __sa_heap_off(%rip), %rax",
         "addq $16, __sa_heap_off(%rip)", "addq %rcx, %rax",
         "movq $0, ", "movslq %eax, %rax", "movl %eax, %eax",
     };
