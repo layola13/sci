@@ -358,6 +358,20 @@ fn opInstr(op: Op) []const u8 {
     };
 }
 
+// ---- Phase 10 (segment 19): memory_addr expression forms ------------------
+//
+// The four opcodes below are the `memory_addr` class counted by the segment-16
+// baseline (4,979 author-owned lines).  The SA2 surface keeps the SA spelling
+// verbatim and merely lifts each form into an expression primary; this is a
+// pure structural descent with zero new semantics and no type inference.  The
+// accepted shapes are exactly the empirically attested ones enumerated in
+// SA2-DESIGN.md §50-51 (survey_memaddr.py).  Anything else is a hard error.
+
+const MemAddr = struct { base: []const u8, off: []const u8, ty: []const u8 };
+const MemPtrAdd = struct { base: []const u8, off: []const u8 };
+const MemStackAlloc = struct { size: []const u8 };
+const MemStore = struct { base: []const u8, off: []const u8, val: []const u8, ty: []const u8 };
+
 const Expr = union(enum) {
     int: []const u8,
     ident: []const u8,
@@ -365,6 +379,16 @@ const Expr = union(enum) {
     bin: struct { op: Op, lhs: *Expr, rhs: *Expr },
     neg: *Expr,
     ternary: struct { cond: *Expr, yes: *Expr, no: *Expr },
+    mem_load: MemAddr,
+    mem_ptr_add: MemPtrAdd,
+    mem_stack_alloc: MemStackAlloc,
+};
+
+const MemForm = union(enum) {
+    load: MemAddr,
+    ptr_add: MemPtrAdd,
+    stack_alloc: MemStackAlloc,
+    store: MemStore,
 };
 
 const Tok = union(enum) {
@@ -380,7 +404,158 @@ const Tok = union(enum) {
     bad,
 };
 
-const ExprError = error{ BadExpression, BadTernary, OutOfMemory };
+const ExprError = error{ BadExpression, BadTernary, BadMemoryForm, OutOfMemory };
+
+// ----- memory_addr form recognition (empirical shapes only) ----------------
+// `IDENT` here also admits `%` (sa_std macro locals) because the corpus uses
+// names like `%heap_reg`.  `INT` is decimal and non-negative; no negative,
+// hex, scaled or spaced forms ever appear in the census.
+
+fn memSkipSpace(src: []const u8, pos: *usize) void {
+    while (pos.* < src.len and (src[pos.*] == ' ' or src[pos.*] == '\t')) pos.* += 1;
+}
+fn memIdentStart(c: u8) bool {
+    return std.ascii.isAlphabetic(c) or c == '_' or c == '%';
+}
+fn memIdentCont(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_' or c == '%';
+}
+fn memParseIdent(src: []const u8, pos: *usize) ?[]const u8 {
+    if (pos.* >= src.len or !memIdentStart(src[pos.*])) return null;
+    const start = pos.*;
+    pos.* += 1;
+    while (pos.* < src.len and memIdentCont(src[pos.*])) pos.* += 1;
+    return src[start..pos.*];
+}
+fn memParseInt(src: []const u8, pos: *usize) ?[]const u8 {
+    if (pos.* >= src.len or src[pos.*] < '0' or src[pos.*] > '9') return null;
+    const start = pos.*;
+    while (pos.* < src.len and src[pos.*] >= '0' and src[pos.*] <= '9') pos.* += 1;
+    return src[start..pos.*];
+}
+fn memParseOperand(src: []const u8, pos: *usize) ?[]const u8 {
+    return memParseIdent(src, pos) orelse memParseInt(src, pos);
+}
+fn memParseType(src: []const u8, pos: *usize) ?[]const u8 {
+    const t = memParseIdent(src, pos) orelse return null;
+    const types = [_][]const u8{ "ptr", "u64", "u8", "u16", "u32", "i32", "i64" };
+    for (types) |x| if (std.mem.eql(u8, t, x)) return t;
+    return null;
+}
+fn memAtEnd(src: []const u8, start: usize) bool {
+    var p = start;
+    memSkipSpace(src, &p);
+    return p == src.len;
+}
+/// In a larger expression the memory form may be followed by an operator;
+/// only a token that can continue an expression is allowed there.
+fn memAtBoundary(src: []const u8, start: usize) bool {
+    var p = start;
+    memSkipSpace(src, &p);
+    if (p == src.len) return true;
+    return switch (src[p]) {
+        '+', '-', '*', '/', '%', '=', '<', '>', '&', '|', '^', '?', ':', ')' => true,
+        else => false,
+    };
+}
+fn memNeedWord(src: []const u8, pos: *usize, word: []const u8) bool {
+    memSkipSpace(src, pos);
+    if (!std.mem.startsWith(u8, src[pos.*..], word)) return false;
+    const after = pos.* + word.len;
+    if (after < src.len and memIdentCont(src[after])) return false;
+    pos.* = after;
+    return true;
+}
+
+const MemParse = struct { form: MemForm, end: usize };
+
+/// Parse the tail of a memory form; `pos` points just after the opcode word.
+/// `strict_end` requires end-of-string (standalone lines); when false the form
+/// may be followed by an expression operator.  Returns null when the text is
+/// not a memory form at all; callers turn a recognised opcode with an
+/// unparseable tail into a hard boundary error.
+fn parseMemTail(src: []const u8, word: []const u8, pos_in: usize, strict_end: bool) ?MemParse {
+    var pos = pos_in;
+    if (std.mem.eql(u8, word, "load")) {
+        memSkipSpace(src, &pos);
+        const base = memParseIdent(src, &pos) orelse return null;
+        if (pos >= src.len or src[pos] != '+') return null;
+        pos += 1;
+        const off = memParseOperand(src, &pos) orelse return null;
+        if (!memNeedWord(src, &pos, "as")) return null;
+        memSkipSpace(src, &pos);
+        const ty = memParseType(src, &pos) orelse return null;
+        if (strict_end) {
+            if (!memAtEnd(src, pos)) return null;
+        } else if (!memAtBoundary(src, pos)) return null;
+        return .{ .form = .{ .load = .{ .base = base, .off = off, .ty = ty } }, .end = pos };
+    }
+    if (std.mem.eql(u8, word, "ptr_add")) {
+        memSkipSpace(src, &pos);
+        const base = memParseIdent(src, &pos) orelse return null;
+        if (pos >= src.len or src[pos] != ',') return null;
+        pos += 1;
+        memSkipSpace(src, &pos);
+        const off = memParseOperand(src, &pos) orelse return null;
+        if (strict_end) {
+            if (!memAtEnd(src, pos)) return null;
+        } else if (!memAtBoundary(src, pos)) return null;
+        return .{ .form = .{ .ptr_add = .{ .base = base, .off = off } }, .end = pos };
+    }
+    if (std.mem.eql(u8, word, "stack_alloc")) {
+        memSkipSpace(src, &pos);
+        const size = memParseOperand(src, &pos) orelse return null;
+        if (strict_end) {
+            if (!memAtEnd(src, pos)) return null;
+        } else if (!memAtBoundary(src, pos)) return null;
+        return .{ .form = .{ .stack_alloc = .{ .size = size } }, .end = pos };
+    }
+    if (std.mem.eql(u8, word, "store")) {
+        memSkipSpace(src, &pos);
+        const base = memParseIdent(src, &pos) orelse return null;
+        if (pos >= src.len or src[pos] != '+') return null;
+        pos += 1;
+        const off = memParseOperand(src, &pos) orelse return null;
+        if (pos >= src.len or src[pos] != ',') return null;
+        pos += 1;
+        memSkipSpace(src, &pos);
+        const val_start = pos;
+        if (pos < src.len and src[pos] == '^') {
+            // `^x` borrow/move value: empirically attested, identity-only.
+            pos += 1;
+            if (memParseIdent(src, &pos) == null) return null;
+        } else if (memParseOperand(src, &pos) == null) return null;
+        const val = src[val_start..pos];
+        if (!memNeedWord(src, &pos, "as")) return null;
+        memSkipSpace(src, &pos);
+        const ty = memParseType(src, &pos) orelse return null;
+        if (strict_end) {
+            if (!memAtEnd(src, pos)) return null;
+        } else if (!memAtBoundary(src, pos)) return null;
+        return .{ .form = .{ .store = .{ .base = base, .off = off, .val = val, .ty = ty } }, .end = pos };
+    }
+    return null;
+}
+
+/// Opcode word at the start of `src`, recognised only when followed by a
+/// delimiter (so an identifier like `loadp` stays an ordinary identifier).
+fn memOpcodeWord(src: []const u8) ?[]const u8 {
+    const words = [_][]const u8{ "load", "ptr_add", "stack_alloc", "store" };
+    for (words) |w| {
+        if (!std.mem.startsWith(u8, src, w)) continue;
+        if (src.len == w.len or src[w.len] == ' ' or src[w.len] == '\t' or
+            src[w.len] == '+' or src[w.len] == ',') return w;
+    }
+    return null;
+}
+
+/// Strict whole-string memory form (used for identity assignment lines).
+fn parseMemWhole(src: []const u8) ?MemForm {
+    const s = std.mem.trim(u8, src, " \t");
+    const w = memOpcodeWord(s) orelse return null;
+    const r = parseMemTail(s, w, w.len, true) orelse return null;
+    return r.form;
+}
 
 const ExprParser = struct {
     allocator: std.mem.Allocator,
@@ -606,7 +781,24 @@ const ExprParser = struct {
         const t = self.next();
         return switch (t) {
             .int => |s| try self.newExpr(.{ .int = s }),
-            .ident => |s| try self.newExpr(.{ .ident = s }),
+            .ident => |s| blk: {
+                if (memOpcodeWord(s)) |w| {
+                    // A memory opcode commits this operand to the empirical
+                    // memory_addr grammar; a malformed tail is a hard error.
+                    const r = parseMemTail(self.src, w, self.pos, false) orelse
+                        return error.BadMemoryForm;
+                    self.pos = r.end;
+                    self.saw_op = true;
+                    break :blk try self.newExpr(switch (r.form) {
+                        .load => |m| .{ .mem_load = m },
+                        .ptr_add => |m| .{ .mem_ptr_add = m },
+                        .stack_alloc => |m| .{ .mem_stack_alloc = m },
+                        // `store` is a statement, never an expression operand.
+                        .store => return error.BadMemoryForm,
+                    });
+                }
+                break :blk try self.newExpr(.{ .ident = s });
+            },
             .call => |s| try self.newExpr(.{ .call = s }),
             .lparen => blk: {
                 self.saw_op = true;
@@ -798,6 +990,7 @@ fn parseExpression(allocator: std.mem.Allocator, src: []const u8) !?*Expr {
     // boundary even though the expression parser stops before reaching it.
     p.question_seen = std.mem.indexOfScalar(u8, src, '?') != null;
     const e = p.parseExpr() catch |err| {
+        if (err == error.BadMemoryForm) return error.BadMemoryForm;
         if (p.float_seen) return error.FloatOutOfScope;
         // A '?' commits this RHS to ternary syntax: a malformed ternary is a
         // hard boundary (statement in an arm, non-expression condition, ...),
@@ -868,6 +1061,25 @@ fn evalExpr(
             const operand = try evalExpr(out, allocator, child, indent, ctx);
             const tmp = try newTemp(allocator, ctx);
             try appendLine(out, allocator, "{s}{s} = sub 0, {s}", .{ indent, tmp, operand });
+            return tmp;
+        },
+        // Segment 19: each memory form descends to exactly one existing SA
+        // instruction (no new opcode, no type inference). Standalone forms
+        // take the identity path in expandAssignment; only nested forms use a
+        // temp here.
+        .mem_load => |m| {
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = load {s}+{s} as {s}", .{ indent, tmp, m.base, m.off, m.ty });
+            return tmp;
+        },
+        .mem_ptr_add => |m| {
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = ptr_add {s}, {s}", .{ indent, tmp, m.base, m.off });
+            return tmp;
+        },
+        .mem_stack_alloc => |m| {
+            const tmp = try newTemp(allocator, ctx);
+            try appendLine(out, allocator, "{s}{s} = stack_alloc {s}", .{ indent, tmp, m.size });
             return tmp;
         },
         .bin => |b| {
@@ -962,6 +1174,24 @@ fn expandAssignment(allocator: std.mem.Allocator, line: []const u8, ctx: *Ctx) !
     const indent = leadingWhitespace(line);
     // A comment may mention `x += 1` as prose; never treat it as code.
     if (std.mem.startsWith(u8, t, "//")) return null;
+    // Segment 19: a standalone memory_addr assignment descends to the exact
+    // same SA line. Return the original bytes so scope/ownership tracking is
+    // unchanged (`.raw` semantics) — zero new semantics, zero extra temps.
+    if (std.mem.indexOfScalar(u8, t, '=')) |eq| {
+        if (eq > 0 and !(t[eq - 1] == '=' or t[eq - 1] == '!' or
+            t[eq - 1] == '<' or t[eq - 1] == '>'))
+        {
+            const name = trim(t[0..eq]);
+            if (isIdentifier(name)) {
+                if (parseMemWhole(trim(t[eq + 1 ..]))) |f| {
+                    switch (f) {
+                        .store => {},
+                        else => return try allocator.dupe(u8, line),
+                    }
+                }
+            }
+        }
+    }
     var work = t;
 
     const comps = [_]struct { tok: []const u8, sym: []const u8 }{
@@ -1152,11 +1382,25 @@ fn parseBlock(
             continue;
         }
 
+        // Segment 19: `store` is a memory_addr statement, not an assignment.
+        // Recognise the empirical shapes and keep the line verbatim; a
+        // malformed `store` is a loud boundary, never a silent pass-through.
+        if (std.mem.startsWith(u8, t, "store ")) {
+            if (parseMemTail(t, "store", 6, true)) |_| {
+                try nodes.append(.{ .raw = line });
+            } else {
+                return fail(ctx, line_no, "memory_addr boundary: malformed store (expected `store <base>+<off>, <val> as <ty>`)", error.BadMemoryForm);
+            }
+            idx.* += 1;
+            continue;
+        }
+
         // Phase 3: lower an infix expression on an assignment RHS (including
         // `+=` / `-=` / `*=`) into plain SA lines. Non-expression lines are
         // still passed through verbatim.
         const expanded = expandAssignment(allocator, line, ctx) catch |err| {
             if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
+            if (err == error.BadMemoryForm) return fail(ctx, line_no, "memory_addr boundary: form not in the empirical shape list (SA2-DESIGN.md §50-52)", err);
             return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
         };
         if (expanded) |snippet| {
@@ -1404,7 +1648,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v1";
+pub const expander_version = "sa2-expand-v2";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -2524,4 +2768,94 @@ test "phase9: negated if arm preserves the shared join label verbatim" {
     var it = std.mem.splitSequence(u8, got, "L_SHARED:\n");
     while (it.next()) |_| count += 1;
     try std.testing.expectEqual(@as(usize, 2), count); // exactly one definition
+}
+
+// ---- phase 10 (segment 19): memory_addr expression forms ------------------
+// Every accepted shape below is taken verbatim from survey_memaddr.py over
+// the 41,998 author-owned lines (SA2-DESIGN.md §50-51).  Standalone forms are
+// byte-identical to the handwritten SA; nested forms descend to the same
+// existing single instructions.  Shapes outside the census are hard errors.
+
+test "segment19: standalone memory_addr forms are byte-identical" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    tmp = load m+Vec_len as u64
+        \\    store m+Vec_len, tmp as u64
+        \\    addr = ptr_add m, tmp
+        \\    slot = stack_alloc Slice_SIZE
+        \\    store slot+0, ^m as ptr
+        \\    return tmp
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    tmp = load m+Vec_len as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store m+Vec_len, tmp as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    addr = ptr_add m, tmp\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    slot = stack_alloc Slice_SIZE\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store slot+0, ^m as ptr\n") != null);
+    // Identity path: no generated temps at all.
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
+}
+
+test "segment19: nested load descends to one load instruction plus the operator" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "L_ENTRY:\n    y = load p+0 as i64 + 1\n    return y\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = load p+0 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = add __sa2_e_0, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    y = __sa2_e_1\n") != null);
+}
+
+test "segment19: nested ptr_add and stack_alloc keep existing opcodes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "L_ENTRY:\n    ok = ptr_add base, off == 0\n    n = stack_alloc 8 + 1\n    return ok\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = ptr_add base, off\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = eq __sa2_e_0, 0\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = stack_alloc 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_3 = add __sa2_e_2, 1\n") != null);
+}
+
+test "segment19: empirical macro-local names and all seven types pass through" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\L_ENTRY:
+        \\    a = load %heap_reg+BinaryHeap_buf as ptr
+        \\    b = load slot+0 as u8
+        \\    c = load slot+2 as u16
+        \\    d = load slot+4 as u32
+        \\    e = load slot+8 as u64
+        \\    f = load slot+16 as i32
+        \\    g = load slot+24 as i64
+        \\    return a
+        \\
+    ;
+    const got = try expandForTest(arena.allocator(), src);
+    inline for (.{ "ptr", "u8", "u16", "u32", "u64", "i32", "i64" }) |ty| {
+        try std.testing.expect(std.mem.indexOf(u8, got, ty) != null);
+    }
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
+}
+
+test "segment19: out-of-census memory forms are loud boundaries" {
+    const bad = [_][]const u8{
+        "L_ENTRY:\n    x = load p as i64\n", // no +<off>
+        "L_ENTRY:\n    x = load p+0 as f64\n", // type not in census
+        "L_ENTRY:\n    x = load p+-1 as i64\n", // negative offset
+        "L_ENTRY:\n    x = load p+0*2 as i64\n", // scaled offset
+        "L_ENTRY:\n    store p+0, v\n", // store without `as <ty>`
+        "L_ENTRY:\n    x = ptr_add p, o, z\n", // three operands
+        "L_ENTRY:\n    x = stack_alloc\n", // missing size
+        "L_ENTRY:\n    x = store p+0, v as i64\n", // store as an expression
+    };
+    for (bad) |src| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(error.BadMemoryForm, expandForTest(arena.allocator(), src));
+    }
 }

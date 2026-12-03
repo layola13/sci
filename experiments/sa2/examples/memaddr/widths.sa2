@@ -1,0 +1,14 @@
+// MEMADDR-5 (SA2): the three unsigned widths are all empirical `as` suffixes.
+// Expected exit code: 12.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 3 as u8
+    a = load slot+0 as u8
+    store slot+2, 4 as u16
+    b = load slot+2 as u16
+    store slot+4, 5 as u32
+    c = load slot+4 as u32
+    ab = add a, b
+    v = add ab, c
+    return v

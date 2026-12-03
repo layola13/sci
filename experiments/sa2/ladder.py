@@ -39,6 +39,49 @@ import rewrite as R                 # noqa: E402
 EXPR_GROUPS = ("signed_arith", "signed_cmp", "unsigned_cmp_divmod",
                "bitwise_shift", "alloc", "call")
 
+# Segment 19: memory_addr forms covered by the expression layer.  The shapes
+# are exactly the empirical grammar in SA2-DESIGN.md §51 (survey_memaddr.py);
+# the `^x` borrow-value store (196 lines) is attested but intentionally NOT
+# counted — it is identity pass-through, not an expression-layer form.
+MEM_TYPES = ("ptr", "u64", "u8", "u16", "u32", "i32", "i64")
+MEM_LINE = re.compile(r"^(?:(\S+)\s*=\s*)?(load|store|ptr_add|stack_alloc)\s+(.*)$")
+MEM_LOAD = re.compile(r"^[^+]+\+[^+ ]+\s+as\s+(\S+)$")
+MEM_STORE = re.compile(r"^[^+]+\+[^+ ,]+\s*,\s*(.+?)\s+as\s+(\S+)$")
+MEM_INT = re.compile(r"\d+")
+MEM_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_%]*")
+
+
+def _mem_operand(tok):
+    return bool(MEM_INT.fullmatch(tok) or MEM_IDENT.fullmatch(tok))
+
+
+def _memory_addr_covered(lines, a, b):
+    """Line indices whose memory_addr form is one of the covered SEG-19 shapes."""
+    hits = set()
+    for idx in range(a, b + 1):
+        m = MEM_LINE.match(lines[idx].strip())
+        if not m:
+            continue
+        _dst, op, rest = m.groups()
+        if op == "load":
+            mm = MEM_LOAD.match(rest)
+            ok = mm is not None and mm.group(1) in MEM_TYPES
+        elif op == "store":
+            mm = MEM_STORE.match(rest)
+            ok = mm is not None and not mm.group(1).strip().startswith("^") and \
+                mm.group(2) in MEM_TYPES
+        elif op == "ptr_add":
+            parts = rest.split(",", 1)
+            ok = len(parts) == 2 and _mem_operand(parts[0].strip()) and \
+                _mem_operand(parts[1].strip())
+        elif op == "stack_alloc":
+            ok = _mem_operand(rest.strip())
+        else:
+            ok = False
+        if ok:
+            hits.add(idx)
+    return hits
+
 
 def _opcodes_covered(lines, a, b):
     """Indices of lines whose opcode belongs to a covered expression group."""
@@ -143,7 +186,7 @@ def _br_covered(lines, a, b, seg17):
     return hits
 
 
-def coverage(probes, srcs, seg17):
+def coverage(probes, srcs, seg17, seg19=False):
     per_file = {}
     for sa_name, src_rel in B.FILES.items():
         author = B.source_functions(os.path.join(srcs, src_rel))
@@ -170,6 +213,8 @@ def coverage(probes, srcs, seg17):
                 if bm and bm.group(1) in eligible_rel:
                     covered.add(idx)
             covered |= _br_covered(lines, a, b, seg17)
+            if seg19:
+                covered |= _memory_addr_covered(lines, a, b)
         per_file[sa_name] = {"own": owned, "covered": len(covered)}
     return per_file
 
@@ -181,8 +226,10 @@ def main():
     args = ap.parse_args()
     old = coverage(args.probes, args.srcs, seg17=False)
     new = coverage(args.probes, args.srcs, seg17=True)
+    mem = coverage(args.probes, args.srcs, seg17=True, seg19=True)
     import json
-    print(json.dumps({"segment15": old, "segment17": new}, indent=2, ensure_ascii=False))
+    print(json.dumps({"segment15": old, "segment17": new, "segment19": mem},
+                     indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

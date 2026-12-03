@@ -1,0 +1,9 @@
+// MEMADDR-1 (handwritten): stack_alloc + store + load, the exact instruction
+// stream the segment-19 expander must emit for the identity forms.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 7 as i64
+    v = load slot+0 as i64
+    return v

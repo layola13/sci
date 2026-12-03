@@ -1,0 +1,9 @@
+// MEMADDR-4 (handwritten): one load instruction then the shift.
+// Expected exit code: 14.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 7 as i64
+    t0 = load slot+0 as i64
+    v = shl t0, 1
+    return v

@@ -1,0 +1,9 @@
+// MEMADDR-4 (SA2): a load primary nested in a bitwise shift lowers to the
+// same load + shl pair; shift binds tighter than the additive tier.
+// Expected exit code: 14.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 7 as i64
+    v = load slot+0 as i64 << 1
+    return v

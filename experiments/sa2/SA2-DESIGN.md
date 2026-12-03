@@ -1002,3 +1002,137 @@ T:  <共享汇合，≥2 前驱>     # 原文复用，不复制、不与别的�
 
 并把构建挡在 `sa build-exe` 阶段；验收脚本核对退出码、该行的路径/行号/原因
 三段，以及失败未产生缓存文件。
+
+# 第 19 段：memory_addr 表达式层形式（R2184 放行）
+
+## 49. 放行边界与铁规
+
+R2184 裁定：`memory_addr` 与表达式层同族、展开回**单条既有指令**、零新语义，
+过纯结构下降检验，放行；`EXPAND` 仍不放行，本段不碰。铁规照旧：
+
+1. 只做纯结构下降，不引入新语义、不做类型推导；
+2. SA2 书写形式**必须按实证形态设计**：先对探底 6 文件 41,998 自有行逐行普查
+   `memory_addr` 的实际出现形态，形态清单以实测为准，不许凭空发明；
+3. 不在实证清单里的形态**响亮拒绝**（展开失败、非零退出、登记原因）；
+4. 一段一事：不做 `let`/`const`（第 20/21 段），不碰 `EXPAND`、不碰
+   `RESULT_ALL_DEMOS.md` / `bloat_survey.py`。
+
+普查脚本：`experiments/sa2/survey_memaddr.py --probes /home/ctyun/sa2-probe
+--srcs /home/ctyun/sa_all/sla`（只读，输出 JSON；本表即其输出）。
+`memory_addr` 的统计口径与 `baseline_split.py:115` 完全一致，即含
+`load` / `store` / `ptr_add` / `stack_alloc` 四类指令的自有行，合计 **4,979** 行
+（与第 16 段基线逐字对齐，0 行无法归类）。
+
+## 50. 实证形态普查（基址 / 偏移 / 宽度 / 组合）
+
+### 50.1 按指令分类
+
+| 指令 | 自有行 | 占池比 | SA 形态（实测原样） |
+|---|---:|---:|---|
+| `load` | 1,998 | 40.13% | `x = load <base>+<off> as <ty>` |
+| `store` | 1,603 | 32.19% | `store <base>+<off>, <val> as <ty>` |
+| `ptr_add` | 910 | 18.28% | `x = ptr_add <base>, <off>` |
+| `stack_alloc` | 468 | 9.40% | `x = stack_alloc <size>` |
+| **合计** | **4,979** | **100%** | — |
+
+### 50.2 `load`：基址 × 偏移（1,998 行）
+
+| 基址来源 | 偏移来源 | 行数 | 形态 |
+|---|---|---:|---|
+| 临时量 `tmp_N` | 整数立即数 | 961 | `load tmp_N+<int> as <ty>` |
+| 符号标识符 | 符号偏移（宏常量） | 482 | `load <sym>+<sym> as <ty>` |
+| 符号标识符 | 整数立即数 | 324 | `load <sym>+<int> as <ty>` |
+| 临时量 `tmp_N` | 符号偏移（宏常量） | 231 | `load tmp_N+<sym> as <ty>` |
+
+偏移字面量实测集合：`0`(779)、`8`(73)、`24`(62)、`32`(60)、`48`(49)、
+`56`(49)、`16`(38)、`10`(30)、`40`(30)、`12/42/44/46`(各 21)、`4`(11)、
+`2/6/7/9`(各 5)；符号偏移实测只有 `Vec_len`(416)、`Vec_ptr`(285)、
+`Vec_cap`(100)、`Slice_ptr`(6)、`Slice_len`(6)。**无负偏移、无十六进制偏移、
+无缩放乘数、无 `+` 两侧空格**。
+
+### 50.3 `store`：基址 × 偏移 × 值（1,603 行）
+
+| 基址 | 偏移 | 值来源 | 行数 | 形态 |
+|---|---|---|---:|---|
+| sym | int | tmp | 756 | `store <sym>+<int>, tmp_N as <ty>` |
+| tmp | int | tmp | 421 | `store tmp_N+<int>, tmp_M as <ty>` |
+| sym | sym | tmp | 94 | `store <sym>+<sym>, tmp_N as <ty>` |
+| tmp | int | sym | 55 | `store tmp_N+<int>, <sym> as <ty>` |
+| sym | int | sym | 39 | `store <sym>+<int>, <sym> as <ty>` |
+| tmp | int | int | 36 | `store tmp_N+<int>, <int> as <ty>` |
+| tmp | sym | tmp | 6 | `store tmp_N+<sym>, tmp_M as <ty>` |
+| tmp / sym | int | `^x` 借用值 | 196 | `store <base>+<int>, ^<name> as <ty>` |
+
+前 7 行合计 **1,407** 行是普通值；末行 196 行的值是 `^x` 借用/搬移标记，
+与 `transfer` / 裸 `^x` 同族，属于**实证存在但不进表达式层值文法**的形态
+（见 §52 边界登记）。
+
+### 50.4 `ptr_add`：基址 × 偏移（910 行）
+
+| 基址来源 | 偏移来源 | 行数 | 形态 |
+|---|---|---:|---|
+| sym | tmp | 376 | `ptr_add <sym>, tmp_N` |
+| tmp | tmp | 291 | `ptr_add tmp_N, tmp_M` |
+| sym | int | 242 | `ptr_add <sym>, <int>` |
+| tmp | int | 1 | `ptr_add tmp_N, <int>` |
+
+全部 910 个 `ptr_add` 定义的结果都在同函数内被再次引用（实测 910/910），
+典型组合是 `ptr_add` 产出地址 → `load <addr>+0 as <ty>` / `store <addr>+0, v as <ty>`。
+
+### 50.5 `stack_alloc`：宽度/尺寸（468 行）
+
+| 尺寸来源 | 行数 | 形态 |
+|---|---:|---|
+| 符号 `Slice_SIZE` | 304 | `stack_alloc Slice_SIZE` |
+| 整数 `8` | 136 | `stack_alloc 8` |
+| 整数 `1` | 28 | `stack_alloc 1` |
+
+### 50.6 宽度/类型全集（load + store，3,601 行）
+
+| 类型 | 行数 | 类型 | 行数 |
+|---|---:|---|---:|
+| `u64` | 1,602 | `u8` | 292 |
+| `ptr` | 1,195 | `i64` | 103 |
+| `u16` | 300 | `u32` | 86 |
+| `i32` | 23 | | |
+
+类型共 7 种，是 SA2 书写形式里**唯一允许**的 `as` 后缀集合。
+
+## 51. 由实证形态导出的 SA2 书写形式（grammar）
+
+SA2 表面形式沿用 SA 指令拼写（零新语义、零类型推导），仅把它提升为
+**表达式层 primary**，使访存地址可参与既有的中缀运算；独立成句时展开输出
+与手写 SA 逐字相同（`.raw` 身份路径），嵌套时按既有临时量规则下降。
+`IDENT` 允许 `%`（sa_std 宏局部），`INT` 为十进制非负数。
+
+```
+load_expr     := 'load' IDENT '+' (IDENT | INT) 'as' TYPE
+ptr_add_expr  := 'ptr_add' IDENT ',' (IDENT | INT)
+stack_expr    := 'stack_alloc' (IDENT | INT)
+store_stmt    := 'store' IDENT '+' (IDENT | INT) ',' VALUE 'as' TYPE
+VALUE         := IDENT | INT | '^' IDENT     （'^' 仅身份透传，不进表达式层）
+TYPE          := 'ptr' | 'u64' | 'u8' | 'u16' | 'u32' | 'i32' | 'i64'
+```
+
+- 展开映射（逐条对照实测指令，**不是新指令**）：
+  - `x = load p+o as t` → `x = load p+o as t`（身份）；
+    嵌套如 `y = load p+0 as i64 + 1` → `tmp = load p+0 as i64` → `y = add tmp, 1`。
+  - `x = ptr_add p, o` → `x = ptr_add p, o`（身份）。
+  - `x = stack_alloc n` → `x = stack_alloc n`（身份）。
+  - `store p+o, v as t` → `store p+o, v as t`（身份；无 `=`，作为语句识别）。
+- 覆盖决策：§50 全部 4 类共 **4,783** 行（load 1,998 + store 普通值 1,407 +
+  ptr_add 910 + stack_alloc 468）进入表达式层；其余 **196** 行（`^x` 借用值
+  store）为身份透传、计入剩余形态名单（§52）。
+
+## 52. 边界 / 响亮拒绝登记台账
+
+| 类别 | 形态 | 行数 | 处置 |
+|---|---|---:|---|
+| 实证内·未覆盖 | `store <base>+<int>, ^<name> as <ty>` | 196 | 身份透传，登记为剩余形态，不计覆盖 |
+| 清单外（响亮拒绝） | `load`/`store` 缺 `+<off>` 或缺 `as <ty>` | — | `error.BadMemoryForm`，展开失败 |
+| 清单外（响亮拒绝） | `as` 后缀不在 §50.6 的 7 种类型内（如 `f64`/`i8`） | — | `error.BadMemoryForm` |
+| 清单外（响亮拒绝） | 负/十六进制偏移、缩放乘数、`+` 两侧空格、`ptr_add` 三操作数、`stack_alloc` 表达式尺寸 | — | `error.BadMemoryForm` |
+| 清单外（响亮拒绝） | `store` 缺 `, <val>` 或缺 `as <ty>` | — | `error.BadMemoryForm` |
+
+`EXPAND` 宏调用（1,526 行）按 §9 铁规继续不碰；`let`/`const` 属第 20/21 段，
+本段不碰。覆盖率的分子只按 §51 的覆盖决策计，绝不为凑数把 §52 的项放宽。

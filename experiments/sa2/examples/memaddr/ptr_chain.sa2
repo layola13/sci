@@ -1,0 +1,12 @@
+// MEMADDR-2 (SA2): ptr_add is a memory_addr primary; standalone form is identity.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 16
+    store slot+0, 5 as i64
+    eight = 8
+    tmp_6 = ptr_add slot, eight
+    store tmp_6+0, 9 as i64
+    !tmp_6
+    v = load slot+8 as i64
+    return v
