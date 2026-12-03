@@ -71,6 +71,16 @@
 //! line-numbered, name-bearing boundary. `@sa:` verbatim blocks are untouched.
 //! See SA2-DESIGN.md §112-116.
 //!
+//! Phase 13 (segment 38) adds a narrow enumerated-type declaration and
+//! variant construction. `enum NAME { Variant(field: i64|ptr, ...) }` is a
+//! zero-byte declaration; `x = NAME.Variant(v, ...)` lowers to `stack_alloc`
+//! plus an i64 tag store (the variant's declaration index) and one store per
+//! payload slot, in a record of `1 + widest payload` 8-byte slots. Reads go
+//! through the segment-28 struct dot-access lowering on a synthetic record.
+//! Only statically declared enums/variants/arities are admitted; every other
+//! surface is a loud, named, line-numbered boundary. No inference, no new
+//! semantics. See SA2-DESIGN.md §117-121.
+//!
 //! Phase 11 (segment 33) adds fixed-length buffer declarations and index
 //! access: `buf NAME TYPE LEN` binds a source-declared buffer and lowers to
 //! `stack_alloc` plus deterministic per-slot zero stores; the explicit `raw`
@@ -240,6 +250,11 @@ const Ctx = struct {
     vtable_names: std.ArrayListUnmanaged([]const u8) = .empty,
     // Segment 36: function-local provable fnptr / vtable bindings.
     fnptr_scopes: std.ArrayListUnmanaged(FnptrScope) = .empty,
+    // Segment 38: one enum declaration table per parseBlock (same block /
+    // shadow rule as struct), plus a file-wide name set so a construction
+    // whose enum is declared but not visible here is refused as unprovable.
+    enum_scopes: std.ArrayListUnmanaged(EnumScope) = .empty,
+    enum_names: std.ArrayListUnmanaged([]const u8) = .empty,
     // Set by failNamed so a diagnostic can carry the offending callee name.
     msg_name: []const u8 = "",
 };
@@ -1618,6 +1633,9 @@ const StructDecl = struct {
     name: []const u8,
     fields: []StructField,
     size: usize,
+    // Segment 38: a synthetic record registered from an enum declaration.
+    // Only these records release `ptr` slot reads through dot access.
+    is_enum_record: bool = false,
 };
 
 /// A name bound by a struct literal in this block. Segment 28 field access
@@ -1888,6 +1906,7 @@ fn parseStructDecl(
         .name = name,
         .fields = fields,
         .size = fields.len * struct_slot_size,
+        .is_enum_record = false,
     };
     if (ctx.struct_scopes.items.len == 0) return error.StructMalformed;
     const scope = &ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1];
@@ -2124,6 +2143,9 @@ fn structFieldDecl(ctx: *const Ctx, value: *const StructValue, field: []const u8
 }
 
 /// Emit `lhs = load recv+OFF as i64`, byte-identical to the hand-written form.
+/// Segment 38: a `ptr` slot is released only on synthetic enum records, and
+/// emits the byte-identical `load recv+OFF as ptr`; ordinary struct records
+/// keep the exact i64-only rule they had before.
 fn lowerStructFieldRead(
     allocator: std.mem.Allocator,
     out: *std.array_list.Managed(u8),
@@ -2135,8 +2157,17 @@ fn lowerStructFieldRead(
 ) !void {
     const value = lookupStructValue(ctx, recv) orelse return error.StructFieldReceiverNotDeclared;
     const f = structFieldDecl(ctx, value, field) orelse return error.StructFieldUnknown;
-    if (!std.mem.eql(u8, f.type_name, "i64")) return error.StructFieldTypeNotReleased;
-    try appendLine(out, allocator, "{s}{s} = load {s}+{d} as i64", .{ indent, lhs, recv, f.offset });
+    var slot_ty: []const u8 = "i64";
+    if (std.mem.eql(u8, f.type_name, "ptr")) {
+        const decl = lookupStruct(ctx, value.type_name) orelse return error.StructFieldUnknown;
+        if (!decl.is_enum_record) return error.StructFieldTypeNotReleased;
+        slot_ty = "ptr";
+    } else if (!std.mem.eql(u8, f.type_name, "i64")) {
+        return error.StructFieldTypeNotReleased;
+    }
+    try appendLine(out, allocator, "{s}{s} = load {s}+{d} as {s}", .{
+        indent, lhs, recv, f.offset, slot_ty,
+    });
 }
 
 /// Emit `store recv+OFF, operand as i64`; the RHS reuses the existing
@@ -2185,6 +2216,462 @@ fn hasBadStructFieldSurface(line: []const u8) bool {
         while (k < line.len and (line[k] == ' ' or line[k] == '\t')) k += 1;
         if (k < line.len and line[k] == '(') continue; // a method call, not a field
         return true;
+    }
+    return false;
+}
+
+// ---- Segment 38: enumerated types and variant construction --------------
+//
+// `enum NAME { Variant(field: i64|ptr, ...), ... }` is a declaration-position
+// table entry that emits no bytes. A variant carries an ordered list of named
+// payload fields, each one 8-byte slot. The record is `1 + widest payload`
+// slots: slot 0 holds the variant's declaration index as an i64 tag, and
+// payload slots follow immediately at +8, +16, ... . `x = NAME.Variant(...)`
+// lowers to `stack_alloc` plus deterministic stores, byte-identical to the
+// hand-written form. Reads go through the existing segment-28 struct
+// dot-access lowering against a synthetic record declaration. No inference,
+// no ownership tracking, no new SA instruction.
+
+const EnumPayloadField = struct {
+    name: []const u8,
+    type_name: []const u8,
+    slot: usize,
+};
+
+const EnumVariant = struct {
+    name: []const u8,
+    index: usize,
+    payload: []EnumPayloadField,
+};
+
+const EnumDecl = struct {
+    name: []const u8,
+    variants: []EnumVariant,
+    width: usize, // slots: 1 + widest payload width
+};
+
+const EnumScope = struct {
+    decls: std.ArrayListUnmanaged(EnumDecl) = .empty,
+};
+
+const EnumCtor = struct {
+    enum_name: []const u8,
+    variant_name: []const u8,
+    args: []const u8,
+};
+
+fn isEnumKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "enum")) return false;
+    return t.len == 4 or t[4] == ' ' or t[4] == '\t';
+}
+
+/// Whole-word `enum` outside declaration position (quote/comment aware).
+fn containsEnumToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and i + 4 <= s.len and std.mem.eql(u8, s[i .. i + 4], "enum")) {
+            const before_ok = i == 0 or
+                !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '@');
+            const after_ok = i + 4 == s.len or
+                !(std.ascii.isAlphanumeric(s[i + 4]) or s[i + 4] == '_');
+            if (before_ok and after_ok) return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn enumWordEnd(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or s[i] == '_')) i += 1;
+    return i;
+}
+
+fn skipEnumSpace(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
+    return i;
+}
+
+fn isEnumFieldType(t: []const u8) bool {
+    return std.mem.eql(u8, t, "i64") or std.mem.eql(u8, t, "ptr");
+}
+
+fn isOwnEnumError(err: anyerror) bool {
+    return switch (err) {
+        error.EnumMissingName, error.EnumMalformed, error.EnumNoVariants,
+        error.EnumRedefinition, error.EnumDuplicateVariant, error.EnumDuplicateField,
+        error.EnumPayloadTypeUnsupported, error.EnumNotDecl,
+        error.EnumConstructionMalformed, error.EnumUndeclared, error.EnumNotProvable,
+        error.EnumVariantUnknown, error.EnumPayloadArity, error.EnumPayloadTypeMismatch,
+        error.EnumConstructionBadContext => true,
+        else => false,
+    };
+}
+
+fn enumErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.EnumMissingName => "enum declaration missing name (expected `enum NAME { ... }`)",
+        error.EnumMalformed => "malformed enum declaration (expected `enum NAME { Variant(field: i64|ptr, ...) }`)",
+        error.EnumNoVariants => "enum declaration has no variants",
+        error.EnumRedefinition => "enum redefined in the same scope, or name already used by a struct",
+        error.EnumDuplicateVariant => "duplicate variant in enum declaration",
+        error.EnumDuplicateField => "duplicate payload field name in enum declaration",
+        error.EnumPayloadTypeUnsupported => "enum payload type not released: only `i64` and `ptr` form an 8-byte slot",
+        error.EnumNotDecl => "enum is only allowed as a declaration at line start (SA2-DESIGN.md §117)",
+        error.EnumConstructionMalformed => "malformed variant construction (expected `x = NAME.Variant(v, ...)`)",
+        error.EnumUndeclared => "variant construction names an enum that was never declared",
+        error.EnumNotProvable => "variant construction names an enum declared but not provable at this site",
+        error.EnumVariantUnknown => "variant is not in the enum declaration",
+        error.EnumPayloadArity => "variant construction supplied the wrong number of payload values",
+        error.EnumPayloadTypeMismatch => "variant payload value does not match its declared slot type",
+        error.EnumConstructionBadContext => "variant construction is only allowed as a whole assignment RHS",
+        else => "enum boundary (SA2-DESIGN.md §117-121)",
+    };
+}
+
+/// Innermost-scope-first lookup; nested blocks see outer declarations and
+/// same-name inner declarations shadow them (SA2's usual name rule).
+fn lookupEnum(ctx: *const Ctx, name: []const u8) ?*const EnumDecl {
+    var si = ctx.enum_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const ds = ctx.enum_scopes.items[si].decls.items;
+        var di = ds.len;
+        while (di > 0) {
+            di -= 1;
+            if (std.mem.eql(u8, ds[di].name, name)) return &ds[di];
+        }
+    }
+    return null;
+}
+
+fn isEnumDeclaredAnywhere(ctx: *const Ctx, name: []const u8) bool {
+    for (ctx.enum_names.items) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+/// A `base.variant(...)` shape is an enum construction only when it is not
+/// already owned by another sugar (Vec method, struct/string receiver). This
+/// keeps the existing Vec/struct surfaces byte-identical while still refusing
+/// a never-declared enum name loudly.
+fn isEnumCtorSurface(ctx: *const Ctx, ctor: EnumCtor) bool {
+    if (lookupEnum(ctx, ctor.enum_name) != null or
+        isEnumDeclaredAnywhere(ctx, ctor.enum_name)) return true;
+    if (lookupVec(ctx, ctor.enum_name) != null or lookupVecValue(ctx, ctor.enum_name) != null)
+        return false;
+    if (lookupStructValue(ctx, ctor.enum_name) != null or lookupString(ctx, ctor.enum_name) != null)
+        return false;
+    const vec_methods = [_][]const u8{ "new", "push", "len", "ptr", "get", "set" };
+    for (vec_methods) |m| if (std.mem.eql(u8, ctor.variant_name, m)) return false;
+    return true;
+}
+
+fn addEnumName(allocator: std.mem.Allocator, ctx: *Ctx, name: []const u8) !void {
+    if (!isEnumDeclaredAnywhere(ctx, name)) try ctx.enum_names.append(allocator, name);
+}
+
+/// File-wide name pre-scan: a construction may only name an enum whose
+/// declaration is statically visible at that site. A name that exists in the
+/// file but is out of scope / declared later is a `EnumNotProvable` boundary,
+/// never a guessed record layout.
+fn prescanEnumNames(allocator: std.mem.Allocator, ctx: *Ctx, lines: []const []const u8) !void {
+    for (lines) |line| {
+        const t = trim(line);
+        if (!isEnumKeywordAt(t)) continue;
+        const p = skipEnumSpace(t, 4);
+        const end = enumWordEnd(t, p);
+        if (end > p and isIdentifier(t[p..end])) try addEnumName(allocator, ctx, t[p..end]);
+    }
+}
+
+/// Consume `enum NAME { Variant(...), ... }` (single-line or one-per-line) at
+/// declaration position. `idx` finishes on the closing line. The declaration
+/// emits no bytes; it registers the variant table and a synthetic struct
+/// record so existing dot-access lowering can read tag/payload slots.
+fn parseEnumDecl(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    idx: *usize,
+    ctx: *Ctx,
+) !void {
+    const t = trim(lines[idx.*]);
+    var p = skipEnumSpace(t, 4);
+    const name_end = enumWordEnd(t, p);
+    if (name_end == p) return error.EnumMissingName;
+    const name = t[p..name_end];
+    if (!isIdentifier(name)) return error.EnumMissingName;
+    p = skipEnumSpace(t, name_end);
+    if (p >= t.len or t[p] != '{') return error.EnumMalformed;
+    p += 1;
+
+    var body = std.array_list.Managed(u8).init(allocator);
+    try body.appendSlice(t[p..]);
+    while (true) {
+        if (std.mem.indexOfScalar(u8, body.items, '}')) |close| {
+            body.shrinkRetainingCapacity(close);
+            break;
+        }
+        idx.* += 1;
+        if (idx.* >= lines.len) return error.EnumMalformed;
+        try body.append(' ');
+        try body.appendSlice(trim(lines[idx.*]));
+    }
+
+    if (ctx.enum_scopes.items.len == 0) return error.EnumMalformed;
+    const enum_scope = &ctx.enum_scopes.items[ctx.enum_scopes.items.len - 1];
+    for (enum_scope.decls.items) |old| if (std.mem.eql(u8, old.name, name)) return error.EnumRedefinition;
+    if (ctx.struct_scopes.items.len > 0) {
+        for (ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1].decls.items) |old| {
+            if (std.mem.eql(u8, old.name, name)) return error.EnumRedefinition;
+        }
+    }
+
+    var variants = std.array_list.Managed(EnumVariant).init(allocator);
+    var record_fields = std.array_list.Managed(StructField).init(allocator);
+    try record_fields.append(.{ .name = "tag", .type_name = "i64", .offset = 0 });
+
+    var from: usize = 0;
+    while (true) {
+        const comma = nextStructComma(body.items, from);
+        const end = comma orelse body.items.len;
+        const seg = trim(body.items[from..end]);
+        if (seg.len != 0) {
+            const open = std.mem.indexOfScalar(u8, seg, '(');
+            const vname = if (open) |o| trim(seg[0..o]) else seg;
+            if (!isIdentifier(vname)) return error.EnumMalformed;
+            for (variants.items) |old| if (std.mem.eql(u8, old.name, vname)) return error.EnumDuplicateVariant;
+
+            var payload = std.array_list.Managed(EnumPayloadField).init(allocator);
+            if (open) |o| {
+                const close = std.mem.lastIndexOfScalar(u8, seg, ')') orelse return error.EnumMalformed;
+                if (close != seg.len - 1) return error.EnumMalformed;
+                const args_text = seg[o + 1 .. close];
+                var afrom: usize = 0;
+                while (true) {
+                    const ac = nextStructComma(args_text, afrom);
+                    const aend = ac orelse args_text.len;
+                    const part = trim(args_text[afrom..aend]);
+                    if (part.len != 0) {
+                        const colon = structFieldColon(part) orelse return error.EnumMalformed;
+                        const fname = trim(part[0..colon]);
+                        const fty = trim(part[colon + 1 ..]);
+                        if (!isIdentifier(fname) or !isIdentifier(fty)) return error.EnumMalformed;
+                        if (!isEnumFieldType(fty)) return error.EnumPayloadTypeUnsupported;
+                        const slot = payload.items.len + 1;
+                        for (payload.items) |old| if (std.mem.eql(u8, old.name, fname)) return error.EnumDuplicateField;
+                        // The same field name in two variants is harmless only
+                        // when it denotes the exact same slot and type: a dot
+                        // read then has one unambiguous offset. A conflicting
+                        // reuse is refused instead of silently picking one.
+                        var record_field_seen = false;
+                        for (record_fields.items) |old| {
+                            if (!std.mem.eql(u8, old.name, fname)) continue;
+                            if (old.offset != slot * struct_slot_size or !std.mem.eql(u8, old.type_name, fty))
+                                return error.EnumDuplicateField;
+                            record_field_seen = true;
+                        }
+                        try payload.append(.{ .name = fname, .type_name = fty, .slot = slot });
+                        if (!record_field_seen) {
+                            try record_fields.append(.{
+                                .name = fname, .type_name = fty, .offset = slot * struct_slot_size,
+                            });
+                        }
+                    }
+                    if (ac == null) break;
+                    afrom = ac.? + 1;
+                }
+            }
+            try variants.append(.{
+                .name = vname,
+                .index = variants.items.len,
+                .payload = try payload.toOwnedSlice(),
+            });
+        }
+        if (comma == null) break;
+        from = comma.? + 1;
+    }
+    if (variants.items.len == 0) return error.EnumNoVariants;
+
+    var width: usize = 1;
+    for (variants.items) |v| width = @max(width, v.payload.len + 1);
+    try enum_scope.decls.append(allocator, .{
+        .name = name,
+        .variants = try variants.toOwnedSlice(),
+        .width = width,
+    });
+    if (ctx.struct_scopes.items.len > 0) {
+        try ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1].decls.append(allocator, .{
+            .name = name,
+            .fields = try record_fields.toOwnedSlice(),
+            .size = width * struct_slot_size,
+            .is_enum_record = true,
+        });
+    }
+}
+
+/// Cover `NAME.Variant(v, ...)` as a whole RHS. A trailing `//` comment is
+/// allowed; a second dot is malformed (no chains on construction).
+fn parseEnumConstruction(s_in: []const u8) ?EnumCtor {
+    const s = stripVecTrailingComment(s_in);
+    const dot = std.mem.indexOfScalar(u8, s, '.') orelse return null;
+    const enum_name = trim(s[0..dot]);
+    if (!isIdentifier(enum_name)) return null;
+    const rest = std.mem.trimStart(u8, s[dot + 1 ..], " \t");
+    const open = std.mem.indexOfScalar(u8, rest, '(') orelse return null;
+    const variant_name = trim(rest[0..open]);
+    if (!isIdentifier(variant_name) or std.mem.indexOfScalar(u8, variant_name, '.') != null) return null;
+    var depth: usize = 0;
+    var close: ?usize = null;
+    for (rest[open..], open..) |c, i| {
+        if (c == '(') depth += 1;
+        if (c == ')') {
+            if (depth == 0) return null;
+            depth -= 1;
+            if (depth == 0) {
+                close = i;
+                break;
+            }
+        }
+    }
+    const cl = close orelse return null;
+    if (cl != rest.len - 1) return null;
+    return .{ .enum_name = enum_name, .variant_name = variant_name, .args = rest[open + 1 .. cl] };
+}
+
+fn parseEnumArgs(allocator: std.mem.Allocator, args: []const u8) ![][]const u8 {
+    var out = std.array_list.Managed([]const u8).init(allocator);
+    var from: usize = 0;
+    while (true) {
+        const comma = nextStructComma(args, from);
+        const end = comma orelse args.len;
+        const part = trim(args[from..end]);
+        if (part.len == 0) {
+            if (comma != null) return error.EnumConstructionMalformed;
+        } else {
+            try out.append(part);
+        }
+        if (comma == null) break;
+        from = comma.? + 1;
+    }
+    return try out.toOwnedSlice();
+}
+
+/// A payload slot's operand reuses the phase-3/4/5/6 expression layer. Only
+/// `as i64` / `as ptr` matching the declared slot type is erased; any other
+/// type, a string or a nested literal is a loud mismatch. No inference.
+fn lowerEnumPayloadValue(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    value: []const u8,
+    want_ty: []const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) ![]const u8 {
+    var v = trim(value);
+    if (std.mem.indexOf(u8, v, " as ")) |as_pos| {
+        const ty = trim(v[as_pos + 4 ..]);
+        if (!isIdentifier(ty) or !std.mem.eql(u8, ty, want_ty)) return error.EnumPayloadTypeMismatch;
+        v = trim(v[0..as_pos]);
+    }
+    if (v.len == 0 or std.mem.indexOfScalar(u8, v, '"') != null or
+        parseStructLiteralHead(v) != null) return error.EnumPayloadTypeMismatch;
+
+    var expr: ?*Expr = try parseExpression(allocator, v);
+    if (expr == null) {
+        var p = ExprParser{ .allocator = allocator, .src = v };
+        const e = p.parseExpr() catch return error.EnumPayloadTypeMismatch;
+        if (p.next() != .eof) return error.EnumPayloadTypeMismatch;
+        expr = e;
+    }
+    var buf = std.array_list.Managed(u8).init(allocator);
+    const operand = try evalExpr(&buf, allocator, expr.?, indent, ctx);
+    try out.appendSlice(buf.items);
+    return operand;
+}
+
+/// Lower `x = NAME.Variant(v, ...)` to the byte-identical hand-written chain:
+/// allocate `width` slots, store the index tag at +0, then store each slot in
+/// order (unused slots get an explicit deterministic zero).
+fn lowerEnumConstruction(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    rhs: []const u8,
+    indent: []const u8,
+    base_name: []const u8,
+    ctx: *Ctx,
+) !void {
+    const ctor = parseEnumConstruction(rhs) orelse return error.EnumConstructionMalformed;
+    const decl = lookupEnum(ctx, ctor.enum_name) orelse {
+        if (isEnumDeclaredAnywhere(ctx, ctor.enum_name)) return error.EnumNotProvable;
+        return error.EnumUndeclared;
+    };
+    var found: ?*const EnumVariant = null;
+    for (decl.variants) |*v| {
+        if (std.mem.eql(u8, v.name, ctor.variant_name)) {
+            found = v;
+            break;
+        }
+    }
+    const variant = found orelse return error.EnumVariantUnknown;
+    const args = try parseEnumArgs(allocator, ctor.args);
+    if (args.len != variant.payload.len) return error.EnumPayloadArity;
+
+    try appendLine(out, allocator, "{s}{s} = stack_alloc {d}", .{
+        indent, base_name, decl.width * struct_slot_size,
+    });
+    try appendLine(out, allocator, "{s}store {s}+0, {d} as i64", .{
+        indent, base_name, variant.index,
+    });
+    for (1..decl.width) |slot| {
+        var operand: []const u8 = "0";
+        var ty: []const u8 = "i64";
+        for (variant.payload) |f| {
+            if (f.slot == slot) {
+                operand = try lowerEnumPayloadValue(allocator, out, args[f.slot - 1], f.type_name, indent, ctx);
+                ty = f.type_name;
+                break;
+            }
+        }
+        try appendLine(out, allocator, "{s}store {s}+{d}, {s} as {s}", .{
+            indent, base_name, slot * struct_slot_size, operand, ty,
+        });
+    }
+}
+
+/// Any `NAME.Variant(...)` left in a non-assignment-RHS context is a loud
+/// boundary; `@import` and comments are skipped. Method calls on ordinary
+/// receivers are left to the Vec path.
+fn hasBadEnumConstructionSurface(line: []const u8, ctx: *const Ctx) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (!in_string and (std.ascii.isAlphabetic(c) or c == '_')) {
+            const start = i;
+            const end = enumWordEnd(line, i);
+            if (isEnumDeclaredAnywhere(ctx, line[start..end])) {
+                const p = skipEnumSpace(line, end);
+                if (p < line.len and line[p] == '.') return true;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
     }
     return false;
 }
@@ -3943,6 +4430,11 @@ fn parseBlock(
     defer {
         _ = ctx.fnptr_scopes.pop();
     }
+    // Segment 38: enum declarations follow the same block scoping.
+    try ctx.enum_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.enum_scopes.pop();
+    }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
     // Segment 30: pending entry-label insertion for a top-level function
@@ -4071,6 +4563,18 @@ fn parseBlock(
             return fail(ctx, line_no, structErrorMessage(error.StructNotDecl), error.StructNotDecl);
         }
 
+        // Segment 38: `enum NAME { ... }` is a zero-byte declaration that
+        // registers the variant table and a synthetic record for dot reads.
+        if (isEnumKeywordAt(t_eff)) {
+            parseEnumDecl(allocator, lines, idx, ctx) catch |err| {
+                return fail(ctx, line_no, enumErrorMessage(err), err);
+            };
+            idx.* += 1;
+            continue;
+        } else if (containsEnumToken(t_eff)) {
+            return fail(ctx, line_no, enumErrorMessage(error.EnumNotDecl), error.EnumNotDecl);
+        }
+
         // Segment 27: `vec NAME ELEM` is a zero-byte declaration-position
         // entry. It runs after struct declarations so a struct name is a legal
         // element type, and before const substitution / literal rewrites.
@@ -4159,6 +4663,48 @@ fn parseBlock(
         }
         if (hasBadStructLiteral(t_struct, ctx)) {
             return fail(ctx, line_no, structErrorMessage(error.StructLiteralBadContext), error.StructLiteralBadContext);
+        }
+
+        // Segment 38: `x = NAME.Variant(v, ...)` is the only construction
+        // surface. It lowers to the hand-written tag + payload store chain
+        // and binds `x` as an enum record value for dot reads. Every other
+        // occurrence of a declared enum name followed by `.` is loud.
+        const t_enum = trim(effective_line);
+        if (assignmentLiteralRhs(t_enum)) |asn| {
+            if (parseEnumConstruction(asn.rhs)) |ctor0| {
+                // Vec/struct/string sugar keeps its own `base.member(...)` surface.
+                if (isEnumCtorSurface(ctx, ctor0)) {
+                    const ctor = ctor0;
+                    var snippet = std.array_list.Managed(u8).init(allocator);
+                    lowerEnumConstruction(allocator, &snippet, asn.rhs,
+                        leadingWhitespace(effective_line), asn.name, ctx) catch |err| {
+                        if (isOwnEnumError(err)) {
+                            const nm = switch (err) {
+                                error.EnumVariantUnknown, error.EnumPayloadArity,
+                                error.EnumPayloadTypeMismatch => ctor.variant_name,
+                                else => ctor.enum_name,
+                            };
+                            return failNamed(ctx, line_no, enumErrorMessage(err), nm, err);
+                        }
+                        if (err == error.BadTernary)
+                            return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
+                        return fail(ctx, line_no, "enum payload expression boundary (float/unknown form)", err);
+                    };
+                    var eit = std.mem.splitScalar(u8, snippet.items, '\n');
+                    while (eit.next()) |gl| {
+                        if (gl.len == 0) continue;
+                        try nodes.append(.{ .generated = gl });
+                    }
+                    const scope = &ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1];
+                    try scope.values.append(allocator, .{ .name = asn.name, .type_name = ctor.enum_name });
+                    idx.* += 1;
+                    continue;
+                }
+            }
+        }
+        if (hasBadEnumConstructionSurface(t_enum, ctx)) {
+            const nm = if (parseEnumConstruction(t_enum)) |c| c.enum_name else t_enum;
+            return failNamed(ctx, line_no, enumErrorMessage(error.EnumConstructionBadContext), nm, error.EnumConstructionBadContext);
         }
 
         // Segment 27: a whole-RHS Vec method call (or a bare `v.set(...)`)
@@ -4770,7 +5316,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v14";
+pub const expander_version = "sa2-expand-v15";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -4851,6 +5397,8 @@ pub fn expandSourceWithImports(
     // Segment 31: file-wide function/variable table, built before the parse
     // so a call may resolve to a function declared later in the source.
     try prescanFunctionsAndVars(a, &ctx, lines_list.items);
+    // Segment 38: a construction may only name an enum provable at that site.
+    try prescanEnumNames(a, &ctx, lines_list.items);
     var idx: usize = 0;
     const nodes = parseBlock(a, lines_list.items, &idx, &ctx, false) catch |err| {
         if (diag) |d| {
@@ -8706,4 +9254,189 @@ test "segment36: a non-vtable borrow does not make a provable fnptr" {
             "    fp = load t+0 as ptr\n" ++
             "    r = fp(1 as i64)\n" ++
             "    return r\n"));
+}
+
+test "segment38: enum declaration emits nothing and one-payload construction matches hand-written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum Shape {\n" ++
+        "    Circle(r: i64),\n" ++
+        "    Square(s: i64),\n" ++
+        "}\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = Shape.Square(6)\n" ++
+        "    return v\n");
+    try std.testing.expectEqualStrings(
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    v = stack_alloc 16\n" ++
+            "    store v+0, 1 as i64\n" ++
+            "    store v+8, 6 as i64\n" ++
+            "    return v\n" ++ "\n",
+        got,
+    );
+}
+
+test "segment38: tag is the declaration index of the variant" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E {\n" ++
+        "    A(x: i64),\n" ++
+        "    B(x: i64),\n" ++
+        "}\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.B(3)\n" ++
+        "    return v\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "store v+0, 1 as i64\n") != null);
+}
+
+test "segment38: unused wide slots get a deterministic zero store" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E {\n" ++
+        "    A(x: i64),\n" ++
+        "    B(x: i64, p: ptr),\n" ++
+        "}\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.A(5)\n" ++
+        "    return v\n");
+    try std.testing.expectEqualStrings(
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    v = stack_alloc 24\n" ++
+            "    store v+0, 0 as i64\n" ++
+            "    store v+8, 5 as i64\n" ++
+            "    store v+16, 0 as i64\n" ++
+            "    return v\n" ++ "\n",
+        got,
+    );
+}
+
+test "segment38: tag and payload reads go through struct dot-access lowering" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E {\n" ++
+        "    A(x: i64),\n" ++
+        "    B(x: i64, p: ptr),\n" ++
+        "}\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.B(6, mem)\n" ++
+        "    t = v.tag\n" ++
+        "    x = v.x\n" ++
+        "    p = v.p\n" ++
+        "    return t\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    v = stack_alloc 24\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store v+16, mem as ptr\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    t = load v+0 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = load v+8 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p = load v+16 as ptr\n") != null);
+}
+
+test "segment38: never declared enum is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag = Diag{};
+    _ = expandSource(a,
+        "@main() -> i32:\nL_ENTRY:\n    v = Nope.A(1)\n    return v\n", &diag) catch |err| {
+        try std.testing.expectEqual(error.EnumUndeclared, err);
+        try std.testing.expectEqualStrings("Nope", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment38: unknown variant is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag = Diag{};
+    _ = expandSource(a,
+        "enum E { A(x: i64) }\n@main() -> i32:\nL_ENTRY:\n    v = E.B(1)\n    return v\n", &diag) catch |err| {
+        try std.testing.expectEqual(error.EnumVariantUnknown, err);
+        try std.testing.expectEqualStrings("B", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment38: wrong payload arity is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag = Diag{};
+    _ = expandSource(a,
+        "enum E { A(x: i64, p: ptr) }\n@main() -> i32:\nL_ENTRY:\n    v = E.A(1)\n    return v\n", &diag) catch |err| {
+        try std.testing.expectEqual(error.EnumPayloadArity, err);
+        try std.testing.expectEqualStrings("A", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment38: a declared-but-not-visible enum is refused as unprovable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag = Diag{};
+    _ = expandSource(a,
+        "@main() -> i32:\nL_ENTRY:\n    v = E.A(1)\n    return v\nenum E { A(x: i64) }\n", &diag) catch |err| {
+        try std.testing.expectEqual(error.EnumNotProvable, err);
+        try std.testing.expectEqualStrings("E", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment38: duplicate variant and unsupported payload type are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.EnumDuplicateVariant, expandForTest(a,
+        "enum E { A(x: i64), A(y: i64) }\n@main() -> i32:\nL_ENTRY:\n    return 0\n"));
+    try std.testing.expectError(error.EnumPayloadTypeUnsupported, expandForTest(a,
+        "enum E { A(x: i32) }\n@main() -> i32:\nL_ENTRY:\n    return 0\n"));
+}
+
+test "segment38: construction is only released as a whole assignment RHS" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.EnumConstructionBadContext, expandForTest(a,
+        "enum E { A(x: i64) }\n@main() -> i32:\nL_ENTRY:\n    v = call @f(E.A(1))\n    return v\n"));
+}
+
+test "segment38: ordinary struct ptr field read stays unreleased" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.StructFieldTypeUnsupported, expandForTest(a,
+        "struct P { p: ptr }\n@main() -> i32:\nL_ENTRY:\n    s = P { p: 0 }\n    q = s.p\n    return q\n"));
+}
+
+test "segment38: expansion is deterministic and version is v15" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "enum E { A(x: i64), B(x: i64, p: ptr) }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.B(3, mem)\n" ++
+        "    t = v.tag\n" ++
+        "    return t\n";
+    try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
+    try std.testing.expectEqualStrings("sa2-expand-v15", expander_version);
 }

@@ -1,0 +1,15 @@
+// Segment 38 positive 2: i64 + ptr payload; tag and all payload reads.
+// Expected exit code: 7 (payload 6 + Square tag 1).
+enum Shape {
+    Circle(r: i64),
+    Square(s: i64, p: ptr),
+}
+@main() -> i32:
+L_ENTRY:
+    v = Shape.Square(6, 0)
+    t = v.tag
+    s = v.s
+    p = v.p
+    !p
+    r = s + t
+    return r

@@ -2263,6 +2263,118 @@ fnptr、裸 fnptr 调用）均 rc=1、具名错误 + 函数名 + 源行号；`@s
 三正例被 v13 拒绝、无新形态全量对照。展开器单测新增 15 例 `segment36`。
 覆盖率按 §44 纪律不因作者输入形态变化而调整探底语料。
 
+## 117. 第 38 段：枚举声明与变体构造（enum / match / Result 三件套，2026-12-03 批准）
+
+本段只加**窄形态**枚举：一个名字 + 一组变体，变体可带具名 payload 字段。
+不做 match、不做 Result、不做类型推导，也不改展开器以外的 SA 管线。
+只有能在源码处静态证明的声明、变体和个数被放行；其余一律具名响亮拒绝。
+落点仅 `src/sa2/expand.zig`（版本 v14 → v15）、本文件 §117–121、
+`accept_enum.sh` / `examples/enum/*` / `compare/*.seg38.expanded.sa`，
+以及 12 份带全量语料扫描的旧 accept 脚本的新形态排除项。
+
+## 118. 拼写与声明纪律
+
+声明（零输出字节，块作用域，与 struct 同规则）：
+
+```
+enum Shape {
+    Circle(r: i64),
+    Square(s: i64, p: ptr),
+}
+```
+
+- 字段名 `name: type`；类型只放行 `i64` / `ptr`，各占一个 8 字节槽。
+  其他类型（含 `i32` / `u64` / 未声明名）报 `EnumPayloadTypeUnsupported`。
+- 变体顺序即 tag 值：首变体 0，依次 +1。重复变体名报 `EnumDuplicateVariant`。
+- 同名字段跨变体只有在**槽位与类型完全一致**时才允许（如两变体都有
+  `x: i64` @+8），因为此时点读的偏移唯一；槽位/类型冲突报
+  `EnumDuplicateField`。空枚举报 `EnumNoVariants`；同作用域重名（含与
+  struct 撞名）报 `EnumRedefinition`。
+- `enum` 只能出现在声明位置；任何其他位置报 `EnumNotDecl`。注释与字符串
+  中的 `enum` 不触发规则。
+
+构造只有一种放行面：整条赋值 RHS，拼作 `x = NAME.Variant(v, ...)`：
+
+```
+    v = Shape.Square(6, 0)
+```
+
+参数个数必须与变体 payload 字段数完全一致（`EnumPayloadArity`）；
+`as i64` / `as ptr` 与槽位类型一致时擦除，其余类型、字符串、嵌套字面量
+报 `EnumPayloadTypeMismatch`。其他上下文（条件、调用实参、混合表达式等）
+报 `EnumConstructionBadContext`。构造名在文件内可证明才可下降（§120）。
+
+## 119. 布局契约与 SA / SLA 既有约定的冲突登记（待主会话裁定）
+
+**本段使用的显式契约**（来自工作项原文，未自行改动）：
+
+- 槽 0：`i64` tag，值 = 变体在声明中的序号（不是域内语义常量）。
+- payload 槽紧随槽 0，位于 +8、+16、…；每槽 8 字节。
+- 记录宽度 = `1 + 最宽变体的 payload 数` 个槽，即 `8 * (1 + max_payload)` 字节。
+- 未使用的尾部槽显式写 `0 as i64`，不留未初始化字节。
+
+**既有约定对照**：
+
+| 出处 | tag | payload 起点 | tag 取值 | 记录宽度 |
+|---|---|---|---|---|
+| 本工作项契约 | `i64` @+0 | 紧随槽 0（+8） | 声明序号 0,1,… | `1 + 最宽 payload` 槽 |
+| SA rosetta `43_tagged_union`（`demos/rosetta/43_tagged_union/main.sa:6-9,39-40`） | `u32` @+0 | +4，`i32` | 作者手写 0/1（此例恰与序号相同） | 8 字节（4+4） |
+| SLA/SA `IpAddr`（`sa_std/net/ip.sla:63-67`；`sa_std/net/socket/net.sal:131-134`；`sa_std/net/socket/net.sa:2820,2838`） | `u64` @+0 | +8（嵌套结构） | 语义常量 4/6（对齐 Rust `IpAddr`） | 24 字节（tag+2 槽） |
+
+**冲突（不自行选边）**：tag 的位宽/类型（i64 vs u32/u64）、payload 起点
+（+8 vs +4）、tag 取值语义（声明序号 vs 域内常量）三处与既有 SA/SLA 写法
+不一致；只有 SLA 的 +8 起点和 rosetta/AddrParseError 的序号取值与本契约
+局部相同。本段按工作项**明文契约**落地，没有 invent 第三种约定，也没有
+改写任何既有 SA/SLA 记录；上述不一致在此挂起，**等主会话裁定**是否需要
+把 SA2 枚举统一到既有约定。裁定前不得把本布局当成 SA/SLA 互操作格式。
+
+## 120. 下降规则：tag 常量 + 逐槽 payload 存储，读取复用 struct 点访问
+
+构造 `v = Shape.Square(6, 0)` 在宽度 3 的枚举上逐字节下降为：
+
+```
+    v = stack_alloc 24
+    store v+0, 1 as i64
+    store v+8, 6 as i64
+    store v+16, 0 as ptr
+```
+
+tag 与 payload 在一条链里按槽序输出；payload 值复用现有 phase-3/4/5/6
+表达式层，不解析所有权、不造与语义无关的新临时。
+
+读取：`v.tag` / `v.x` / `v.p` 全部走**现有 struct 点访问下降**
+（`lowerStructFieldRead`），分别得到 `load v+0 as i64` /
+`load v+8 as i64` / `load v+16 as ptr`。为此枚举声明时向当前 struct 作用域
+登记一张合成记录：`tag: i64 @0` + 各 payload 字段及其槽偏移。
+"读 tag 的最小额外糖"就是这张合成记录里的 `tag` 字段——不新增 lowering
+规则、不新增 SA 指令。`ptr` 槽的读只在合成枚举记录上放行（输出与手写
+`load ... as ptr` 逐字节一致）；普通 struct 的 `ptr` 字段仍在声明处
+`StructFieldTypeUnsupported` 拒绝，行为未变（§120 单测覆盖）。
+
+构造完毕后把 LHS 登记为该枚举记录的一个值绑定，供同一块及嵌套块点读；
+不跨函数推导，不按值反推类型。
+
+## 121. 负例、验收、版本与登记
+
+四个必需负例（均 rc=1、具名错误 + 名字 + 源行号）：
+
+| 负例 | 错误名 / 名字 |
+|---|---|
+| 构造从未声明的枚举 `v = Nope.A(1)` | `EnumUndeclared` / `Nope` |
+| 变体不属于该枚举 `v = E.B(1)` | `EnumVariantUnknown` / `B` |
+| payload 个数错误 `enum E { A(x: i64, p: ptr) }` + `E.A(1)` | `EnumPayloadArity` / `A` |
+| 枚举声明在站点不可见（本块更晚声明 / 已出作用域） | `EnumNotProvable` / `E` |
+
+单测另覆盖：tag=声明序号、窄变体补零、tag/i64/ptr 三种点读逐字节、
+重复变体、不支持的 payload 类型、非赋值 RHS 构造、普通 struct ptr 字段
+不受影响、重复展开确定性、版本号。
+
+`expander_version` 升到 `sa2-expand-v15`。`accept_enum.sh`：三正例与手写
+SA oracle 逐字节相同、`sa check` ok、`build-exe` 退出码 7/7/36；三正例被
+v14 拒绝；四负例逐名拒绝；148 份无新形态语料 v14/v15 逐字节一致、
+9 份同形拒绝。`zig test src/sa2/expand.zig` 237/237（225 基线 + 12 新增
+`segment38`）。覆盖率按 §44 纪律不因作者输入形态变化调整探底语料。
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）
