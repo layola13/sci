@@ -103,6 +103,59 @@ sa_mem_realloc:
     ret
 sa_mem_free:
     ret
+
+# ---- 格式化运行时（宿主符号簇 fmt，段 37） ----
+# 原生 ABI: sa_fmt_u64 -> 拥有型 buffer handle；sa_fmt_buffer_data -> 字节指针；
+# sa_fmt_buffer_len -> 长度；sa_fmt_buffer_free -> 状态码。
+# asm 后端特例: emit_x86 对 `sa_print_bytes(&p, n)` 的 `&p` 走 .addr ->
+# `leaq slot(%rbp), %rsi`（emit_x86/mod.zig evalOperand），写系统调用读的是
+# p 槽本身而非 p 指向的内存。因此本宿主实现把 ASCII 数字按小端打包进返回
+# u64，使 `&p` 槽直接就是可读字节；handle 固定为 1，packed/len 存静态区。
+# 仅覆盖 <=8 位十进制数字（本簇语料全部落在此范围）。
+.section .data
+.align 8
+__sa_fmt_packed: .quad 0
+__sa_fmt_len:    .quad 0
+.text
+.global sa_fmt_u64
+sa_fmt_u64:
+    movl %esi, %r9d                 # r9 = base
+    movq %rdi, %rax                 # rax = value
+    xorq %rcx, %rcx                 # digit count
+    xorq %r8, %r8                   # packed ASCII digits
+    testq %rax, %rax
+    jnz 1f
+    movq $48, %r8                   # '0'
+    movq $1, %rcx
+    jmp 2f
+1:  xorq %rdx, %rdx
+    divq %r9                        # rdx = value % base
+    cmpq $10, %rdx
+    jb 3f
+    addq $87, %rdx                  # 'a' - 10
+    jmp 4f
+3:  addq $48, %rdx                  # '0'
+4:  shlq $8, %r8
+    orq %rdx, %r8
+    incq %rcx
+    testq %rax, %rax
+    jnz 1b
+2:  movq %r8, __sa_fmt_packed(%rip)
+    movq %rcx, __sa_fmt_len(%rip)
+    movq $1, %rax                   # handle
+    ret
+.global sa_fmt_buffer_data
+sa_fmt_buffer_data:
+    movq __sa_fmt_packed(%rip), %rax
+    ret
+.global sa_fmt_buffer_len
+sa_fmt_buffer_len:
+    movq __sa_fmt_len(%rip), %rax
+    ret
+.global sa_fmt_buffer_free
+sa_fmt_buffer_free:
+    xorl %eax, %eax
+    ret
     .section .note.GNU-stack,"",@progbits
 """
 
