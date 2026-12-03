@@ -1,0 +1,30 @@
+// Segment 42: zero-footprint pair. Only the contract lines differ between
+// with.sa2 and without.sa2; the rest (including these comments) is identical.
+// Shape requires area(i64)->i64 and tag()->i64. P supplies area from a
+// struct-block method and tag from a hand-written top-level function.
+trait Shape {
+    fn area(self, k: i64) -> i64
+    fn tag(self) -> i64
+}
+struct P {
+    x: i64,
+    fn area(self: P, k: i64) -> i64:
+        v = self.x
+        t = v * k
+        !self
+        return t
+}
+@sa_P_tag(self: ptr) -> i64:
+L_ENTRY:
+    r = load self+0 as i64
+    !self
+    return r
+impl Shape for P
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 6 }
+    let q = P { x: 5 }
+    a = p.area(7)
+    t = call @sa_P_tag(q)
+    s = a + t
+    return s

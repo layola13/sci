@@ -2638,6 +2638,75 @@ struct P {
   `compare/c10_method.sugar.sa2`）；其余既有断言零新增失败。
 - 本段只扩作者输入形态，不改生成 SA 的协议行；按 §44 纪律覆盖率不调整。
 
+## 137. 第 42 段：trait 契约（checked，零足迹，2026-12-04）
+
+trait **只是一纸具名契约**，全部核对发生在展开期，运行时不留任何痕迹。
+它不装代码：无泛型约束、无 trait 对象 / vtable、无默认方法实现。默认实现
+即使可以纯下降，也只能写进成果文件登记提议，本段不动手做。
+
+## 138. 拼写：trait 声明与 impl
+
+trait 声明是多行块（与 struct / enum 同属声明位），声明行本身零字节输出：
+
+```
+trait Shape {
+    fn area(self, k: i64) -> i64
+    fn tag(self) -> i64
+}
+impl Shape for P
+```
+
+- 签名行写作 `fn NAME(self[, param: type, ...]) -> RET`，**不带行尾 `:`**
+  （那是实现头，会被文件级函数预扫描当作真正的函数）。第一参数必须是
+  裸 `self`；接收者类型由 `impl` 的目标给出，所以契约只约束「非 self 参数
+  类型序列」与「返回类型 token」。写 `self: P` 是 `TraitSigSelfTyped`。
+- `impl TRAIT for TYPE` 是单行声明，把具名契约关联到一个**已声明**的
+  struct 或 enum。impl 行同样零字节输出。
+- trait 块内方法名重复 → `TraitSigDuplicate`；trait 名重复 →
+  `TraitDuplicate`；缺 `}` / 拼写不对 → `TraitMalformed` /
+  `TraitSigMalformed`；`trait` / `impl` 出现在非声明位 → `TraitNotDecl` /
+  `ImplNotStatement`；impl 多词或少词 → `ImplMalformed`。
+
+## 139. 核对规则：类型拥有的方法必须覆盖每个签名
+
+核对在整份源文件解析**之后**做一次全文件遍历，因此契约可以出现在它所
+命名的类型 / 方法之前或之后，且绝不影响已生成的 `nodes`：
+
+1. `impl` 的 trait 名必须已声明 → 否则 `TraitUndeclared`。
+2. `impl` 的目标必须是已声明的 struct / enum → 否则 `ImplTypeUndeclared`。
+3. 同一类型对同一 trait 不得重复 impl → 否则 `ImplDuplicate`。
+4. 对 trait 的每条签名，在目标类型的方法表中找同名方法。两个来源都算：
+   - 第 41 段 struct 块内方法（`ctx.method_defs`，`sa_<Type>_<method>`）；
+   - 手写的关联顶层函数 `sa_<Type>_<method>`（文件预扫描捕获其签名）。
+   两者在 seg41 已通过 `StructMethodNameCollision` 互斥，不会重复计数。
+   Vec 的 `sa_vec_*` 辅助函数因没有名为 `vec` 的声明类型，永不被当作关联
+   方法。
+5. 比较时跳过实现侧第一个 `self` 参数：非 self 参数类型 token 序列逐字
+   相等且返回 token 逐字相等才算覆盖。缺失 → `ImplMissingMethod`，不符 →
+   `ImplSignatureMismatch`；两者都把涉事方法名写进诊断的 `name '...'` 里
+   （多个用 `, ` 连接）。
+
+## 140. 零足迹：契约只增加检查
+
+trait / impl 行不进 `Node` 流，不改任何作用域、常量预扫描或自动 `!` 状态；
+全文件核对只读不写。故同一源文件「带 trait+impl」与「把 trait 与 impl
+全部删掉」两份展开产物**逐字节一致**。本段以
+`examples/trait/with.sa2` / `without.sa2` 作对拍例，两边的
+`.expanded.sa` 已落盘，验收脚本逐字节比较并要求 `sa check` ok、`sa run`
+退出码同为 47。
+
+## 141. 验收、版本与登记
+
+- `expander_version` 升到 `sa2-expand-v19`。
+- `accept_trait.sh`：一对零足迹正例、五条具名负例（未声明 trait、未声明
+  类型、缺方法、签名不符、重复 impl，均含名字 + 行号）、全量无 trait
+  形态语料 v18/v19 逐字节一致（162 份可展开 + 9 份同形拒绝）。
+- `zig test src/sa2/expand.zig` 275/275（265 基线 + 10 新增 `segment42`）。
+- 16 个含全量语料对照的既有 accept 脚本各追加一条新形态排除项
+  （`examples/trait/*`）；其余既有断言零新增失败。
+- 覆盖率按 §44 纪律不因作者输入形态变化调整：13,406 / 41,998 = 31.92%，
+  0 行 / 0 pt。
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）

@@ -1,0 +1,29 @@
+// Segment 42: zero-footprint pair. Only the contract lines differ between
+// with.sa2 and without.sa2; the rest (including these comments) is identical.
+// Shape requires area(i64)->i64 and tag()->i64. P supplies area from a
+// struct-block method and tag from a hand-written top-level function.
+@sa_P_area(self: ptr, k: i64) -> i64:
+L_ENTRY:
+    v = load self+0 as i64
+    __sa2_e_0 = mul v, k
+    t = __sa2_e_0
+    !self
+    return t
+@sa_P_tag(self: ptr) -> i64:
+L_ENTRY:
+    r = load self+0 as i64
+    !self
+    return r
+@main() -> i32:
+L_ENTRY:
+    p = stack_alloc 8
+    store p+0, 6 as i64
+    q = stack_alloc 8
+    store q+0, 5 as i64
+    a = call @sa_P_area(p, 7)
+    t = call @sa_P_tag(q)
+    __sa2_e_1 = add a, t
+    s = __sa2_e_1
+    !a
+    return s
+

@@ -101,6 +101,15 @@
 //! Result function, on a non-Result binding, and a mismatched Ok/Err payload
 //! are loud, named boundaries. No generics, no inference. See §127-131.
 //!
+//! Phase 16 (segment 42) adds trait contracts. `trait NAME { fn sig ... }`
+//! is a named, zero-byte contract; `impl TRAIT for TYPE` checks *at expansion
+//! time* that the type's methods cover every signature — struct-block methods
+//! (segment 41) plus associated top-level `sa_<Type>_<method>` functions. A
+//! missing or mismatched method is a loud, named, line-numbered boundary that
+//! prints the offending method names. The contract emits no code: with and
+//! without trait/impl the expansion is byte-for-byte identical. No generics,
+//! no trait objects/vtables, no default method bodies. See §137-141.
+//!
 //! Phase 11 (segment 33) adds fixed-length buffer declarations and index
 //! access: `buf NAME TYPE LEN` binds a source-declared buffer and lowers to
 //! `stack_alloc` plus deterministic per-slot zero stores; the explicit `raw`
@@ -228,6 +237,73 @@ const FnptrScope = struct {
     vtable: std.ArrayListUnmanaged([]const u8) = .empty,
 };
 
+// ---- Segment 42: trait contracts (checked, zero footprint) ---------------
+//
+// A trait is a named list of method signatures only — no bodies, no defaults,
+// no generics, no dispatch. `impl TRAIT for TYPE` is a checked promise that
+// TYPE provides every signature. Nothing here emits a byte: the contract is
+// a pure expansion-time check over the method table already built by segment
+// 41 (struct-block methods) plus hand-written top-level `sa_<Type>_<method>`
+// functions captured by a file prescan.
+
+/// One signature line inside a trait block:
+/// `fn NAME(self[, param: type, ...]) -> RET`. The receiver is written bare
+/// (`self`) because the implementing type comes from the `impl` target; the
+/// signature constrains only the non-self parameter types and the return type.
+const TraitSig = struct {
+    name: []const u8,
+    param_types: [][]const u8,
+    ret: []const u8,
+    line_no: usize,
+};
+
+const TraitDecl = struct {
+    name: []const u8,
+    methods: []TraitSig,
+    line_no: usize,
+};
+
+const ImplDecl = struct {
+    trait_name: []const u8,
+    type_name: []const u8,
+    line_no: usize,
+    checked: bool = false,
+};
+
+/// A hand-written top-level function whose name starts with `sa_`. Its full
+/// parameter list is kept; association with a type is decided later by the
+/// `sa_<Type>_<method>` prefix and the set of declared type names.
+const SaFunc = struct {
+    name: []const u8,
+    param_types: [][]const u8, // all parameters, including `self`
+    ret: []const u8,
+};
+
+/// Extract just the type token of each `name: type` parameter in a comma
+/// list. A leading comma (struct method `params_tail`, e.g. `, k: i64`) is
+/// skipped because empty segments are ignored. Used by trait signatures,
+/// struct methods and associated top-level functions so all three compare
+/// shapes the same way.
+fn paramTypesFromList(allocator: std.mem.Allocator, params: []const u8) ![][]const u8 {
+    var out = std.array_list.Managed([]const u8).init(allocator);
+    var it = std.mem.splitScalar(u8, params, ',');
+    while (it.next()) |part| {
+        const p = trim(part);
+        if (p.len == 0) continue;
+        const colon = std.mem.indexOfScalar(u8, p, ':') orelse return error.ParamMalformed;
+        const ty = trim(p[colon + 1 ..]);
+        if (ty.len == 0) return error.ParamMalformed;
+        try out.append(ty);
+    }
+    return try out.toOwnedSlice();
+}
+
+fn sameTypes(a: []const []const u8, b: []const []const u8) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| if (!std.mem.eql(u8, x, y)) return false;
+    return true;
+}
+
 const Ctx = struct {
     line_no: usize = 0,
     msg: []const u8 = "",
@@ -279,6 +355,15 @@ const Ctx = struct {
     // is a file-wide table entry (so a call resolves to a method declared in
     // an earlier struct block) and lowers to one ordinary top-level function.
     method_defs: std.ArrayListUnmanaged(StructMethodDef) = .empty,
+    // Segment 42: file-wide contract tables. Trait/impl declarations emit no
+    // bytes; the impls are checked once after the whole source is parsed so a
+    // contract may precede or follow the type/methods it names. `all_type_names`
+    // records every struct/enum declaration (regardless of lexical scope) and
+    // `sa_funcs` captures hand-written top-level `sa_*` signatures.
+    trait_decls: std.ArrayListUnmanaged(TraitDecl) = .empty,
+    impl_decls: std.ArrayListUnmanaged(ImplDecl) = .empty,
+    all_type_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    sa_funcs: std.ArrayListUnmanaged(SaFunc) = .empty,
     // Segment 39: deterministic temp-name allocator for match tag/eq temps.
     match_counter: usize = 0,
     // Segment 40: a function header may declare `-> Result(<ty>):`. The payload
@@ -2144,6 +2229,14 @@ fn parseStructDecl(
         });
     }
     try scope.decls.append(allocator, decl);
+    // Segment 42: file-wide type registry for `impl` targets. Lexical scopes
+    // are popped after parsing, so this list survives for the final check.
+    var type_known = false;
+    for (ctx.all_type_names.items) |n| if (std.mem.eql(u8, n, decl.name)) {
+        type_known = true;
+        break;
+    };
+    if (!type_known) try ctx.all_type_names.append(allocator, decl.name);
 }
 
 /// Emit one registered method as an ordinary top-level function at the point
@@ -2869,6 +2962,14 @@ fn parseEnumDecl(
         .variants = try variants.toOwnedSlice(),
         .width = width,
     });
+    // Segment 42: enums are legal `impl` targets too; register the name in
+    // the file-wide type table alongside struct declarations.
+    var enum_type_known = false;
+    for (ctx.all_type_names.items) |n| if (std.mem.eql(u8, n, name)) {
+        enum_type_known = true;
+        break;
+    };
+    if (!enum_type_known) try ctx.all_type_names.append(allocator, name);
     if (ctx.struct_scopes.items.len > 0) {
         try ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1].decls.append(allocator, .{
             .name = name,
@@ -5232,6 +5333,288 @@ fn parseLoop(
     } };
 }
 
+// ---- Segment 42: trait contracts ----------------------------------------
+
+fn isTraitKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "trait")) return false;
+    return t.len == 5 or t[5] == ' ' or t[5] == '\t';
+}
+
+fn isImplKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "impl")) return false;
+    return t.len == 4 or t[4] == ' ' or t[4] == '\t';
+}
+
+/// Whole-word keyword outside declaration position (quote/comment aware).
+fn containsWordToken(s: []const u8, word: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and i + word.len <= s.len and std.mem.eql(u8, s[i .. i + word.len], word)) {
+            const before_ok = i == 0 or
+                !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '@');
+            const after_ok = i + word.len == s.len or
+                !(std.ascii.isAlphanumeric(s[i + word.len]) or s[i + word.len] == '_');
+            if (before_ok and after_ok) return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn traitErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.TraitMalformed => "malformed trait declaration (expected `trait NAME { ... }` with one signature per line)",
+        error.TraitDuplicate => "trait declared more than once with the same name",
+        error.TraitSigMalformed => "malformed trait signature (expected `fn NAME(self[, p: type, ...]) -> RET`)",
+        error.TraitSigSelfTyped => "trait signature receiver must be bare `self`; its type is the impl target",
+        error.TraitSigDuplicate => "duplicate method name inside a trait declaration",
+        error.TraitNotDecl => "trait is only allowed as a declaration at line start (SA2-DESIGN.md §137)",
+        error.TraitUndeclared => "impl names a trait that was never declared",
+        error.ImplMissingMethod => "impl is missing one or more trait methods (names printed in the diagnostic)",
+        error.ImplSignatureMismatch => "impl method parameter/return shape differs from the trait (names printed in the diagnostic)",
+        else => "trait contract boundary (SA2-DESIGN.md §137-141)",
+    };
+}
+
+fn implErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.ImplMalformed => "malformed impl (expected `impl TRAIT for TYPE`)",
+        error.ImplTypeUndeclared => "impl names a type not declared as a struct or enum",
+        error.ImplDuplicate => "duplicate impl: the same type already implements this trait",
+        error.ImplNotStatement => "impl is only allowed as a declaration at line start (SA2-DESIGN.md §138)",
+        else => "impl boundary (SA2-DESIGN.md §137-141)",
+    };
+}
+
+/// Parse one signature line inside a trait block:
+/// `fn NAME(self[, p: type, ...]) -> RET` (no trailing `:` — that is an
+/// implementation header, which would be picked up by the file-wide function
+/// prescan). The receiver must be bare `self`; only the non-self parameter
+/// types and the return token are remembered for comparison.
+fn parseTraitSignature(allocator: std.mem.Allocator, line_in: []const u8) !TraitSig {
+    var line = trim(line_in);
+    if (std.mem.indexOf(u8, line, "//")) |c| line = trim(line[0..c]);
+    if (!std.mem.startsWith(u8, line, "fn ")) return error.TraitSigMalformed;
+    const rest = line[3..];
+    const open = std.mem.indexOfScalar(u8, rest, '(') orelse return error.TraitSigMalformed;
+    const name = trim(rest[0..open]);
+    if (!isIdentifier(name)) return error.TraitSigMalformed;
+    const close = std.mem.lastIndexOfScalar(u8, rest, ')') orelse return error.TraitSigMalformed;
+    if (close < open) return error.TraitSigMalformed;
+    const params = rest[open + 1 .. close];
+    const tail = trim(rest[close + 1 ..]);
+    const arrow = std.mem.indexOf(u8, tail, "->") orelse return error.TraitSigMalformed;
+    const ret = trim(tail[arrow + 2 ..]);
+    if (ret.len == 0) return error.TraitSigMalformed;
+    for (ret) |c| if (std.ascii.isWhitespace(c) or c == ',') return error.TraitSigMalformed;
+    const first_comma = std.mem.indexOfScalar(u8, params, ',');
+    const self_param = trim(params[0 .. first_comma orelse params.len]);
+    if (!std.mem.eql(u8, self_param, "self")) return error.TraitSigSelfTyped;
+    const tail_params = if (first_comma) |c| params[c + 1 ..] else "";
+    if (tail_params.len != 0) {
+        var it = std.mem.splitScalar(u8, tail_params, ',');
+        while (it.next()) |part| {
+            const p = trim(part);
+            if (p.len == 0 or std.mem.indexOfScalar(u8, p, ':') == null)
+                return error.TraitSigMalformed;
+        }
+    }
+    return .{
+        .name = name,
+        .param_types = try paramTypesFromList(allocator, tail_params),
+        .ret = ret,
+        .line_no = 0,
+    };
+}
+
+/// Consume `trait NAME { ... }`. The declaration block emits nothing; each
+/// signature is registered on a file-wide trait table. `idx` finishes on the
+/// closing `}` line; the caller advances past it.
+fn parseTraitDecl(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    idx: *usize,
+    ctx: *Ctx,
+) !void {
+    const t = trim(lines[idx.*]);
+    var p = skipStructSpace(t, 5); // past the `trait` keyword
+    const name_end = structWordEnd(t, p);
+    if (name_end == p) return error.TraitMalformed;
+    const name = t[p..name_end];
+    if (!isIdentifier(name)) return error.TraitMalformed;
+    p = skipStructSpace(t, name_end);
+    if (p >= t.len or t[p] != '{') return error.TraitMalformed;
+
+    var methods = std.array_list.Managed(TraitSig).init(allocator);
+    var li = idx.* + 1;
+    while (li < lines.len) {
+        const lt = trim(lines[li]);
+        if (lt.len == 0 or std.mem.startsWith(u8, lt, "//")) {
+            li += 1;
+            continue;
+        }
+        if (lt[0] == '}') break;
+        var sig = try parseTraitSignature(allocator, lines[li]);
+        sig.line_no = li + 1;
+        for (methods.items) |m| {
+            if (std.mem.eql(u8, m.name, sig.name)) return error.TraitSigDuplicate;
+        }
+        try methods.append(sig);
+        li += 1;
+    }
+    if (li >= lines.len) return error.TraitMalformed;
+    for (ctx.trait_decls.items) |d| {
+        if (std.mem.eql(u8, d.name, name)) return error.TraitDuplicate;
+    }
+    try ctx.trait_decls.append(allocator, .{
+        .name = name,
+        .methods = try methods.toOwnedSlice(),
+        .line_no = idx.* + 1,
+    });
+    idx.* = li;
+}
+
+/// Consume `impl TRAIT for TYPE`. The line emits nothing; it is checked later
+/// in a whole-file pass so a contract may appear before the type it names.
+fn parseImplDecl(
+    allocator: std.mem.Allocator,
+    line_in: []const u8,
+    line_no: usize,
+    ctx: *Ctx,
+) !void {
+    var line = trim(line_in);
+    if (std.mem.indexOf(u8, line, "//")) |c| line = trim(line[0..c]);
+    var it = std.mem.tokenizeAny(u8, line, " \t");
+    _ = it.next() orelse return error.ImplMalformed; // `impl`
+    const trait_name = it.next() orelse return error.ImplMalformed;
+    const kw = it.next() orelse return error.ImplMalformed;
+    if (!std.mem.eql(u8, kw, "for")) return error.ImplMalformed;
+    const type_name = it.next() orelse return error.ImplMalformed;
+    if (it.next() != null) return error.ImplMalformed;
+    if (!isIdentifier(trait_name) or !isIdentifier(type_name)) return error.ImplMalformed;
+    try ctx.impl_decls.append(allocator, .{
+        .trait_name = trait_name,
+        .type_name = type_name,
+        .line_no = line_no,
+    });
+}
+
+/// Register every hand-written top-level `sa_*` function signature. The
+/// `sa_<Type>_<method>` prefix is interpreted against the set of declared
+/// type names only during the final check (Vec's `sa_vec_*` helpers are not
+/// declarations of a type called `vec`, so they are never associated).
+fn prescanSaFuncs(allocator: std.mem.Allocator, ctx: *Ctx, lines: []const []const u8) !void {
+    for (lines) |line| {
+        const h = parseFuncHeader(line) orelse continue;
+        if (!std.mem.startsWith(u8, h.name, "sa_")) continue;
+        const open = std.mem.indexOfScalar(u8, h.body, '(') orelse continue;
+        const close = std.mem.indexOfScalarPos(u8, h.body, open + 1, ')') orelse continue;
+        const types = paramTypesFromList(allocator, h.body[open + 1 .. close]) catch continue;
+        const tail = h.body[close + 1 ..];
+        const arrow = std.mem.indexOf(u8, tail, "->") orelse continue;
+        var p = arrow + 2;
+        while (p < tail.len and (tail[p] == ' ' or tail[p] == '\t')) p += 1;
+        const end = std.mem.indexOfScalarPos(u8, tail, p, ':') orelse tail.len;
+        const ret = trim(tail[p..end]);
+        if (ret.len == 0) continue;
+        try ctx.sa_funcs.append(allocator, .{ .name = h.name, .param_types = types, .ret = ret });
+    }
+}
+
+fn findTrait(ctx: *const Ctx, name: []const u8) ?*const TraitDecl {
+    for (ctx.trait_decls.items) |*d| {
+        if (std.mem.eql(u8, d.name, name)) return d;
+    }
+    return null;
+}
+
+fn hasDeclaredType(ctx: *const Ctx, name: []const u8) bool {
+    for (ctx.all_type_names.items) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
+const MethodShape = struct {
+    param_types: []const []const u8,
+    ret: []const u8,
+};
+
+/// Find a method of `type_name` named `method_name`. Two sources, both of
+/// which the segment-41 lowering treats as ordinary top-level functions:
+/// struct-block method definitions, and hand-written `sa_<Type>_<method>`
+/// functions. The first parameter (`self`) is skipped on both sides so a
+/// trait signature never has to spell the implementing type.
+fn findMethodShape(allocator: std.mem.Allocator, ctx: *const Ctx, type_name: []const u8, method_name: []const u8) !?MethodShape {
+    for (ctx.method_defs.items) |d| {
+        if (std.mem.eql(u8, d.struct_name, type_name) and
+            std.mem.eql(u8, d.method_name, method_name))
+        {
+            return .{
+                .param_types = try paramTypesFromList(allocator, d.params_tail),
+                .ret = d.ret,
+            };
+        }
+    }
+    const lowered = try std.fmt.allocPrint(allocator, "sa_{s}_{s}", .{ type_name, method_name });
+    for (ctx.sa_funcs.items) |f| {
+        if (std.mem.eql(u8, f.name, lowered)) {
+            if (f.param_types.len == 0) return null; // a method must take a receiver
+            return .{ .param_types = f.param_types[1..], .ret = f.ret };
+        }
+    }
+    return null;
+}
+
+/// The whole-file contract check. All impls are verified after parsing so a
+/// trait/impl may appear before or after the type/methods it names, and so a
+/// contract can never influence a single emitted byte.
+fn checkTraitImpls(allocator: std.mem.Allocator, ctx: *Ctx) !void {
+    for (ctx.impl_decls.items) |*impl| {
+        if (impl.checked) continue;
+        const trait = findTrait(ctx, impl.trait_name) orelse
+            return failNamed(ctx, impl.line_no, traitErrorMessage(error.TraitUndeclared), impl.trait_name, error.TraitUndeclared);
+        if (!hasDeclaredType(ctx, impl.type_name))
+            return failNamed(ctx, impl.line_no, implErrorMessage(error.ImplTypeUndeclared), impl.type_name, error.ImplTypeUndeclared);
+        for (ctx.impl_decls.items) |*prev| {
+            if (prev == impl) break;
+            if (std.mem.eql(u8, prev.trait_name, impl.trait_name) and
+                std.mem.eql(u8, prev.type_name, impl.type_name))
+                return failNamed(ctx, impl.line_no, implErrorMessage(error.ImplDuplicate), impl.type_name, error.ImplDuplicate);
+        }
+
+        var missing = std.array_list.Managed([]const u8).init(allocator);
+        var mismatched = std.array_list.Managed([]const u8).init(allocator);
+        for (trait.methods) |sig| {
+            const shape = try findMethodShape(allocator, ctx, impl.type_name, sig.name);
+            if (shape == null) {
+                try missing.append(sig.name);
+            } else if (!sameTypes(shape.?.param_types, sig.param_types) or
+                !std.mem.eql(u8, shape.?.ret, sig.ret))
+            {
+                try mismatched.append(sig.name);
+            }
+        }
+        if (missing.items.len != 0) {
+            const names = try std.mem.join(allocator, ", ", missing.items);
+            return failNamed(ctx, impl.line_no, traitErrorMessage(error.ImplMissingMethod), names, error.ImplMissingMethod);
+        }
+        if (mismatched.items.len != 0) {
+            const names = try std.mem.join(allocator, ", ", mismatched.items);
+            return failNamed(ctx, impl.line_no, traitErrorMessage(error.ImplSignatureMismatch), names, error.ImplSignatureMismatch);
+        }
+        impl.checked = true;
+    }
+}
+
 /// Parse statements until a closing `}` (or EOF at top level).
 /// A line starting with `}` is returned to the caller without consuming it.
 fn parseBlock(
@@ -5449,6 +5832,27 @@ fn parseBlock(
             continue;
         } else if (containsEnumToken(t_eff)) {
             return fail(ctx, line_no, enumErrorMessage(error.EnumNotDecl), error.EnumNotDecl);
+        }
+
+        // Segment 42: trait contracts are pure declarations. Neither form
+        // emits a byte; impls are checked once after the whole file parses.
+        if (isTraitKeywordAt(t_eff)) {
+            parseTraitDecl(allocator, lines, idx, ctx) catch |err| {
+                return fail(ctx, line_no, traitErrorMessage(err), err);
+            };
+            idx.* += 1; // parseTraitDecl stops on the closing `}` line
+            continue;
+        } else if (containsWordToken(t_eff, "trait")) {
+            return fail(ctx, line_no, traitErrorMessage(error.TraitNotDecl), error.TraitNotDecl);
+        }
+        if (isImplKeywordAt(t_eff)) {
+            parseImplDecl(allocator, effective_line, line_no, ctx) catch |err| {
+                return fail(ctx, line_no, implErrorMessage(err), err);
+            };
+            idx.* += 1;
+            continue;
+        } else if (containsWordToken(t_eff, "impl")) {
+            return fail(ctx, line_no, implErrorMessage(error.ImplNotStatement), error.ImplNotStatement);
         }
 
         // Segment 27: `vec NAME ELEM` is a zero-byte declaration-position
@@ -6290,7 +6694,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v18";
+pub const expander_version = "sa2-expand-v19";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -6373,8 +6777,20 @@ pub fn expandSourceWithImports(
     try prescanFunctionsAndVars(a, &ctx, lines_list.items);
     // Segment 38: a construction may only name an enum provable at that site.
     try prescanEnumNames(a, &ctx, lines_list.items);
+    // Segment 42: hand-written `sa_*` top-level signatures, matched against
+    // declared type names during the final contract check.
+    try prescanSaFuncs(a, &ctx, lines_list.items);
     var idx: usize = 0;
     const nodes = parseBlock(a, lines_list.items, &idx, &ctx, false) catch |err| {
+        if (diag) |d| {
+            d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+            d.setName(ctx.msg_name);
+        }
+        return err;
+    };
+    // Segment 42: check every trait/impl after the whole source is parsed.
+    // This is a pure check — it emits nothing and cannot alter `nodes`.
+    checkTraitImpls(a, &ctx) catch |err| {
         if (diag) |d| {
             d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
             d.setName(ctx.msg_name);
@@ -10412,7 +10828,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -10613,7 +11029,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -10721,7 +11137,7 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
 }
 
 // ---- Segment 41: struct methods (C-style) -------------------------------
@@ -10875,5 +11291,157 @@ test "segment41: expansion is deterministic and version is v18" {
         "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
         "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
+}
+
+// ---- Segment 42: trait contracts (checked, zero-footprint) ---------------
+
+fn expectTraitErr(a: std.mem.Allocator, src: []const u8, err: anyerror) !void {
+    var diag = Diag{};
+    _ = expandSource(a, src, &diag) catch |e| {
+        try std.testing.expectEqual(err, e);
+        try std.testing.expect(diag.line_no > 0);
+        const needs_name = switch (err) {
+            error.TraitUndeclared, error.ImplTypeUndeclared, error.ImplMissingMethod,
+            error.ImplSignatureMismatch, error.ImplDuplicate => true,
+            else => false,
+        };
+        if (needs_name) try std.testing.expect(diag.name().len > 0);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment42: trait+impl expands byte-identically to the contract-free source" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const methods =
+        "struct P {\n" ++
+        "    x: i64,\n" ++
+        "    fn area(self: P, k: i64) -> i64:\n" ++
+        "        v = self.x\n" ++
+        "        t = v * k\n" ++
+        "        !self\n" ++
+        "        return t\n" ++
+        "}\n" ++
+        "@sa_P_tag(self: ptr) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    r = load self+0 as i64\n" ++
+        "    !self\n" ++
+        "    return r\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    let p = P { x: 6 }\n" ++
+        "    a = p.area(7)\n" ++
+        "    return a\n";
+    const contract =
+        "trait Shape {\n" ++
+        "    fn area(self, k: i64) -> i64\n" ++
+        "    fn tag(self) -> i64\n" ++
+        "}\n" ++
+        "impl Shape for P\n";
+    try std.testing.expectEqualStrings(
+        try expandForTest(a, methods),
+        try expandForTest(a, contract ++ methods),
+    );
+}
+
+test "segment42: an impl may precede the trait and the type it names" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "impl Shape for P\n" ++
+        "struct P {\n    x: i64,\n" ++
+        "    fn tag(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
+        "trait Shape {\n    fn tag(self) -> i64\n}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@sa_P_tag(self: ptr) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "impl") == null);
+}
+
+test "segment42: an enum is a legal impl target via a top-level function" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try expandForTest(arena.allocator(),
+        "enum E { A(v: i64), B }\n" ++
+        "@sa_E_tag(self: ptr) -> i64:\nL_ENTRY:\n    !self\n    return 1\n" ++
+        "trait Tagged {\n    fn tag(self) -> i64\n}\n" ++
+        "impl Tagged for E\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    return 0\n");
+}
+
+test "segment42: an undeclared trait is loud and named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectTraitErr(arena.allocator(),
+        "struct P { x: i64 }\nimpl Ghost for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.TraitUndeclared);
+}
+
+test "segment42: an undeclared impl type is loud and named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectTraitErr(arena.allocator(),
+        "trait T {\n    fn f(self) -> i64\n}\nimpl T for Q\n@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.ImplTypeUndeclared);
+}
+
+test "segment42: a missing method is loud and names the method" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var diag = Diag{};
+    _ = expandSource(arena.allocator(),
+        "trait T {\n    fn f(self) -> i64\n    fn g(self) -> i64\n}\n" ++
+        "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
+        "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n", &diag) catch |e| {
+        try std.testing.expectEqual(error.ImplMissingMethod, e);
+        try std.testing.expectEqualStrings("g", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment42: a signature mismatch is loud and names the method" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var diag = Diag{};
+    _ = expandSource(arena.allocator(),
+        "trait T {\n    fn f(self, k: i64) -> i64\n}\n" ++
+        "struct P {\n    x: i64,\n    fn f(self: P, k: ptr) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
+        "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n", &diag) catch |e| {
+        try std.testing.expectEqual(error.ImplSignatureMismatch, e);
+        try std.testing.expectEqualStrings("f", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment42: a duplicate impl is loud and named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectTraitErr(arena.allocator(),
+        "trait T {\n    fn f(self) -> i64\n}\n" ++
+        "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
+        "impl T for P\nimpl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.ImplDuplicate);
+}
+
+test "segment42: a typed receiver in a trait signature is a loud boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectTraitErr(arena.allocator(),
+        "trait T {\n    fn f(self: P) -> i64\n}\n@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.TraitSigSelfTyped);
+}
+
+test "segment42: expansion is deterministic and version is v19" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        "trait T {\n    fn f(self) -> i64\n}\n" ++
+        "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
+        "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n";
+    try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
+    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
 }
