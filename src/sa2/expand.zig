@@ -10,8 +10,15 @@
 //! `if <cond> { ... } [else { ... }]`, `while <cond> { ... }`,
 //! `for <cond> { ... }`, `break`, `continue`, integer expressions and
 //! `cond ? a : b` is passed through verbatim. No type inference, no closures,
-//! no string sugar, no new semantics. `while` and `for` share one expansion:
+//! no new semantics. `while` and `for` share one expansion:
 //! labels + `br` + `jmp`.
+//!
+//! Phase 5 (segment 25) adds string literal sugar: a bare `"..."` assignment
+//! RHS lowers to the hand-written c07 shape (native `utf8:` constant + a
+//! `Slice_SIZE` record + `Slice_ptr`/`Slice_len` stores), and `<name>.len` /
+//! `<name>.ptr` lower to the corresponding field loads. The receiver must be
+//! bound to a literal by an earlier construction; no type inference and no
+//! format-chain sugar. See SA2-DESIGN.md §66-70.
 //!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
@@ -103,6 +110,12 @@ const Ctx = struct {
     // const). A declaration is visible only after its line, to its own block
     // and nested blocks.
     struct_scopes: std.ArrayListUnmanaged(StructScope) = .empty,
+    // Segment 25: one string-binding table per parseBlock (same shadowing
+    // rule as const/struct). A `<name>.len` / `<name>.ptr` access is legal only
+    // when `name` is already bound to a literal in this or an enclosing block.
+    string_scopes: std.ArrayListUnmanaged(StringScope) = .empty,
+    // Deterministic, global across the file: names the generated utf8 consts.
+    string_counter: usize = 0,
 };
 
 // ---- Segment 21: `const` literal constants -------------------------------
@@ -1891,6 +1904,253 @@ fn hasBadStructLiteral(line: []const u8, ctx: *const Ctx) bool {
     return false;
 }
 
+// ---- Segment 25: string literal sugar -----------------------------------
+//
+// `let s = "text"` (or bare `s = "text"`) lowers to the exact hand-written
+// c07 shape: a native `@const ... = utf8:"..."`, a `stack_alloc Slice_SIZE`
+// record and the two stores through Slice_ptr / Slice_len. `s.len` / `s.ptr`
+// lower to the field loads. No new instruction, no type inference: the
+// receiver must be a name bound by an earlier literal construction. The
+// format chain (FORMAT_BEGIN / FORMAT_PUSH_BYTES) is a library protocol and
+// is deliberately outside this sugar. See SA2-DESIGN.md §66-70.
+
+const StringBinding = struct {
+    name: []const u8,
+    const_name: []const u8,
+};
+
+const StringScope = struct {
+    bindings: std.ArrayListUnmanaged(StringBinding) = .empty,
+};
+
+fn lookupString(ctx: *const Ctx, name: []const u8) ?*const StringBinding {
+    var si = ctx.string_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const bs = ctx.string_scopes.items[si].bindings.items;
+        var bi = bs.len;
+        while (bi > 0) {
+            bi -= 1;
+            if (std.mem.eql(u8, bs[bi].name, name)) return &bs[bi];
+        }
+    }
+    return null;
+}
+
+/// A bare `"..."` assignment RHS. `utf8:"..."` is SA's native constant and
+/// is deliberately not ours: it passes through untouched. A trailing `//`
+/// comment is allowed; any other trailing token makes this not a literal.
+const StringLiteral = struct { inner: []const u8 };
+
+fn parseStringLiteral(rhs_in: []const u8) ?StringLiteral {
+    var rhs = trim(rhs_in);
+    if (std.mem.startsWith(u8, rhs, "utf8:")) return null;
+    // Strip a trailing comment without looking inside the quoted text.
+    var in_string = false;
+    var i: usize = 0;
+    while (i < rhs.len) : (i += 1) {
+        const c = rhs[i];
+        if (c == '\\' and in_string) {
+            i += 1;
+            continue;
+        }
+        if (c == '"') {
+            in_string = !in_string;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < rhs.len and rhs[i + 1] == '/') {
+            rhs = trim(rhs[0..i]);
+            break;
+        }
+    }
+    if (rhs.len < 2 or rhs[0] != '"' or rhs[rhs.len - 1] != '"') return null;
+    i = 1;
+    while (i < rhs.len - 1) {
+        if (rhs[i] == '\\') {
+            i += 2;
+            continue;
+        }
+        if (rhs[i] == '"') return null; // interior unescaped quote
+        i += 1;
+    }
+    if (i != rhs.len - 1) return null; // dangling escape
+    return .{ .inner = rhs[1 .. rhs.len - 1] };
+}
+
+fn hexDigit(c: u8) ?u8 {
+    return std.fmt.charToDigit(c, 16) catch null;
+}
+
+/// Decode exactly as `src/common/const_decl.zig:decodeQuotedBytes` does, so
+/// the stored length is the byte length of the `utf8:` constant, not the
+/// source spelling. Unsupported escapes and invalid UTF-8 are loud errors.
+fn decodeUtf8ByteLen(allocator: std.mem.Allocator, inner: []const u8) !usize {
+    var bytes = std.array_list.Managed(u8).init(allocator);
+    var i: usize = 0;
+    while (i < inner.len) {
+        const c = inner[i];
+        if (c != '\\') {
+            try bytes.append(c);
+            i += 1;
+            continue;
+        }
+        if (i + 1 >= inner.len) return error.StringEscapeUnsupported;
+        switch (inner[i + 1]) {
+            '\\' => {
+                try bytes.append('\\');
+                i += 2;
+            },
+            '"' => {
+                try bytes.append('"');
+                i += 2;
+            },
+            'n' => {
+                try bytes.append('\n');
+                i += 2;
+            },
+            'r' => {
+                try bytes.append('\r');
+                i += 2;
+            },
+            't' => {
+                try bytes.append('\t');
+                i += 2;
+            },
+            '0' => {
+                try bytes.append(0);
+                i += 2;
+            },
+            'x' => {
+                if (i + 3 >= inner.len) return error.StringEscapeUnsupported;
+                const hi = hexDigit(inner[i + 2]) orelse return error.StringEscapeUnsupported;
+                const lo = hexDigit(inner[i + 3]) orelse return error.StringEscapeUnsupported;
+                try bytes.append(hi * 16 + lo);
+                i += 4;
+            },
+            else => return error.StringEscapeUnsupported,
+        }
+    }
+    if (!std.unicode.utf8ValidateSlice(bytes.items)) return error.StringLiteralInvalidUtf8;
+    return bytes.items.len;
+}
+
+/// Whole-RHS `<name>.len` / `<name>.ptr` access.
+const StringAccess = struct { base: []const u8, field: []const u8 };
+
+fn stringAccessParts(rhs: []const u8) ?StringAccess {
+    const dot = std.mem.indexOfScalar(u8, rhs, '.') orelse return null;
+    const base = trim(rhs[0..dot]);
+    const field = trim(rhs[dot + 1 ..]);
+    if (!isIdentifier(base)) return null;
+    if (!std.mem.eql(u8, field, "len") and !std.mem.eql(u8, field, "ptr")) return null;
+    return .{ .base = base, .field = field };
+}
+
+/// Emit the c07 hand-written construction shape and register the binding.
+fn lowerStringConstruction(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    rhs: []const u8,
+    indent: []const u8,
+    name: []const u8,
+    ctx: *Ctx,
+) !void {
+    const lit = parseStringLiteral(rhs) orelse return error.StringLiteralMalformed;
+    const byte_len = try decodeUtf8ByteLen(allocator, lit.inner);
+    const idx = ctx.string_counter;
+    ctx.string_counter += 1;
+    const const_name = try std.fmt.allocPrint(allocator, "__sa2_str_{d}", .{idx});
+    const ptr_name = try std.fmt.allocPrint(allocator, "__sa2_str_{d}_p", .{idx});
+    try appendLine(out, allocator, "{s}@const {s} = utf8:\"{s}\"", .{ indent, const_name, lit.inner });
+    try appendLine(out, allocator, "{s}{s} = stack_alloc Slice_SIZE", .{ indent, name });
+    try appendLine(out, allocator, "{s}{s} = &{s}", .{ indent, ptr_name, const_name });
+    try appendLine(out, allocator, "{s}store {s}+Slice_ptr, {s} as ptr", .{ indent, name, ptr_name });
+    try appendLine(out, allocator, "{s}store {s}+Slice_len, {d} as u64", .{ indent, name, byte_len });
+    if (ctx.string_scopes.items.len == 0) return error.StringLiteralMalformed;
+    const scope = &ctx.string_scopes.items[ctx.string_scopes.items.len - 1];
+    try scope.bindings.append(allocator, .{ .name = name, .const_name = const_name });
+}
+
+/// Lower a whole-RHS field access on a literal-bound name.
+fn lowerStringAccess(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    access: StringAccess,
+    indent: []const u8,
+    name: []const u8,
+    ctx: *const Ctx,
+) !void {
+    if (lookupString(ctx, access.base) == null) return error.StringNotLiteralBound;
+    const off = if (std.mem.eql(u8, access.field, "len")) "Slice_len" else "Slice_ptr";
+    const ty = if (std.mem.eql(u8, access.field, "len")) "u64" else "ptr";
+    try appendLine(out, allocator, "{s}{s} = load {s}+{s} as {s}", .{
+        indent, name, access.base, off, ty,
+    });
+}
+
+/// Any bare `"` or `.len`/`.ptr` token on a line the sugar did not consume
+/// is a loud boundary. `@import "..."`, native `utf8:"..."` and `//` comments
+/// are skipped; the existing `.sa2` corpus contains no other bare quotes or
+/// such suffixes, so this cannot regress a file that does not use the sugar.
+fn hasBadStringSurface(line: []const u8) bool {
+    const t = trim(line);
+    if (std.mem.startsWith(u8, t, "@import")) return false;
+    var i: usize = 0;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (std.mem.startsWith(u8, line[i..], "utf8:\"") and
+            (i == 0 or !(std.ascii.isAlphanumeric(line[i - 1]) or line[i - 1] == '_')))
+        {
+            // Native SA constant: skip the whole `utf8:"..."` span verbatim.
+            var j = i + 6;
+            while (j < line.len) {
+                if (line[j] == '\\') {
+                    j += 2;
+                    continue;
+                }
+                if (line[j] == '"') {
+                    j += 1;
+                    break;
+                }
+                j += 1;
+            }
+            i = j;
+            continue;
+        }
+        if (c == '"') return true; // bare quote on a line the sugar did not consume
+        if (c == '.') {
+            const rest = line[i + 1 ..];
+            if (std.mem.startsWith(u8, rest, "len") or std.mem.startsWith(u8, rest, "ptr")) {
+                const end = i + 1 + 3;
+                if (end == line.len or !(std.ascii.isAlphanumeric(line[end]) or line[end] == '_')) return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn isOwnStringError(err: anyerror) bool {
+    return switch (err) {
+        error.StringLiteralMalformed, error.StringEscapeUnsupported,
+        error.StringLiteralInvalidUtf8, error.StringNotLiteralBound,
+        error.StringLiteralBadContext => true,
+        else => false,
+    };
+}
+
+fn stringErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.StringLiteralMalformed => "string literal must be a bare `\"...\"` assignment RHS (SA2-DESIGN.md §66)",
+        error.StringEscapeUnsupported => "string escape not covered by the utf8: literal set (\\\\ \\\" \\n \\r \\t \\0 \\xHH) (SA2-DESIGN.md §68)",
+        error.StringLiteralInvalidUtf8 => "decoded string bytes are not valid UTF-8 (SA2-DESIGN.md §68)",
+        error.StringNotLiteralBound => "`.len` / `.ptr` receiver is not bound by an earlier string literal (SA2-DESIGN.md §67)",
+        error.StringLiteralBadContext => "string literal or `.len` / `.ptr` outside a whole assignment RHS is not a released form (SA2-DESIGN.md §69)",
+        else => "string sugar boundary (SA2-DESIGN.md §66-70)",
+    };
+}
+
 /// Count `{` / `}` outside strings and `//` comments, for the future-decl
 /// pre-scan only. This is a lexical guard, not a parser: nested blocks are
 /// skipped so a block-local const never enters the enclosing scope's table.
@@ -2132,6 +2392,11 @@ fn parseBlock(
     defer {
         _ = ctx.struct_scopes.pop();
     }
+    // Segment 25: literal bindings follow the same block scoping.
+    try ctx.string_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.string_scopes.pop();
+    }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
     while (idx.* < lines.len) {
@@ -2224,6 +2489,42 @@ fn parseBlock(
         }
         if (hasBadStructLiteral(t_struct, ctx)) {
             return fail(ctx, line_no, structErrorMessage(error.StructLiteralBadContext), error.StructLiteralBadContext);
+        }
+
+        // Segment 25: a bare string literal or a whole-RHS `.len` / `.ptr`
+        // access is the only string sugar surface. Both descend to existing
+        // SA lines; every other occurrence is a loud boundary. This runs
+        // before if/loop/store recognition so bad contexts cannot be
+        // mis-parsed as structured blocks or raw SA.
+        const t_string = trim(effective_line);
+        if (assignmentLiteralRhs(t_string)) |asn| {
+            if (parseStringLiteral(asn.rhs) != null or stringAccessParts(asn.rhs) != null) {
+                var snippet = std.array_list.Managed(u8).init(allocator);
+                const string_indent = leadingWhitespace(effective_line);
+                if (parseStringLiteral(asn.rhs) != null) {
+                    lowerStringConstruction(allocator, &snippet, asn.rhs, string_indent, asn.name, ctx) catch |err| {
+                        if (isOwnStringError(err))
+                            return fail(ctx, line_no, stringErrorMessage(err), err);
+                        return fail(ctx, line_no, "string sugar boundary (float/unknown form)", err);
+                    };
+                } else {
+                    lowerStringAccess(allocator, &snippet, stringAccessParts(asn.rhs).?, string_indent, asn.name, ctx) catch |err| {
+                        if (isOwnStringError(err))
+                            return fail(ctx, line_no, stringErrorMessage(err), err);
+                        return fail(ctx, line_no, "string sugar boundary (float/unknown form)", err);
+                    };
+                }
+                var sit = std.mem.splitScalar(u8, snippet.items, '\n');
+                while (sit.next()) |gl| {
+                    if (gl.len == 0) continue;
+                    try nodes.append(.{ .generated = gl });
+                }
+                idx.* += 1;
+                continue;
+            }
+        }
+        if (hasBadStringSurface(t_string)) {
+            return fail(ctx, line_no, stringErrorMessage(error.StringLiteralBadContext), error.StringLiteralBadContext);
         }
 
         if (loopKeywordPrefix(t)) |prefix_len| {
@@ -2574,7 +2875,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v5";
+pub const expander_version = "sa2-expand-v6";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -4169,7 +4470,14 @@ test "segment24: struct keywords in comments and strings are not syntax" {
         "    // p = P { x: 1 }\n" ++
         "    s = \"struct P { x: 1 }\"\n";
     const got = try expandForTest(arena.allocator(), src);
-    try std.testing.expectEqualStrings(src ++ "\n", got);
+    // Segment 25: a bare string RHS now lowers to the c07 slice shape. The
+    // `struct` text inside the string stays inert — no struct declaration or
+    // literal is parsed — and the two comment lines still pass through.
+    try std.testing.expect(std.mem.startsWith(u8, got,
+        "// struct P { x: i64 }\n    // p = P { x: 1 }\n"));
+    try std.testing.expect(std.mem.indexOf(u8, got,
+        "@const __sa2_str_0 = utf8:\"struct P { x: 1 }\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "stack_alloc 8") == null);
 }
 
 test "segment24: lowering is deterministic across repeated expansions" {
@@ -4179,6 +4487,169 @@ test "segment24: lowering is deterministic across repeated expansions" {
     const src =
         "struct P { x: i64, y: i64 }\n" ++
         "    p = P { x: call @f(), y: (1 + 2) }\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "segment25: literal lowers to the hand-written c07 slice shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "    s = \"abcd\"\n");
+    try std.testing.expectEqualStrings(
+        "    @const __sa2_str_0 = utf8:\"abcd\"\n" ++
+            "    s = stack_alloc Slice_SIZE\n" ++
+            "    __sa2_str_0_p = &__sa2_str_0\n" ++
+            "    store s+Slice_ptr, __sa2_str_0_p as ptr\n" ++
+            "    store s+Slice_len, 4 as u64\n" ++
+            "\n", // trailing empty line preserved by the source split
+        got,
+    );
+}
+
+test "segment25: let form lowers identically to the bare assignment" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bare = try expandForTest(a, "    s = \"xyz\"\n");
+    const let_form = try expandForTest(a, "    let s = \"xyz\"\n");
+    try std.testing.expectEqualStrings(bare, let_form);
+}
+
+test "segment25: .len and .ptr lower to the exact field loads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    s = \"abc\"\n" ++
+            "    n = s.len\n" ++
+            "    p = s.ptr\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    n = load s+Slice_len as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p = load s+Slice_ptr as ptr\n") != null);
+}
+
+test "segment25: escape byte length follows the utf8: constant decoder" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a, "    s = \"a\\n\\0\\x41\\\\\\\"\\t\\r\"\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store s+Slice_len, 8 as u64\n") != null);
+    const empty = try expandForTest(a, "    s = \"\"\n");
+    try std.testing.expect(std.mem.indexOf(u8, empty, "    store s+Slice_len, 0 as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, empty, "@const __sa2_str_0 = utf8:\"\"") != null);
+}
+
+test "segment25: one literal bound once can be read many times" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    s = \"abcde\"\n" ++
+            "    n1 = s.len\n" ++
+            "    p1 = s.ptr\n" ++
+            "    n2 = s.len\n" ++
+            "    p2 = s.ptr\n" ++
+            "    r = call @f(s)\n");
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| {
+        if (std.mem.indexOf(u8, line, "@const __sa2_str_") != null) count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), count);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store s+Slice_len, 5 as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @f(s)\n") != null);
+}
+
+test "segment25: native utf8: constants and @import strings pass through" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        "@import \"sa_std/core/slice/slice.sa\"\n" ++
+        "@const SLA_STR_0 = utf8:\"abcd\"\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    return 0\n";
+    // The expander preserves the trailing empty line from the split, as for
+    // every other passthrough file (hence src ++ "\n").
+    try std.testing.expectEqualStrings(src ++ "\n", try expandForTest(arena.allocator(), src));
+}
+
+test "segment25: escapes outside the utf8: set are rejected loudly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringEscapeUnsupported,
+        expandForTest(arena.allocator(), "    s = \"a\\q\"\n"));
+    try std.testing.expectError(error.StringLiteralInvalidUtf8,
+        expandForTest(arena.allocator(), "    s = \"\\xFF\"\n"));
+}
+
+test "segment25: non-literal string expressions are rejected loudly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.StringLiteralBadContext,
+        expandForTest(a, "    s = \"a\" + \"b\"\n"));
+    try std.testing.expectError(error.StringLiteralBadContext,
+        expandForTest(a, "    r = call @f(\"abc\")\n"));
+    try std.testing.expectError(error.StringLiteralBadContext,
+        expandForTest(a, "    r = call @format(\"abc\")\n"));
+}
+
+test "segment25: format chain bytes are not sugar" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        "    b = \"abc\"\n" ++
+        "    EXPAND FORMAT_PUSH_BYTES buf, f, b, 3\n";
+    // FORMAT_PUSH_BYTES is library text; the literal on the first line is
+    // still sugar, but no FORMAT_* instruction is generated by the expander.
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "EXPAND FORMAT_PUSH_BYTES buf, f, b, 3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "FORMAT_BEGIN") == null);
+}
+
+test "segment25: .len/.ptr on an unbound or non-literal receiver is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.StringNotLiteralBound,
+        expandForTest(a, "    n = x.len\n"));
+    try std.testing.expectError(error.StringNotLiteralBound,
+        expandForTest(a, "    x = call @f()\n    n = x.ptr\n"));
+}
+
+test "segment25: .len in a mixed expression or call arg is a bad context" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.StringLiteralBadContext,
+        expandForTest(a, "    s = \"abc\"\n    n = s.len + 1\n"));
+    try std.testing.expectError(error.StringLiteralBadContext,
+        expandForTest(a, "    s = \"abc\"\n    r = call @f(s.len)\n"));
+}
+
+test "segment25: bindings are block-scoped; outer names survive the block" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "    s = \"outer\"\n" ++
+        "if c {\n" ++
+        "    s = \"inside\"\n" ++
+        "    n = s.len\n" ++
+        "}\n" ++
+        "    m = s.len\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@const __sa2_str_0 = utf8:\"outer\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "@const __sa2_str_1 = utf8:\"inside\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store s+Slice_len, 5 as u64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store s+Slice_len, 6 as u64\n") != null);
+}
+
+test "segment25: lowering is deterministic across repeated expansions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "    s = \"a\\nb\"\n" ++
+        "    n = s.len\n" ++
+        "    p = s.ptr\n";
     const one = try expandForTest(a, src);
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);

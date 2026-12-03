@@ -1,0 +1,20 @@
+// Segment 25 multi-use: one literal bound once, len/ptr read many times,
+// then passed to a consuming function. Exit code 6 (len 5 + 1).
+@import "sa_std/core/slice/slice.sa"
+
+@sink(sl: ptr) -> i32:
+L_ENTRY:
+    !sl
+    return 0
+
+@main() -> i32:
+L_ENTRY:
+    s = "abcde"
+    n1 = s.len
+    p1 = s.ptr
+    n2 = s.len
+    p2 = s.ptr
+    r0 = n1 as i64
+    r = r0 + 1
+    t = call @sink(s)
+    return r
