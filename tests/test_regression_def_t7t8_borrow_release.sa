@@ -1,0 +1,164 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@import "sa_std/vec.sa"
+@const SLA_FNPTR_VT___mk = vtable { call = @sla____mk }
+@const SLA_FNPTR_VT___push_ref = vtable { call = @sla____push_ref }
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@sla____mk() -> ptr:
+L_ENTRY:
+    EXPAND VEC_NEW tmp_0
+    v = tmp_0
+    tmp_1 = 65
+    tmp_2 = tmp_1 as u8
+    tmp_3 = load v+Vec_len as u64
+    tmp_4 = load v+Vec_cap as u64
+    tmp_5 = ult tmp_3, tmp_4
+    br tmp_5 -> L_VPUSH_FAST_0, L_VPUSH_CALL_1
+
+L_VPUSH_FAST_0:
+    !tmp_5
+    tmp_6 = load v+Vec_ptr as ptr
+    tmp_7 = mul tmp_3, 1
+    tmp_8 = ptr_add tmp_6, tmp_7
+    store tmp_8+0, tmp_2 as u8
+    tmp_9 = add tmp_3, 1
+    store v+Vec_len, tmp_9 as u64
+    !tmp_9
+    !tmp_8
+    !tmp_7
+    !tmp_6
+    !tmp_3
+    !tmp_4
+    jmp L_VPUSH_DONE_2
+
+L_VPUSH_CALL_1:
+    !tmp_5
+    !tmp_3
+    !tmp_4
+    EXPAND VEC_PUSH v, tmp_2, 1
+L_VPUSH_DONE_2:
+    !tmp_2
+    tmp_10 = 66
+    tmp_11 = tmp_10 as u8
+    tmp_12 = load v+Vec_len as u64
+    tmp_13 = load v+Vec_cap as u64
+    tmp_14 = ult tmp_12, tmp_13
+    br tmp_14 -> L_VPUSH_FAST_3, L_VPUSH_CALL_4
+
+L_VPUSH_FAST_3:
+    !tmp_14
+    tmp_15 = load v+Vec_ptr as ptr
+    tmp_16 = mul tmp_12, 1
+    tmp_17 = ptr_add tmp_15, tmp_16
+    store tmp_17+0, tmp_11 as u8
+    tmp_18 = add tmp_12, 1
+    store v+Vec_len, tmp_18 as u64
+    !tmp_18
+    !tmp_17
+    !tmp_16
+    !tmp_15
+    !tmp_12
+    !tmp_13
+    jmp L_VPUSH_DONE_5
+
+L_VPUSH_CALL_4:
+    !tmp_14
+    !tmp_12
+    !tmp_13
+    EXPAND VEC_PUSH v, tmp_11, 1
+L_VPUSH_DONE_5:
+    !tmp_11
+    return v
+
+@sla____push_ref(&dst: ptr, c: u8):
+L_ENTRY:
+    tmp_19 = load dst+Vec_len as u64
+    tmp_20 = load dst+Vec_cap as u64
+    tmp_21 = ult tmp_19, tmp_20
+    br tmp_21 -> L_VPUSH_FAST_6, L_VPUSH_CALL_7
+
+L_VPUSH_FAST_6:
+    !tmp_21
+    tmp_22 = load dst+Vec_ptr as ptr
+    tmp_23 = mul tmp_19, 1
+    tmp_24 = ptr_add tmp_22, tmp_23
+    store tmp_24+0, c as u8
+    tmp_25 = add tmp_19, 1
+    store dst+Vec_len, tmp_25 as u64
+    !tmp_25
+    !tmp_24
+    !tmp_23
+    !tmp_22
+    !tmp_19
+    !tmp_20
+    jmp L_VPUSH_DONE_8
+
+L_VPUSH_CALL_7:
+    !tmp_21
+    !tmp_19
+    !tmp_20
+    EXPAND VEC_PUSH dst, c, 1
+L_VPUSH_DONE_8:
+    !dst
+    !c
+    return
+
+@main() -> i32:
+L_ENTRY:
+    tmp_26 = call @sla____mk()
+    m = tmp_26
+    EXPAND VEC_NEW tmp_27
+    r = tmp_27
+    tmp_28 = 65
+    tmp_29 = tmp_28 as u8
+    tmp_30 = load r+Vec_len as u64
+    tmp_31 = load r+Vec_cap as u64
+    tmp_32 = ult tmp_30, tmp_31
+    br tmp_32 -> L_VPUSH_FAST_9, L_VPUSH_CALL_10
+
+L_VPUSH_FAST_9:
+    !tmp_32
+    tmp_33 = load r+Vec_ptr as ptr
+    tmp_34 = mul tmp_30, 1
+    tmp_35 = ptr_add tmp_33, tmp_34
+    store tmp_35+0, tmp_29 as u8
+    tmp_36 = add tmp_30, 1
+    store r+Vec_len, tmp_36 as u64
+    !tmp_36
+    !tmp_35
+    !tmp_34
+    !tmp_33
+    !tmp_30
+    !tmp_31
+    jmp L_VPUSH_DONE_11
+
+L_VPUSH_CALL_10:
+    !tmp_32
+    !tmp_30
+    !tmp_31
+    EXPAND VEC_PUSH r, tmp_29, 1
+L_VPUSH_DONE_11:
+    !tmp_29
+    tmp_37 = ptr_add r, 0
+    tmp_38 = 66
+    tmp_39 = tmp_38 as u8
+    tmp_40 = 255
+    tmp_41 = and tmp_39, tmp_40
+    !tmp_39
+    !tmp_40
+    call @sla____push_ref(&tmp_37, tmp_41)
+    !tmp_37
+    !tmp_41
+    tmp_42 = 0
+    tmp_43 = 32
+    tmp_44 = shl tmp_42, tmp_43
+    tmp_45 = ashr tmp_44, tmp_43
+    !tmp_42
+    !tmp_44
+    !tmp_43
+    EXPAND VEC_FREE m
+    EXPAND VEC_FREE r
+    return tmp_45
+

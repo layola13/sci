@@ -2269,13 +2269,28 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
             case SA_OP_RELEASE: {
                 if (in->operand0.kind == SA_OPER_REG && in->operand0.reg < reg_count && in->ty == SA_T_PTR) {
                     if (regs[in->operand0.reg].is_malloc) {
-                        if (operand_value(e, &in->operand0, regs, reg_count, &v0, &t0)) { free(regs); free(labels); return 1; }
-                        v0 = coerce(e, v0, t0, SA_T_PTR);
-                        LLVMBuildCall2(e->builder, LLVMGlobalGetValueType(e->free_fn), e->free_fn, &v0, 1, "");
-                        /* Task 104: the pointer is now freed; clear the whole
-                         * provenance group so a later `!alias` cannot free it
-                         * again. */
-                        clear_malloc_group(regs, reg_count, in->operand0.reg);
+                        /* DEF-T7T8: a borrow (`&`) parameter is non-owning
+                         * by construction -- the callee must never free it.
+                         * The per-register is_malloc flag is flow-
+                         * insensitive: a VEC_PUSH (or similar) call result
+                         * assigned back to a borrow parameter sets it, so
+                         * a bare `!dst` on a borrow would emit a free of
+                         * the caller's allocation (use-after-free /
+                         * double-free once the function is inlined at
+                         * --release-fast). Releasing a borrow is a no-op. */
+                        unsigned int is_borrow_param = 0;
+                        for (size_t pi = 0; pi < f->param_count; pi++) {
+                            if (f->params[pi].slot == in->operand0.reg && f->params[pi].cap == SA_CAP_BORROW) { is_borrow_param = 1; break; }
+                        }
+                        if (!is_borrow_param) {
+                            if (operand_value(e, &in->operand0, regs, reg_count, &v0, &t0)) { free(regs); free(labels); return 1; }
+                            v0 = coerce(e, v0, t0, SA_T_PTR);
+                            LLVMBuildCall2(e->builder, LLVMGlobalGetValueType(e->free_fn), e->free_fn, &v0, 1, "");
+                            /* Task 104: the pointer is now freed; clear the whole
+                             * provenance group so a later `!alias` cannot free it
+                             * again. */
+                            clear_malloc_group(regs, reg_count, in->operand0.reg);
+                        }
                     }
                 }
                 break;
