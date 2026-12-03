@@ -2190,6 +2190,79 @@ v12/v13 逐字节对照 141 份可展开 + 7 份同形拒绝零差异。展开�
 §44 纪律不向探底语料添加可写性协议行，数值不因本段变化。
 
 
+## 112. 第 36 段：导入函数与可证明 fnptr 的调用省略
+
+编号沿第 33 段 §107–111 续写；第 34 段先占 §102–106。本段把第 31 段
+（§92–96）的 `name(args)` 调用糖扩到两类新被调用者：**当前 `.sa2` 通过
+`@import "...sai"` 引入的、签名完整的 `@extern` 函数**，以及**声明处可证明
+是函数指针的绑定**。规则与第 31 段一致：纯下降、零新语义、认不出就响亮
+拒绝；原文透传块（`@sa:`，§97–101）内不做任何处理，`call` 原样保留。
+
+调用点识别仍走 `callSurface`：`lhs = IDENT(args)` 或裸语句 `IDENT(args)`，
+括号内容原样拷贝，不解析参数、不造临时。`lowerCall` 的解析优先级为：
+可证 fnptr 绑定 → 源码内声明函数 → 导入签名 → 响亮拒绝。
+
+## 113. 导入函数：完整签名才放行
+
+`.sai` 接口的读取与解析在调用方完成（CLI 与导入钩子各自解析 `@import`
+路径，含 `.sai` 内部的转发 import；缺失文件仍由 flattener 报错），展开器
+核心 `expandSource` 保持无文件 I/O；新入口 `expandSourceWithImports` 接收
+已解析的 `.sai` 内容。
+
+| 形态 | 例 | 展开结果 |
+|---|---|---|
+| 完整签名 + 表达式调用 | `@extern add_one(x: i64) -> i64` 后 `r = add_one(x)` | `r = call @add_one(x)` |
+| 完整签名 + `void`/`unit` 裸调用 | `@extern emit(msg: ptr, len: u64) -> void` 后 `emit(x, 1)` | `call @emit(x, 1)` |
+| 转发 `.sai` | `print.sai` 再 `@import "print/print.sai"` | 沿转发链收集 `@extern` |
+| 同名的不完整/完整声明 | 先 `@extern f(x)` 后 `@extern f(x: i64) -> i64` | 完整者胜出，按完整放行 |
+
+「完整」的硬条件：`@extern IDENT(` 开头、括号平衡、每个参数形如
+`[&|^]name: type`、闭括号后紧跟 `->` 加单 token 返回类型；否则该名字记为
+不完整。调用不完整名字报 `ImportSignatureIncomplete` 并带出函数名；
+调用未导入的名字报 `CallTargetUndeclared` 并带出函数名。两者都是 rc=1、
+具名错误 + 源行号，绝不猜一个调用约定。
+
+## 114. 函数指针：声明处可证明才放行
+
+仅以下三类绑定算可证明 fnptr（函数局部作用域，函数头重置，嵌套块各自
+压栈/出栈，与字符串绑定同规则）：
+
+1. `: fnptr` 参数标注：展开时擦成 `: ptr`（与手写 `ptr` 签名逐字节相同），
+   并在该函数内绑定该参数名。
+2. 整条右值拷贝：若源名字已可证，则 `let g = f` 令 `g` 也可证。
+3. vtable 槽位加载：`t = &VT` 且 `VT` 是文件级
+   `@const VT = vtable { ... }`，随后 `fp = load t+0 as ptr` 令 `fp` 可证。
+
+调用这类名字时：`r = f(x)` → `r = call_indirect f(x)`（与手写间接调用
+逐字节相同）。裸 `f(x)` 被拒绝（`FnptrResultDiscarded`）：fnptr 的返回类型
+不在展开器追踪范围内，丢结果属于「不可证明」。
+
+其他绑定（`let f = 1`、来自普通 `ptr` 的 `load ... as ptr`、非 vtable 的
+`&CONST` 等）一律不登记为可证；把它们当被调者时报 `FnptrNotProvable` 并
+带出函数名，不猜测。可证优先于变量歧义判定：fnptr 绑定本身就是变量，
+不再按第 31 段的 `CallNameAmbiguous` 处理。
+
+## 115. `@sa:` 透传块与既有形态不变
+
+`@sa:` 块的内容由 `collectSaBlock` 消费为 `.sa_block` 节点，不进入
+`callSurface` / `expandAssignment` / 绑定登记；块内 `call_indirect f(x)`、
+`call @f(x)` 原样输出，v13/v14 展开逐字节相同。`prescanFunctionsAndVars`
+为诊断而读全文件，但不改写任何块内字节。
+
+`expander_version` 升到 `sa2-expand-v14`。导入钩子缓存键纳入 `.sai` 内容
+摘要（新增 `cacheKeyHexWithSai`），接口签名变更后不会复用旧展开。无新形态
+语料 v13/v14 全量逐字节对照，新形态排除项追加到 11 份带全量扫描的旧
+accept 脚本。
+
+## 116. 验收与登记
+
+新增 `accept_import_fnptr_call.sh`：三正例（导入调用、fnptr 参数、
+vtable 槽位）展开与手写 SA oracle 逐字节相同、`sa check` ok、
+`build-exe` 运行退出码 36/206/206；四负例（未导入名、签名不全、不可证
+fnptr、裸 fnptr 调用）均 rc=1、具名错误 + 函数名 + 源行号；`@sa:` 透传、
+三正例被 v13 拒绝、无新形态全量对照。展开器单测新增 15 例 `segment36`。
+覆盖率按 §44 纪律不因作者输入形态变化而调整探底语料。
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）

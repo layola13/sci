@@ -47,8 +47,18 @@ fn traceEnabled(allocator: std.mem.Allocator) bool {
 /// Hex cache key for a slice of `.sa2` bytes. Exposed so tests and acceptance
 /// scripts can locate the exact cache file a given source produces.
 pub fn cacheKeyHex(source: []const u8) [64]u8 {
+    return cacheKeyHexWithSai(source, &.{});
+}
+
+/// Segment 36: imported `.sai` contents participate in the cache key, so a
+/// changed interface signature cannot reuse a stale expansion.
+pub fn cacheKeyHexWithSai(source: []const u8, sai_sources: []const []const u8) [64]u8 {
     var source_hasher = std.crypto.hash.sha2.Sha256.init(.{});
     source_hasher.update(source);
+    for (sai_sources) |sai| {
+        source_hasher.update(&.{0});
+        source_hasher.update(sai);
+    }
     var source_hash: [32]u8 = undefined;
     source_hasher.final(&source_hash);
     return cacheKeyFromHash(source_hash);
@@ -89,7 +99,10 @@ pub fn expandImportedSa2(
     source: []const u8,
     entry_path: []const u8,
 ) ![]u8 {
-    const key_hex = cacheKeyHex(source);
+    // Segment 36: resolve `.sai` interfaces once for both the cache key and
+    // the expansion. Resolution failures stay the flattener's business.
+    const sai_sources = expand.collectSaiSources(allocator, entry_path, source) catch &.{};
+    const key_hex = cacheKeyHexWithSai(source, sai_sources);
     const cache_path = try cacheFilePath(allocator, &key_hex);
     defer allocator.free(cache_path);
 
@@ -105,11 +118,18 @@ pub fn expandImportedSa2(
     } else |_| {}
 
     var diag = Diag{};
-    const expansion = expand.expandSource(allocator, source, &diag) catch |err| {
-        std.debug.print(
-            "[SA2] expansion FAILED {s}:{d}: {s} ({s})\n",
-            .{ entry_path, diag.line_no, if (diag.msg.len != 0) diag.msg else "no diagnostic", @errorName(err) },
-        );
+    const expansion = expand.expandSourceWithImports(allocator, source, &diag, .{ .sai = sai_sources }) catch |err| {
+        if (diag.name().len != 0) {
+            std.debug.print(
+                "[SA2] expansion FAILED {s}:{d}: {s}: name '{s}' ({s})\n",
+                .{ entry_path, diag.line_no, if (diag.msg.len != 0) diag.msg else "no diagnostic", diag.name(), @errorName(err) },
+            );
+        } else {
+            std.debug.print(
+                "[SA2] expansion FAILED {s}:{d}: {s} ({s})\n",
+                .{ entry_path, diag.line_no, if (diag.msg.len != 0) diag.msg else "no diagnostic", @errorName(err) },
+            );
+        }
         return error.Sa2ExpansionFailed;
     };
     if (trace) {
