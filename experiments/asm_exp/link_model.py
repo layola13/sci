@@ -156,6 +156,51 @@ sa_fmt_buffer_len:
 sa_fmt_buffer_free:
     xorl %eax, %eax
     ret
+
+# ---- OS/线程 FFI（宿主符号簇 fd/pthread，段 37） ----
+# 语义对齐 C/JS 宿主 shim（binding_emit_http_v2_string_fd.zig:
+# emitFdOpen/Read/Close 与 binding_emit_task_chan_pthread_sqlite.zig:
+# emitPthreadSpawn/Join/Drop）：fd 为假句柄计数器（起点 3），read 恒 3，
+# close 恒 0；pthread 同步执行入口后发放 joinable 句柄，join/drop 为 0。
+.section .data
+.align 8
+__sa_next_fd:  .quad 3
+__sa_next_thr: .quad 1
+.text
+.global fd_open
+fd_open:
+    movq __sa_next_fd(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_fd(%rip)
+    ret
+.global fd_read
+fd_read:
+    movq $3, %rax
+    ret
+.global fd_close
+fd_close:
+    xorl %eax, %eax
+    ret
+.global pthread_spawn
+pthread_spawn:
+    # rdi = entry fn ptr, rsi = arg ptr；同步跑入口（单线程 staged 语义）
+    movq %rdi, %r11
+    movq %rsi, %rdi
+    subq $8, %rsp
+    call *%r11
+    addq $8, %rsp
+    movq __sa_next_thr(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_thr(%rip)
+    ret
+.global sa_pthread_join
+sa_pthread_join:
+    xorl %eax, %eax
+    ret
+.global pthread_drop
+pthread_drop:
+    xorl %eax, %eax
+    ret
     .section .note.GNU-stack,"",@progbits
 """
 
