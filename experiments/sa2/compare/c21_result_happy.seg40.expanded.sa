@@ -1,0 +1,28 @@
+// Segment 40 positive: built-in Result Ok path with postfix ?. Expected exit 7.
+@helper() -> i64:
+L_ENTRY:
+    r = stack_alloc 16
+    store r+0, 0 as i64
+    store r+8, 7 as i64
+    __sa2_m_0_tag = load r+0 as i64
+    __sa2_m_0_c0 = eq __sa2_m_0_tag, 0
+    br __sa2_m_0_c0 -> L_SA2_then_0, L_SA2_else_0
+L_SA2_then_0:
+            x = load r+8 as i64
+    jmp L_SA2_end_0
+L_SA2_else_0:
+    __sa2_m_0_c1 = eq __sa2_m_0_tag, 1
+    br __sa2_m_0_c1 -> L_SA2_then_1, L_SA2_else_1
+L_SA2_then_1:
+            sa2_rq_0_err = load r+8 as i64
+            return sa2_rq_0_err
+L_SA2_else_1:
+            panic(32)
+L_SA2_end_0:
+    return x
+
+@main() -> i32:
+L_ENTRY:
+    z = call @helper()
+    return z
+

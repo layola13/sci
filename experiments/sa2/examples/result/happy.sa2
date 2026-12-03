@@ -1,0 +1,11 @@
+// Segment 40 positive: built-in Result Ok path with postfix ?. Expected exit 7.
+@helper() -> Result(i64):
+L_ENTRY:
+    r = Ok(7)
+    x = r?
+    return x
+
+@main() -> i32:
+L_ENTRY:
+    z = call @helper()
+    return z

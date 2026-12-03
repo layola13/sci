@@ -113,6 +113,7 @@ mapfile -t corpus < <(
             -not -path "$HERE/compare/c07_take.seg32.embed.sa2" \
             -not -path "$HERE/examples/enum/*" \
             -not -path "$HERE/examples/match/*" \
+            -not -path "$HERE/examples/result/*" \
             -not -path "$HERE/out/*"
         if [[ -d /home/ctyun/sa2-probe ]]; then
             find /home/ctyun/sa2-probe -maxdepth 1 -type f -name '*.sa2'

@@ -92,6 +92,15 @@
 //! is refused loudly — never a silent fall-through. No inference, no new SA
 //! instruction. See SA2-DESIGN.md §122-126.
 //!
+//! Phase 15 (segment 40) adds a built-in two-variant Result enum (Ok/Err)
+//! built with the exact segment-38 layout, a function return annotation
+//! `-> Result(<ty>):` that fixes the payload type from the declaration only,
+//! and postfix `x?` on a provably-Result binding. `?` is lowered by synthesising
+//! the hand-written match and reusing the segment-39 `parseMatch`, so the
+//! emitted bytes are identical to the hand-written match form. `?` outside a
+//! Result function, on a non-Result binding, and a mismatched Ok/Err payload
+//! are loud, named boundaries. No generics, no inference. See §127-131.
+//!
 //! Phase 11 (segment 33) adds fixed-length buffer declarations and index
 //! access: `buf NAME TYPE LEN` binds a source-declared buffer and lowers to
 //! `stack_alloc` plus deterministic per-slot zero stores; the explicit `raw`
@@ -268,6 +277,14 @@ const Ctx = struct {
     enum_names: std.ArrayListUnmanaged([]const u8) = .empty,
     // Segment 39: deterministic temp-name allocator for match tag/eq temps.
     match_counter: usize = 0,
+    // Segment 40: a function header may declare `-> Result(<ty>):`. The payload
+    // type comes only from that annotation; nothing is inferred. The built-in
+    // Result enum/record below are rebuilt at every function header, so `?`
+    // and Ok/Err construction share the exact segment-38/39 paths.
+    result_payload_ty: []const u8 = "", // empty = current fn does not return Result
+    result_enum: EnumDecl = undefined,
+    result_record: StructDecl = undefined,
+    result_counter: usize = 0, // deterministic suffix for `?` payload bindings
     // Set by failNamed so a diagnostic can carry the offending callee name.
     msg_name: []const u8 = "",
 };
@@ -1695,6 +1712,12 @@ fn containsStructToken(s: []const u8) bool {
 /// Innermost-scope-first lookup; a nested block sees outer declarations, and
 /// same-name declarations in an inner block shadow (SA2's usual name rule).
 fn lookupStruct(ctx: *const Ctx, name: []const u8) ?*const StructDecl {
+    // Segment 40: Result is a built-in synthetic enum record whose payload
+    // type is fixed by the enclosing function's return annotation. It is not
+    // written into a lexical scope, so it survives the nested parseBlocks a
+    // `match` arm or a `?` lowering pushes.
+    if (std.mem.eql(u8, name, "Result") and ctx.result_payload_ty.len != 0)
+        return &ctx.result_record;
     var si = ctx.struct_scopes.items.len;
     while (si > 0) {
         si -= 1;
@@ -2325,7 +2348,7 @@ fn isOwnEnumError(err: anyerror) bool {
         error.EnumPayloadTypeUnsupported, error.EnumNotDecl,
         error.EnumConstructionMalformed, error.EnumUndeclared, error.EnumNotProvable,
         error.EnumVariantUnknown, error.EnumPayloadArity, error.EnumPayloadTypeMismatch,
-        error.EnumConstructionBadContext => true,
+        error.EnumConstructionBadContext, error.ResultReserved => true,
         else => false,
     };
 }
@@ -2347,6 +2370,7 @@ fn enumErrorMessage(err: anyerror) []const u8 {
         error.EnumPayloadArity => "variant construction supplied the wrong number of payload values",
         error.EnumPayloadTypeMismatch => "variant payload value does not match its declared slot type",
         error.EnumConstructionBadContext => "variant construction is only allowed as a whole assignment RHS",
+        error.ResultReserved => "Result is a built-in enum; do not declare it (SA2-DESIGN.md §127)",
         else => "enum boundary (SA2-DESIGN.md §117-121)",
     };
 }
@@ -2354,6 +2378,9 @@ fn enumErrorMessage(err: anyerror) []const u8 {
 /// Innermost-scope-first lookup; nested blocks see outer declarations and
 /// same-name inner declarations shadow them (SA2's usual name rule).
 fn lookupEnum(ctx: *const Ctx, name: []const u8) ?*const EnumDecl {
+    // Segment 40: built-in Result (see lookupStruct).
+    if (std.mem.eql(u8, name, "Result") and ctx.result_payload_ty.len != 0)
+        return &ctx.result_enum;
     var si = ctx.enum_scopes.items.len;
     while (si > 0) {
         si -= 1;
@@ -2368,6 +2395,7 @@ fn lookupEnum(ctx: *const Ctx, name: []const u8) ?*const EnumDecl {
 }
 
 fn isEnumDeclaredAnywhere(ctx: *const Ctx, name: []const u8) bool {
+    if (std.mem.eql(u8, name, "Result") and ctx.result_payload_ty.len != 0) return true;
     for (ctx.enum_names.items) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
 }
@@ -2422,6 +2450,7 @@ fn parseEnumDecl(
     if (name_end == p) return error.EnumMissingName;
     const name = t[p..name_end];
     if (!isIdentifier(name)) return error.EnumMissingName;
+    if (std.mem.eql(u8, name, "Result")) return error.ResultReserved;
     p = skipEnumSpace(t, name_end);
     if (p >= t.len or t[p] != '{') return error.EnumMalformed;
     p += 1;
@@ -2960,6 +2989,220 @@ fn parseMatch(
         try result.appendSlice(final_else.?);
     }
     return result.toOwnedSlice();
+}
+
+// ---- Segment 40: built-in Result and postfix `?` ------------------------
+//
+// Result is a two-variant enum built from the exact segment-38 layout: slot 0
+// is an i64 tag (Ok=0, Err=1), slot 1 is the payload, width is two 8-byte
+// slots. Its payload type is fixed by the enclosing function's return
+// annotation `-> Result(<ty>):`; the expander never infers it. Ok(x) / Err(e)
+// are variant constructions on that built-in enum and go through the same
+// `lowerEnumConstruction` path as `Shape.Circle(...)`. Postfix `x?` is lowered
+// by synthesising the hand-written `match x { Ok(v) {} Err(e) { return
+// e } }` and feeding it to the segment-39 `parseMatch`, so the bytes are
+// by construction identical to the hand-written match form.
+
+fn isOwnResultError(err: anyerror) bool {
+    return switch (err) {
+        error.ResultAnnotationMalformed, error.ResultPayloadTypeUnsupported,
+        error.ResultTempCollision, error.QuestionMalformed,
+        error.QuestionOutsideResultFn, error.QuestionSubjectNotResult,
+        error.ResultPayloadTypeMismatch, error.ResultReserved => true,
+        else => false,
+    };
+}
+
+fn resultErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.ResultAnnotationMalformed => "ResultAnnotationMalformed: return annotation must be spelled `-> Result(i64):` or `-> Result(ptr):`",
+        error.ResultPayloadTypeUnsupported => "ResultPayloadTypeUnsupported: Result payload type must be i64 or ptr (no inference)",
+        error.ResultTempCollision => "ResultTempCollision: `?` payload temp name is already declared in this source",
+        error.QuestionMalformed => "QuestionMalformed: `?` must follow a single binding identifier (assignment RHS only)",
+        error.QuestionOutsideResultFn => "QuestionOutsideResultFn: `?` is only allowed in a function declared `-> Result(<ty>):`",
+        error.QuestionSubjectNotResult => "QuestionSubjectNotResult: `?` subject is not provably a Result binding",
+        error.ResultPayloadTypeMismatch => "ResultPayloadTypeMismatch: Ok/Err payload does not match the declared Result type",
+        error.ResultReserved => "ResultReserved: Result is built in, do not declare `enum Result`",
+        else => "Result boundary (SA2-DESIGN.md §127-131)",
+    };
+}
+
+const ResultAnnotation = struct {
+    ret_start: usize,
+    ret_end: usize,
+    text: []const u8,
+};
+
+/// Locate the return type token of a function header, if it is a Result
+/// annotation. `Result(i64)` is a single token (no whitespace/comma), so the
+/// segment-31 `parseFuncHeader` recognises the header unchanged.
+fn resultAnnotation(line: []const u8) ?ResultAnnotation {
+    const arrow = std.mem.indexOf(u8, line, "->") orelse return null;
+    const after = arrow + 2;
+    const colon = std.mem.indexOfScalarPos(u8, line, after, ':') orelse return null;
+    var rs = after;
+    while (rs < colon and (line[rs] == ' ' or line[rs] == '\t')) rs += 1;
+    var re = colon;
+    while (re > rs and (line[re - 1] == ' ' or line[re - 1] == '\t')) re -= 1;
+    if (rs == re) return null;
+    const text = line[rs..re];
+    if (!std.mem.startsWith(u8, text, "Result")) return null;
+    return .{ .ret_start = rs, .ret_end = re, .text = text };
+}
+
+/// Install the built-in Result enum and its synthetic struct record from the
+/// annotation's single declared payload type. Both variants share that type.
+fn setupBuiltinResult(allocator: std.mem.Allocator, ctx: *Ctx, ty: []const u8) !void {
+    const payload = try allocator.alloc(EnumPayloadField, 1);
+    payload[0] = .{ .name = "payload", .type_name = ty, .slot = 1 };
+    const variants = try allocator.alloc(EnumVariant, 2);
+    variants[0] = .{ .name = "Ok", .index = 0, .payload = payload };
+    variants[1] = .{ .name = "Err", .index = 1, .payload = payload };
+    ctx.result_enum = .{ .name = "Result", .variants = variants, .width = 2 };
+    const fields = try allocator.alloc(StructField, 2);
+    fields[0] = .{ .name = "tag", .type_name = "i64", .offset = 0 };
+    fields[1] = .{ .name = "payload", .type_name = ty, .offset = struct_slot_size };
+    ctx.result_record = .{
+        .name = "Result", .fields = fields, .size = 2 * struct_slot_size,
+        .is_enum_record = true,
+    };
+    ctx.result_payload_ty = ty;
+}
+
+/// Process a function header: a Result annotation sets up the built-in enum,
+/// clears bindings that leaked from a previous function, and is erased to the
+/// declared payload type. The built-in record exists only for the `?` tag
+/// dispatch; at SA level the function returns the payload register, so a
+/// hand-written `return` stays byte-identical and `sa check` never sees a
+/// returned stack allocation. A non-Result header clears the per-function state.
+fn applyResultAnnotation(
+    allocator: std.mem.Allocator,
+    ctx: *Ctx,
+    line: []const u8,
+) !?[]const u8 {
+    const ann = resultAnnotation(line) orelse {
+        ctx.result_payload_ty = "";
+        return null;
+    };
+    var malformed = false;
+    var ty: []const u8 = "";
+    if (std.mem.startsWith(u8, ann.text, "Result(") and
+        std.mem.endsWith(u8, ann.text, ")") and ann.text.len > "Result()".len)
+    {
+        ty = ann.text["Result(".len .. ann.text.len - 1];
+    } else malformed = true;
+    if (!malformed and !isEnumFieldType(ty)) {
+        // Keep the specific name for an unsupported but well-spelled type.
+        return error.ResultPayloadTypeUnsupported;
+    }
+    if (malformed) return error.ResultAnnotationMalformed;
+
+    // A Result binding from an earlier function must not be provable here:
+    // the whole file is one top-level parseBlock, so struct values leak
+    // otherwise. Drop them at each Result-returning header.
+    if (ctx.struct_scopes.items.len != 0) {
+        const values = &ctx.struct_scopes.items[0].values;
+        var kept: usize = 0;
+        for (values.items) |v| {
+            if (std.mem.eql(u8, v.type_name, "Result")) continue;
+            values.items[kept] = v;
+            kept += 1;
+        }
+        values.shrinkRetainingCapacity(kept);
+    }
+    try setupBuiltinResult(allocator, ctx, ty);
+    return try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{
+        line[0..ann.ret_start], ty, line[ann.ret_end..],
+    });
+}
+
+/// Bare `Ok(v)` / `Err(e)` rewrites to `Result.Ok(v)` / `Result.Err(e)` and
+/// then takes the ordinary enum-construction path. Outside a Result function
+/// there is no built-in Result, so the bare form is not rewritten at all.
+fn rewriteBareResultCtor(allocator: std.mem.Allocator, line: []const u8, ctx: *const Ctx) !?[]const u8 {
+    if (ctx.result_payload_ty.len == 0) return null;
+    const t = trim(line);
+    const asn = assignmentLiteralRhs(t) orelse return null;
+    const prefix = if (std.mem.startsWith(u8, asn.rhs, "Ok("))
+        "Ok("
+    else if (std.mem.startsWith(u8, asn.rhs, "Err("))
+        "Err("
+    else
+        return null;
+    const candidate = try std.fmt.allocPrint(allocator, "Result.{s}", .{asn.rhs});
+    if (parseEnumConstruction(candidate) == null) return null;
+    _ = prefix;
+    return try std.fmt.allocPrint(allocator, "{s}{s} = Result.{s}", .{
+        leadingWhitespace(line), asn.name, asn.rhs,
+    });
+}
+
+/// Reject an explicit payload annotation that disagrees with the declared
+/// Result type, and a string-literal payload. No inference: a bare operand is
+/// stored with the declared slot type by lowerEnumConstruction.
+fn checkResultPayload(allocator: std.mem.Allocator, rhs: []const u8, ctx: *const Ctx) !void {
+    const ctor = parseEnumConstruction(rhs) orelse return;
+    if (!std.mem.eql(u8, ctor.enum_name, "Result")) return;
+    const decl = lookupEnum(ctx, "Result") orelse return;
+    var variant: ?*const EnumVariant = null;
+    for (decl.variants) |*v| {
+        if (std.mem.eql(u8, v.name, ctor.variant_name)) {
+            variant = v;
+            break;
+        }
+    }
+    const v = variant orelse return; // unknown variant: enum path names it
+    if (v.payload.len == 0) return;
+    const args = parseEnumArgs(allocator, ctor.args) catch return;
+    if (args.len == 0) return;
+    const want = v.payload[0].type_name;
+    const arg = trim(args[0]);
+    if (std.mem.indexOf(u8, arg, " as ")) |pos| {
+        const got = trim(arg[pos + 4 ..]);
+        if (!std.mem.eql(u8, got, want)) return error.ResultPayloadTypeMismatch;
+    }
+    if (std.mem.indexOfScalar(u8, arg, '"') != null) return error.ResultPayloadTypeMismatch;
+}
+
+/// A subject is provably Result only when it was constructed on the built-in
+/// Result enum in this function. Ordinary integers, struct values and names
+/// from a previous function are rejected.
+fn isResultBinding(ctx: *const Ctx, subject: []const u8) bool {
+    if (ctx.result_payload_ty.len == 0) return false;
+    const value = lookupStructValue(ctx, subject) orelse return false;
+    if (!std.mem.eql(u8, value.type_name, "Result")) return false;
+    const record = lookupStruct(ctx, "Result") orelse return false;
+    return record.is_enum_record and lookupEnum(ctx, "Result") != null;
+}
+
+/// Lower `x = r?` by synthesising the hand-written match and reusing
+/// `parseMatch`. The generated names are ordinary identifiers (not the
+/// reserved `__sa2_` prefix) so the hand-written `.sa2` match form expands to
+/// byte-identical SA.
+fn lowerQuestion(
+    allocator: std.mem.Allocator,
+    lines_out: *std.array_list.Managed(Node),
+    name: []const u8,
+    subject: []const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) !void {
+    const qn = ctx.result_counter;
+    ctx.result_counter += 1;
+    const err_bind = try std.fmt.allocPrint(allocator, "sa2_rq_{d}_err", .{qn});
+    if (inNames(ctx.var_names.items, err_bind)) return error.ResultTempCollision;
+
+    var synth = std.array_list.Managed([]const u8).init(allocator);
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}match {s} {{", .{ indent, subject }));
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}    Ok({s}) {{", .{ indent, name }));
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}    }}", .{indent}));
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}    Err({s}) {{", .{ indent, err_bind }));
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}        return {s}", .{ indent, err_bind }));
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}    }}", .{indent}));
+    try synth.append(try std.fmt.allocPrint(allocator, "{s}}}", .{indent}));
+    var si: usize = 0;
+    const nodes = try parseMatch(allocator, synth.items, &si, ctx);
+    try lines_out.appendSlice(nodes);
 }
 
 // ---- Segment 25: string literal sugar -----------------------------------
@@ -4801,6 +5044,12 @@ fn parseBlock(
             }
             if (try rewriteFnptrParams(allocator, effective_line, ctx)) |rewritten|
                 effective_line = rewritten;
+            // Segment 40: `-> Result(<ty>):` installs the built-in enum and is
+            // erased to the hand-written SA return type `-> ptr:`.
+            const ann_name = if (resultAnnotation(effective_line)) |ra| ra.text else "Result";
+            const result_line = applyResultAnnotation(allocator, ctx, effective_line) catch |err|
+                return failNamed(ctx, line_no, resultErrorMessage(err), ann_name, err);
+            if (result_line) |rewritten| effective_line = rewritten;
             // Segment 31: a header written without `@` gets the prefix back,
             // emitting byte-for-byte what the author-written `@` form emits.
             // Explicit `@` / `@export` headers are left untouched.
@@ -4853,6 +5102,8 @@ fn parseBlock(
         // registers the variant table and a synthetic record for dot reads.
         if (isEnumKeywordAt(t_eff)) {
             parseEnumDecl(allocator, lines, idx, ctx) catch |err| {
+                if (err == error.ResultReserved)
+                    return failNamed(ctx, line_no, enumErrorMessage(err), "Result", err);
                 return fail(ctx, line_no, enumErrorMessage(err), err);
             };
             idx.* += 1;
@@ -4913,6 +5164,23 @@ fn parseBlock(
                 return fail(ctx, line_no, constErrorMessage(err), err);
             };
             t = trim(effective_line);
+        }
+
+        // Segment 40: bare `Ok(v)` / `Err(e)` are variant constructions on the
+        // built-in Result; their payload is checked against the annotation
+        // before the ordinary enum-construction path lowers them.
+        if (try rewriteBareResultCtor(allocator, effective_line, ctx)) |rewritten| {
+            effective_line = rewritten;
+            t = trim(effective_line);
+        }
+        {
+            const t_res = trim(effective_line);
+            if (assignmentLiteralRhs(t_res)) |asn_res| {
+                checkResultPayload(allocator, asn_res.rhs, ctx) catch |err| {
+                    const nm = if (parseEnumConstruction(asn_res.rhs)) |c| c.variant_name else "Result";
+                    return failNamed(ctx, line_no, resultErrorMessage(err), nm, err);
+                };
+            }
         }
 
         // Segment 24: a struct literal is only legal as a plain assignment
@@ -4991,6 +5259,29 @@ fn parseBlock(
         if (hasBadEnumConstructionSurface(t_enum, ctx)) {
             const nm = if (parseEnumConstruction(t_enum)) |c| c.enum_name else t_enum;
             return failNamed(ctx, line_no, enumErrorMessage(error.EnumConstructionBadContext), nm, error.EnumConstructionBadContext);
+        }
+
+        // Segment 40: postfix `?` on a binding provably built as a Result.
+        // It lowers through the segment-39 match path, byte-identically to
+        // the corresponding hand-written match.
+        const t_question = trim(effective_line);
+        if (assignmentLiteralRhs(t_question)) |asn_q| {
+            const rhs_q = stripVecTrailingComment(asn_q.rhs);
+            if (rhs_q.len != 0 and rhs_q[rhs_q.len - 1] == '?') {
+                const subject_q = trim(rhs_q[0 .. rhs_q.len - 1]);
+                if (ctx.result_payload_ty.len == 0)
+                    return failNamed(ctx, line_no, resultErrorMessage(error.QuestionOutsideResultFn), asn_q.name, error.QuestionOutsideResultFn);
+                if (!isIdentifier(subject_q))
+                    return fail(ctx, line_no, resultErrorMessage(error.QuestionMalformed), error.QuestionMalformed);
+                if (!isResultBinding(ctx, subject_q))
+                    return failNamed(ctx, line_no, resultErrorMessage(error.QuestionSubjectNotResult), subject_q, error.QuestionSubjectNotResult);
+                lowerQuestion(allocator, &nodes, asn_q.name, subject_q,
+                    leadingWhitespace(effective_line), ctx) catch |err| {
+                    return failNamed(ctx, line_no, resultErrorMessage(err), subject_q, err);
+                };
+                idx.* += 1;
+                continue;
+            }
         }
 
         // Segment 27: a whole-RHS Vec method call (or a bare `v.set(...)`)
@@ -5610,7 +5901,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v16";
+pub const expander_version = "sa2-expand-v17";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -9732,7 +10023,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v16", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v17", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -9933,5 +10224,113 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v16", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v17", expander_version);
+}
+
+// ---- Segment 40: Result and ? sugar ---------------------------------------
+
+fn expectResultErr(a: std.mem.Allocator, src: []const u8, err: anyerror, name: []const u8) !void {
+    var diag = Diag{};
+    _ = expandSource(a, src, &diag) catch |e| {
+        try std.testing.expectEqual(err, e);
+        try std.testing.expectEqualStrings(name, diag.name());
+        try std.testing.expect(diag.line_no > 0);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment40: ? lowers byte-identically to the hand-written match form" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const qsrc =
+        "@helper() -> Result(i64):\nL_ENTRY:\n" ++
+        "    r = Ok(7)\n" ++
+        "    x = r?\n" ++
+        "    return x\n";
+    const msrc =
+        "@helper() -> Result(i64):\nL_ENTRY:\n" ++
+        "    r = Ok(7)\n" ++
+        "    match r {\n" ++
+        "        Ok(x) {\n" ++
+        "        }\n" ++
+        "        Err(sa2_rq_0_err) {\n" ++
+        "            return sa2_rq_0_err\n" ++
+        "        }\n" ++
+        "    }\n" ++
+        "    return x\n";
+    try std.testing.expectEqualStrings(try expandForTest(a, qsrc), try expandForTest(a, msrc));
+}
+
+test "segment40: Result uses the segment-38 two-slot layout and annotation is erased" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@helper() -> Result(i64):\nL_ENTRY:\n" ++
+        "    r = Ok(7)\n    x = r?\n    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@helper() -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = stack_alloc 16\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store r+0, 0 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store r+8, 7 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "            x = load r+8 as i64\n") != null);
+}
+
+test "segment40: Err returns its payload early" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@helper() -> Result(i64):\nL_ENTRY:\n" ++
+        "    r = Err(36)\n    x = r?\n    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store r+0, 1 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "            return sa2_rq_0_err\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_end_0:\n") != null);
+}
+
+test "segment40: ? outside a Result function is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> i32:\nL_ENTRY:\n    n = 5\n    x = n?\n    return x\n",
+        error.QuestionOutsideResultFn, "x");
+}
+
+test "segment40: ? on a non-Result binding is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    n = 5\n    x = n?\n    return x\n",
+        error.QuestionSubjectNotResult, "n");
+}
+
+test "segment40: mismatched Ok payload is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    r = Ok(5 as ptr)\n    return r\n",
+        error.ResultPayloadTypeMismatch, "Ok");
+}
+
+test "segment40: malformed annotation and declared enum Result are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i32):\nL_ENTRY:\n    return 0\n",
+        error.ResultPayloadTypeUnsupported, "Result(i32)");
+    try expectResultErr(arena.allocator(),
+        "enum Result { Ok(x: i64) }\n@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.ResultReserved, "Result");
+}
+
+test "segment40: expansion is deterministic and version is v17" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        "@helper() -> Result(ptr):\nL_ENTRY:\n" ++
+        "    r = Ok(mem)\n" ++
+        "    x = r?\n" ++
+        "    !x\n" ++
+        "    return 0\n";
+    try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
+    try std.testing.expectEqualStrings("sa2-expand-v17", expander_version);
 }
