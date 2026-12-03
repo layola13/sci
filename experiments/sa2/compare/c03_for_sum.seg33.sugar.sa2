@@ -1,0 +1,20 @@
+// C03-SA2: for-loop accumulation over an in-memory array (sum 1..5 = 15).
+// Expected exit code: 15.
+@main() -> i32:
+L_ENTRY:
+    buf data i64 5 raw
+    data[0] = 1
+    data[1] = 2
+    data[2] = 3
+    data[3] = 4
+    data[4] = 5
+    sum = 0
+    i = 0
+    more = i < 5
+    for more {
+        v = data[i]
+        sum = sum + v
+        i = i + 1
+        more = i < 5
+    }
+    return sum

@@ -1,0 +1,6 @@
+// Segment 33 negative: index receiver never declared by `buf NAME TYPE LEN`.
+@main() -> i32:
+L_ENTRY:
+    i = 0
+    x = data[i]
+    return x

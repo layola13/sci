@@ -61,6 +61,17 @@
 //! (declared in this source and not a variable name) — every other surface is
 //! a loud, line-numbered boundary. See SA2-DESIGN.md §92-96.
 //!
+//! Phase 11 (segment 33) adds fixed-length buffer declarations and index
+//! access: `buf NAME TYPE LEN` binds a source-declared buffer and lowers to
+//! `stack_alloc` plus deterministic per-slot zero stores; the explicit `raw`
+//! variant lowers to the allocation alone so an author who initialises every
+//! slot can match the existing hand-written c03/c09 byte-for-byte. `x = a[i]`
+//! and `a[i] = v` lower to the hand-written off / addr / load-or-store chain
+//! (byte offset = element width * index; width 1 skips the off line). Only
+//! whole-RHS reads and bare write statements are released; every other
+//! bracket surface is a loud, line-numbered boundary. No bounds checks, no
+//! type inference, no ownership tracking. See SA2-DESIGN.md §107-111.
+//!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
 //! every exit path from that scope (block end, break, continue, return), in
@@ -185,6 +196,11 @@ const Ctx = struct {
     // Segment 31: file-wide function table and variable-name set (see above).
     funcs: std.ArrayListUnmanaged(FuncSig) = .empty,
     var_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    // Segment 33: one buffer declaration/binding table per parseBlock (same
+    // block/shadow rule as vec/struct/string). A `buf NAME TYPE LEN` line
+    // declares and binds NAME immediately; index access is legal only for a
+    // name bound here. No type inference, no bounds checks.
+    buf_scopes: std.ArrayListUnmanaged(BufScope) = .empty,
 };
 
 // ---- Segment 21: `const` literal constants -------------------------------
@@ -3022,6 +3038,327 @@ fn hasBadVecSurface(line: []const u8) bool {
     return false;
 }
 
+// ---- Segment 33: fixed-length buffer declaration + index access ---------
+//
+// `buf NAME TYPE LEN` is a zero-byte-emission, declaration-position table
+// entry that also binds NAME. The canonical form emits `stack_alloc` plus
+// deterministic per-slot zero stores; `raw` emits only the allocation, so an
+// author who initialises every slot can reproduce the hand-written c03/c09
+// byte-for-byte. `a[i]` lowers to the hand-written off / addr / load-or-store
+// chain using the element width from the declaration: no bounds checks, no
+// type inference, no ownership tracking. See SA2-DESIGN.md §107-111.
+
+const BufBinding = struct {
+    name: []const u8,
+    elem: []const u8,
+    len: usize,
+    width: usize,
+};
+
+const BufScope = struct {
+    bindings: std.ArrayListUnmanaged(BufBinding) = .empty,
+};
+
+/// Released element types and their byte widths. `ptr` is a released SA `as`
+/// type (§50.6) but is not a numeric buffer element; an unknown token is a
+/// loud boundary, never a guessed width.
+fn bufElemWidth(elem: []const u8) ?usize {
+    if (std.mem.eql(u8, elem, "u8")) return 1;
+    if (std.mem.eql(u8, elem, "u16")) return 2;
+    if (std.mem.eql(u8, elem, "u32") or std.mem.eql(u8, elem, "i32")) return 4;
+    if (std.mem.eql(u8, elem, "u64") or std.mem.eql(u8, elem, "i64")) return 8;
+    return null;
+}
+
+/// `buf` only denotes the sugar when it has the full declaration shape
+/// `buf NAME TYPE LEN`; a register named `buf` (`buf = take ...`) stays SA.
+fn bufDeclTokenAt(s: []const u8, i: usize) bool {
+    if (i + 3 > s.len or !std.mem.eql(u8, s[i .. i + 3], "buf")) return false;
+    if (i > 0 and (std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '@')) return false;
+    if (i + 3 < s.len and (std.ascii.isAlphanumeric(s[i + 3]) or s[i + 3] == '_')) return false;
+    var p = skipStructSpace(s, i + 3);
+    const ne = structWordEnd(s, p);
+    if (ne == p) return false;
+    p = skipStructSpace(s, ne);
+    const te = structWordEnd(s, p);
+    if (te == p) return false;
+    p = skipStructSpace(s, te);
+    const le = memParseInt(s, &p);
+    return le != null;
+}
+
+fn isBufKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "buf")) return false;
+    if (!(t.len == 3 or t[3] == ' ' or t[3] == '\t')) return false;
+    const p = skipStructSpace(t, 3);
+    return !(p < t.len and t[p] == '=');
+}
+
+/// Declaration-shaped `buf` outside declaration position (quote/comment
+/// aware), so prose and a register named `buf` never trip the guard.
+fn containsBufToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and bufDeclTokenAt(s, i)) return true;
+        i += 1;
+    }
+    return false;
+}
+
+fn lookupBuf(ctx: *const Ctx, name: []const u8) ?*const BufBinding {
+    var si = ctx.buf_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const bs = ctx.buf_scopes.items[si].bindings.items;
+        var bi = bs.len;
+        while (bi > 0) {
+            bi -= 1;
+            if (std.mem.eql(u8, bs[bi].name, name)) return &bs[bi];
+        }
+    }
+    return null;
+}
+
+const BufDecl = struct {
+    binding: BufBinding,
+    zero_init: bool,
+};
+
+/// `buf NAME TYPE LEN [raw]` on one line. LEN is a positive decimal integer;
+/// TYPE must be one of the released numeric element widths. The optional
+/// `raw` marker suppresses zero stores and emits only the allocation.
+fn parseBufDecl(line: []const u8, ctx: *const Ctx) !BufDecl {
+    _ = ctx;
+    const t = stripVecTrailingComment(line);
+    var p = skipStructSpace(t, 3);
+    const ne = structWordEnd(t, p);
+    if (ne == p) return error.BufMissingName;
+    const name = t[p..ne];
+    if (!isIdentifier(name)) return error.BufMissingName;
+    p = skipStructSpace(t, ne);
+    const te = structWordEnd(t, p);
+    if (te == p) return error.BufMissingType;
+    const elem = t[p..te];
+    p = skipStructSpace(t, te);
+    const le = memParseInt(t, &p);
+    if (le == null) return error.BufMissingLen;
+    const len = std.fmt.parseInt(usize, le.?, 10) catch return error.BufBadLength;
+    if (len == 0) return error.BufBadLength;
+    const width = bufElemWidth(elem) orelse {
+        if (std.mem.eql(u8, elem, "ptr") or std.mem.eql(u8, elem, "f64") or std.mem.eql(u8, elem, "f32"))
+            return error.BufElemTypeUnsupported;
+        return error.BufElemTypeUndeclared;
+    };
+    if (len > max_source_bytes / width) return error.BufBadLength;
+    var zero_init = true;
+    p = skipStructSpace(t, p);
+    if (p < t.len) {
+        const we = structWordEnd(t, p);
+        if (we == p or !std.mem.eql(u8, t[p..we], "raw") or !memAtEnd(t, we))
+            return error.BufMalformed;
+        zero_init = false;
+    }
+    return .{ .binding = .{ .name = name, .elem = elem, .len = len, .width = width }, .zero_init = zero_init };
+}
+
+fn isOwnBufError(err: anyerror) bool {
+    return switch (err) {
+        error.BufMissingName, error.BufMissingType, error.BufMissingLen, error.BufBadLength,
+        error.BufMalformed, error.BufElemTypeUnsupported, error.BufElemTypeUndeclared,
+        error.BufRedefinition, error.BufNotDecl, error.BufUndeclaredReceiver,
+        error.BufNotBufferBinding, error.BufIndexMalformed, error.BufIndexBadContext,
+        error.BufIndexTempCollision => true,
+        else => false,
+    };
+}
+
+fn bufErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.BufMissingName => "buf declaration missing name (expected `buf NAME TYPE LEN`)",
+        error.BufMissingType => "buf declaration missing element type (expected `buf NAME TYPE LEN`)",
+        error.BufMissingLen => "buf declaration missing length (expected `buf NAME TYPE LEN`)",
+        error.BufBadLength => "buf length must be a positive decimal integer with a representable byte size",
+        error.BufMalformed => "malformed buf declaration (expected `buf NAME TYPE LEN [raw]` on one line)",
+        error.BufElemTypeUnsupported => "buf element type not released: use u8/u16/u32/i32/u64/i64 (SA2-DESIGN.md §108)",
+        error.BufElemTypeUndeclared => "unknown buf element type (use u8/u16/u32/i32/u64/i64)",
+        error.BufRedefinition => "buffer redeclared in the same scope",
+        error.BufNotDecl => "buf is only allowed as a declaration at line start (SA2-DESIGN.md §108)",
+        error.BufUndeclaredReceiver => "index receiver is not declared by a preceding `buf NAME TYPE LEN` (SA2-DESIGN.md §109)",
+        error.BufNotBufferBinding => "index receiver is a register binding, not a declared buffer (SA2-DESIGN.md §109)",
+        error.BufIndexMalformed => "malformed buffer index (expected `NAME[i]` with a plain integer literal or identifier)",
+        error.BufIndexBadContext => "buffer index is only allowed as a whole assignment RHS or a bare `a[i] = v` statement (SA2-DESIGN.md §109)",
+        error.BufIndexTempCollision => "buffer index needs `off`/`addr` protocol names; rename the existing `off`/`addr` register (SA2-DESIGN.md §109)",
+        else => "buffer sugar boundary (SA2-DESIGN.md §107-111)",
+    };
+}
+
+/// Emit the declaration: one `stack_alloc` and, unless `raw`, one explicit
+/// zero store per slot. These are existing SA instructions, always emitted
+/// as `.generated` so phase-2 auto-! is unchanged.
+fn lowerBufDecl(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    indent: []const u8,
+    decl: BufDecl,
+) !void {
+    const b = decl.binding;
+    try appendLine(out, allocator, "{s}{s} = stack_alloc {d}", .{ indent, b.name, b.len * b.width });
+    if (decl.zero_init) {
+        var i: usize = 0;
+        while (i < b.len) : (i += 1) {
+            try appendLine(out, allocator, "{s}store {s}+{d}, 0 as {s}", .{ indent, b.name, i * b.width, b.elem });
+        }
+    }
+}
+
+const BufIndex = struct {
+    name: []const u8,
+    index: []const u8,
+    literal: ?usize,
+};
+
+/// Parse a whole `NAME[i]`; the index is a plain non-negative decimal literal
+/// or an identifier. No expressions, no chained brackets, no casts.
+fn parseBufIndex(s_in: []const u8) ?BufIndex {
+    const s = stripVecTrailingComment(s_in);
+    const open = std.mem.indexOfScalar(u8, s, '[') orelse return null;
+    const close = std.mem.lastIndexOfScalar(u8, s, ']') orelse return null;
+    if (close <= open + 1 or trim(s[close + 1 ..]).len != 0) return null;
+    const name = trim(s[0..open]);
+    if (!isIdentifier(name)) return null;
+    const index = trim(s[open + 1 .. close]);
+    if (isVecIntLiteral(index)) {
+        const off = std.fmt.parseInt(usize, index, 10) catch return null;
+        return .{ .name = name, .index = index, .literal = off };
+    }
+    if (!isIdentifier(index)) return null;
+    return .{ .name = name, .index = index, .literal = null };
+}
+
+fn requireBufBinding(ctx: *const Ctx, name: []const u8) !*const BufBinding {
+    if (lookupBuf(ctx, name)) |b| return b;
+    if (isVarName(ctx, name)) return error.BufNotBufferBinding;
+    return error.BufUndeclaredReceiver;
+}
+
+/// The fixed protocol names `off`/`addr` must not silently clobber an
+/// author-visible register. A literal index needs no protocol names at all.
+fn checkBufIndexTemps(ctx: *const Ctx) !void {
+    if (isVarName(ctx, "off") or isVarName(ctx, "addr")) return error.BufIndexTempCollision;
+    if (lookupBuf(ctx, "off") != null or lookupBuf(ctx, "addr") != null) return error.BufIndexTempCollision;
+}
+
+/// Append the hand-written off / addr chain for a variable index. Width 1
+/// folds the index straight into `ptr_add` (the c09 shape); wider elements
+/// reuse the existing expression layer for `off = i * W`, so temp numbering
+/// matches the hand-written c03 exactly.
+fn lowerBufAddress(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    indent: []const u8,
+    b: *const BufBinding,
+    idx: []const u8,
+    ctx: *Ctx,
+) !void {
+    if (b.width == 1) {
+        try appendLine(out, allocator, "{s}addr = ptr_add {s}, {s}", .{ indent, b.name, idx });
+        return;
+    }
+    try checkBufIndexTemps(ctx);
+    const off_line = try std.fmt.allocPrint(allocator, "{s}off = {s} * {d}", .{ indent, idx, b.width });
+    const expanded = (try expandAssignment(allocator, off_line, ctx)) orelse return error.BufIndexMalformed;
+    var it = std.mem.splitScalar(u8, expanded, '\n');
+    while (it.next()) |gl| {
+        if (gl.len == 0) continue;
+        try out.appendSlice(gl);
+        try out.append('\n');
+    }
+    try appendLine(out, allocator, "{s}addr = ptr_add {s}, off", .{ indent, b.name });
+}
+
+fn lowerBufRead(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    indent: []const u8,
+    b: *const BufBinding,
+    idx: BufIndex,
+    lhs: []const u8,
+    ctx: *Ctx,
+) !void {
+    if (idx.literal) |off| {
+        try appendLine(out, allocator, "{s}{s} = load {s}+{d} as {s}", .{ indent, lhs, b.name, off * b.width, b.elem });
+        return;
+    }
+    try lowerBufAddress(allocator, out, indent, b, idx.index, ctx);
+    try appendLine(out, allocator, "{s}{s} = load addr+0 as {s}", .{ indent, lhs, b.elem });
+}
+
+fn lowerBufWrite(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    indent: []const u8,
+    b: *const BufBinding,
+    idx: BufIndex,
+    rhs: []const u8,
+    ctx: *Ctx,
+) !void {
+    if (idx.literal == null) try lowerBufAddress(allocator, out, indent, b, idx.index, ctx);
+    const v = trim(rhs);
+    if (v.len == 0 or std.mem.indexOfScalar(u8, v, '[') != null or
+        std.mem.indexOfScalar(u8, v, '"') != null) return error.BufIndexMalformed;
+    var expr: ?*Expr = try parseExpression(allocator, v);
+    if (expr == null) {
+        // A bare literal / identifier / opaque call is plain SA, not an
+        // expression owned by the expander; evalExpr still handles it with
+        // zero generated lines, matching the hand-written store operand.
+        var p = ExprParser{ .allocator = allocator, .src = v };
+        const e = p.parseExpr() catch return error.BufIndexMalformed;
+        if (p.next() != .eof) return error.BufIndexMalformed;
+        expr = e;
+    }
+    const value = try evalExpr(out, allocator, expr.?, indent, ctx);
+    if (idx.literal) |off| {
+        try appendLine(out, allocator, "{s}store {s}+{d}, {s} as {s}", .{ indent, b.name, off * b.width, value, b.elem });
+    } else {
+        try appendLine(out, allocator, "{s}store addr+0, {s} as {s}", .{ indent, value, b.elem });
+    }
+}
+
+/// Any `IDENT[` left on a line the index paths did not consume is a loud
+/// boundary. `[MACRO]` / `[END_MACRO]` directive lines have no leading
+/// identifier and keep passing through untouched.
+fn hasBadBufSurface(line: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (!in_string and (std.ascii.isAlphabetic(c) or c == '_')) {
+            i += 1;
+            while (i < line.len and (std.ascii.isAlphanumeric(line[i]) or line[i] == '_')) i += 1;
+            var p = i;
+            while (p < line.len and (line[p] == ' ' or line[p] == '\t')) p += 1;
+            if (p < line.len and line[p] == '[') return true;
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 /// Count `{` / `}` outside strings and `//` comments, for the future-decl
 /// pre-scan only. This is a lexical guard, not a parser: nested blocks are
 /// skipped so a block-local const never enters the enclosing scope's table.
@@ -3274,6 +3611,11 @@ fn parseBlock(
     defer {
         _ = ctx.vec_scopes.pop();
     }
+    // Segment 33: same block scoping for buffer declarations/bindings.
+    try ctx.buf_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.buf_scopes.pop();
+    }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
     // Segment 30: pending entry-label insertion for a top-level function
@@ -3414,6 +3756,33 @@ fn parseBlock(
             return fail(ctx, line_no, vecErrorMessage(error.VecNotDecl), error.VecNotDecl);
         }
 
+        // Segment 33: `buf NAME TYPE LEN [raw]` declares and binds a
+        // fixed-length buffer. The declaration emits the allocation (plus
+        // explicit zero stores unless `raw`) and emits no table bytes.
+        const t_buf_decl = trim(effective_line);
+        if (isBufKeywordAt(t_buf_decl)) {
+            const decl = parseBufDecl(effective_line, ctx) catch |err| {
+                return fail(ctx, line_no, bufErrorMessage(err), err);
+            };
+            const scope = &ctx.buf_scopes.items[ctx.buf_scopes.items.len - 1];
+            for (scope.bindings.items) |old| {
+                if (std.mem.eql(u8, old.name, decl.binding.name))
+                    return fail(ctx, line_no, bufErrorMessage(error.BufRedefinition), error.BufRedefinition);
+            }
+            try scope.bindings.append(allocator, decl.binding);
+            var snippet = std.array_list.Managed(u8).init(allocator);
+            try lowerBufDecl(allocator, &snippet, leadingWhitespace(effective_line), decl);
+            var bit = std.mem.splitScalar(u8, snippet.items, '\n');
+            while (bit.next()) |gl| {
+                if (gl.len == 0) continue;
+                try nodes.append(.{ .generated = gl });
+            }
+            idx.* += 1;
+            continue;
+        } else if (containsBufToken(t_buf_decl)) {
+            return fail(ctx, line_no, bufErrorMessage(error.BufNotDecl), error.BufNotDecl);
+        }
+
         if (hasAnyConst(ctx) and !std.mem.startsWith(u8, t_eff, "@const")) {
             effective_line = substituteConsts(allocator, ctx, effective_line) catch |err| {
                 return fail(ctx, line_no, constErrorMessage(err), err);
@@ -3494,6 +3863,65 @@ fn parseBlock(
         }
         if (hasBadVecSurface(t_vec)) {
             return fail(ctx, line_no, vecErrorMessage(error.VecMethodBadContext), error.VecMethodBadContext);
+        }
+
+        // Segment 33: `a[i] = expr` (bare statement) and `x = a[i]` (whole
+        // assignment RHS) are the only released index surfaces. Both descend
+        // to the hand-written off / addr / load-or-store chain. Any other
+        // `IDENT[` surface is a loud boundary below, never raw pass-through.
+        const t_index = trim(effective_line);
+        const index_ok = !std.mem.startsWith(u8, t_index, "//") and
+            !std.mem.startsWith(u8, t_index, "@import");
+        if (index_ok) {
+          if (plainAssignEq(t_index)) |eq| {
+            const lhs = trim(t_index[0..eq]);
+            if (std.mem.indexOfScalar(u8, lhs, '[') != null) {
+                const acc = parseBufIndex(lhs) orelse
+                    return fail(ctx, line_no, bufErrorMessage(error.BufIndexMalformed), error.BufIndexMalformed);
+                const binding = requireBufBinding(ctx, acc.name) catch |err| {
+                    return fail(ctx, line_no, bufErrorMessage(err), err);
+                };
+                var snippet = std.array_list.Managed(u8).init(allocator);
+                lowerBufWrite(allocator, &snippet, leadingWhitespace(effective_line), binding, acc,
+                    trim(t_index[eq + 1 ..]), ctx) catch |err| {
+                    if (isOwnBufError(err)) return fail(ctx, line_no, bufErrorMessage(err), err);
+                    return fail(ctx, line_no, "buffer index expression boundary (float/unknown form)", err);
+                };
+                var iit = std.mem.splitScalar(u8, snippet.items, '\n');
+                while (iit.next()) |gl| {
+                    if (gl.len == 0) continue;
+                    try nodes.append(.{ .generated = gl });
+                }
+                idx.* += 1;
+                continue;
+            }
+          }
+        }
+        if (assignmentLiteralRhs(t_index)) |asn| {
+            if (parseBufIndex(asn.rhs)) |acc| {
+                const binding = requireBufBinding(ctx, acc.name) catch |err| {
+                    return fail(ctx, line_no, bufErrorMessage(err), err);
+                };
+                var snippet = std.array_list.Managed(u8).init(allocator);
+                lowerBufRead(allocator, &snippet, leadingWhitespace(effective_line), binding, acc, asn.name, ctx) catch |err| {
+                    if (isOwnBufError(err)) return fail(ctx, line_no, bufErrorMessage(err), err);
+                    return fail(ctx, line_no, "buffer index boundary", err);
+                };
+                var iit = std.mem.splitScalar(u8, snippet.items, '\n');
+                while (iit.next()) |gl| {
+                    if (gl.len == 0) continue;
+                    try nodes.append(.{ .generated = gl });
+                }
+                idx.* += 1;
+                continue;
+            }
+            if (std.mem.indexOfScalar(u8, asn.rhs, '[')) |open| {
+                if (isIdentifier(trim(asn.rhs[0..open])))
+                    return fail(ctx, line_no, bufErrorMessage(error.BufIndexMalformed), error.BufIndexMalformed);
+            }
+        }
+        if (hasBadBufSurface(effective_line)) {
+            return fail(ctx, line_no, bufErrorMessage(error.BufIndexBadContext), error.BufIndexBadContext);
         }
 
         // Segment 28: field write `p.x = expr`. The dotted LHS is detected
@@ -4002,7 +4430,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v12";
+pub const expander_version = "sa2-expand-v13";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -7202,4 +7630,331 @@ test "segment34: legacy single-identifier loop condition keeps its exact expansi
         "    return 0\n");
     try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
+}
+
+// ---- Segment 33: fixed-length buffer + index access ----------------------
+
+test "segment33: declaration emits allocation plus per-slot zero stores" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data u8 3\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got,
+        "    data = stack_alloc 3\n" ++
+        "    store data+0, 0 as u8\n" ++
+        "    store data+1, 0 as u8\n" ++
+        "    store data+2, 0 as u8\n") != null);
+}
+
+test "segment33: raw declaration emits only the allocation" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 5 raw\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    data = stack_alloc 40\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "store data+") == null);
+}
+
+test "segment33: literal index read and write use direct offsets" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 3 raw\n" ++
+        "    data[1] = 7\n" ++
+        "    x = data[2]\n" ++
+        "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store data+8, 7 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = load data+16 as i64\n") != null);
+}
+
+test "segment33: c03 sugar expands byte-for-byte like the hand-written file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "// C03-SA2: for-loop accumulation over an in-memory array (sum 1..5 = 15).\n" ++
+        "// Expected exit code: 15.\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 5 raw\n" ++
+        "    data[0] = 1\n" ++
+        "    data[1] = 2\n" ++
+        "    data[2] = 3\n" ++
+        "    data[3] = 4\n" ++
+        "    data[4] = 5\n" ++
+        "    sum = 0\n" ++
+        "    i = 0\n" ++
+        "    more = i < 5\n" ++
+        "    for more {\n" ++
+        "        v = data[i]\n" ++
+        "        sum = sum + v\n" ++
+        "        i = i + 1\n" ++
+        "        more = i < 5\n" ++
+        "    }\n" ++
+        "    return sum\n");
+    const want =
+        "// C03-SA2: for-loop accumulation over an in-memory array (sum 1..5 = 15).\n" ++
+        "// Expected exit code: 15.\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    data = stack_alloc 40\n" ++
+        "    store data+0, 1 as i64\n" ++
+        "    store data+8, 2 as i64\n" ++
+        "    store data+16, 3 as i64\n" ++
+        "    store data+24, 4 as i64\n" ++
+        "    store data+32, 5 as i64\n" ++
+        "    sum = 0\n" ++
+        "    i = 0\n" ++
+        "    __sa2_e_0 = slt i, 5\n" ++
+        "    more = __sa2_e_0\n" ++
+        "L_SA2_loop_0_cond:\n" ++
+        "    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end\n" ++
+        "L_SA2_loop_0_body:\n" ++
+        "        __sa2_e_1 = mul i, 8\n" ++
+        "        off = __sa2_e_1\n" ++
+        "        addr = ptr_add data, off\n" ++
+        "        v = load addr+0 as i64\n" ++
+        "        __sa2_e_2 = add sum, v\n" ++
+        "        sum = __sa2_e_2\n" ++
+        "        __sa2_e_3 = add i, 1\n" ++
+        "        i = __sa2_e_3\n" ++
+        "        __sa2_e_4 = slt i, 5\n" ++
+        "        more = __sa2_e_4\n" ++
+        "    jmp L_SA2_loop_0_cond\n" ++
+        "L_SA2_loop_0_end:\n" ++
+        "    return sum\n\n";
+    try std.testing.expectEqualStrings(want, got);
+}
+
+test "segment33: c09 sugar expands byte-for-byte like the hand-written file" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "// C09-SA2: buffer pointer arithmetic, element-by-element sum (1+2+3+4 = 10).\n" ++
+        "// Expected exit code: 10.\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data u8 4 raw\n" ++
+        "    data[0] = 1\n" ++
+        "    data[1] = 2\n" ++
+        "    data[2] = 3\n" ++
+        "    data[3] = 4\n" ++
+        "    s = 0\n" ++
+        "    i = 0\n" ++
+        "    more = i < 4\n" ++
+        "    while more {\n" ++
+        "        v = data[i]\n" ++
+        "        s = s + v\n" ++
+        "        i = i + 1\n" ++
+        "        more = i < 4\n" ++
+        "    }\n" ++
+        "    return s\n");
+    const want =
+        "// C09-SA2: buffer pointer arithmetic, element-by-element sum (1+2+3+4 = 10).\n" ++
+        "// Expected exit code: 10.\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    data = stack_alloc 4\n" ++
+        "    store data+0, 1 as u8\n" ++
+        "    store data+1, 2 as u8\n" ++
+        "    store data+2, 3 as u8\n" ++
+        "    store data+3, 4 as u8\n" ++
+        "    s = 0\n" ++
+        "    i = 0\n" ++
+        "    __sa2_e_0 = slt i, 4\n" ++
+        "    more = __sa2_e_0\n" ++
+        "L_SA2_loop_0_cond:\n" ++
+        "    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end\n" ++
+        "L_SA2_loop_0_body:\n" ++
+        "        addr = ptr_add data, i\n" ++
+        "        v = load addr+0 as u8\n" ++
+        "        __sa2_e_1 = add s, v\n" ++
+        "        s = __sa2_e_1\n" ++
+        "        __sa2_e_2 = add i, 1\n" ++
+        "        i = __sa2_e_2\n" ++
+        "        __sa2_e_3 = slt i, 4\n" ++
+        "        more = __sa2_e_3\n" ++
+        "    jmp L_SA2_loop_0_cond\n" ++
+        "L_SA2_loop_0_end:\n" ++
+        "    return s\n\n";
+    try std.testing.expectEqualStrings(want, got);
+}
+
+test "segment33: variable index write uses off/addr/store and raw expression value" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 2 raw\n" ++
+        "    i = 1\n" ++
+        "    v = 3\n" ++
+        "    data[i] = v + 1\n" ++
+        "    return v\n");
+    try std.testing.expect(std.mem.indexOf(u8, got,
+        "    __sa2_e_0 = mul i, 8\n" ++
+        "    off = __sa2_e_0\n" ++
+        "    addr = ptr_add data, off\n" ++
+        "    __sa2_e_1 = add v, 1\n" ++
+        "    store addr+0, __sa2_e_1 as i64\n") != null);
+}
+
+test "segment33: width-1 variable index skips the off line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data u8 2 raw\n" ++
+        "    i = 1\n" ++
+        "    data[i] = 9\n" ++
+        "    x = data[i]\n" ++
+        "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    addr = ptr_add data, i\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store addr+0, 9 as u8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = load addr+0 as u8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "off =") == null);
+}
+
+test "segment33: bindings are block-scoped and shadow" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 2 raw\n" ++
+        "    data[0] = 1\n" ++
+        "    c = 1\n" ++
+        "    if c {\n" ++
+        "        buf data u8 2 raw\n" ++
+        "        x = data[0]\n" ++
+        "        return x\n" ++
+        "    }\n" ++
+        "    y = data[0]\n" ++
+        "    return y\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "        x = load data+0 as u8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    y = load data+0 as i64\n") != null);
+}
+
+test "segment33: undeclared index receiver is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.BufUndeclaredReceiver, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    i = 0\n" ++
+        "    x = data[i]\n" ++
+        "    return x\n"));
+}
+
+test "segment33: non-buffer binding index is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.BufNotBufferBinding, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    data = stack_alloc 40\n" ++
+        "    i = 0\n" ++
+        "    x = data[i]\n" ++
+        "    return x\n"));
+}
+
+test "segment33: missing type and length are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.BufMissingType, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data\n" ++
+        "    return 0\n"));
+    try std.testing.expectError(error.BufMissingLen, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64\n" ++
+        "    return 0\n"));
+}
+
+test "segment33: mixed and malformed index contexts are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.BufIndexBadContext, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 2 raw\n" ++
+        "    i = 0\n" ++
+        "    x = 1 + data[i]\n" ++
+        "    return x\n"));
+    try std.testing.expectError(error.BufIndexMalformed, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 2 raw\n" ++
+        "    x = data[i + 1]\n" ++
+        "    return x\n"));
+}
+
+test "segment33: redefinition and unsupported element types are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.BufRedefinition, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 2\n" ++
+        "    buf data u8 2\n" ++
+        "    return 0\n"));
+    try std.testing.expectError(error.BufElemTypeUnsupported, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data ptr 2\n" ++
+        "    return 0\n"));
+}
+
+test "segment33: protocol-name collision is loud, no silent clobber" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.BufIndexTempCollision, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf data i64 2 raw\n" ++
+        "    i = 0\n" ++
+        "    off = 0\n" ++
+        "    x = data[i]\n" ++
+        "    return x\n"));
+}
+
+test "segment33: buf register and macro directive lines stay verbatim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "[MACRO] MAP_NEW %out\n" ++
+        "[END_MACRO]\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    buf = alloc 8\n" ++
+        "    ^buf\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "[MACRO] MAP_NEW %out\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    buf = alloc 8\n") != null);
+}
+
+test "segment33: expansion is deterministic and keeps scope-exit auto-!" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "@main() -> i32:\n" ++
+        "    buf data u8 1\n" ++
+        "    data[0] = 4\n" ++
+        "    x = data[0]\n" ++
+        "    return x\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+    try std.testing.expect(std.mem.indexOf(u8, one, "    !data") == null);
 }

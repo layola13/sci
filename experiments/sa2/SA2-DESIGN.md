@@ -2129,6 +2129,67 @@ while/for 亦拒绝、旧标识符写法不变），计数只增不减。
 梯子按 §44 纪律不向探底语料添加可写性协议行，复跑数值不因本段变化。
 
 
+## 107. 第 33 段：定长缓冲声明 + 下标读写糖（去汇编味普查 B 类第 1 名）
+
+**编号说明**。第 34 段先于本段落提交并占用 §102–106；本段按「续写，沿前段编号体例」
+接 §107–111，不追改 §102–106、不回写第 34 段正文。实现与错误串里早先写下的
+§102–106 引用在本段一并校准到 §107–111。
+
+**定位**。存量 `.sa` 的定长缓冲要心算字节数（`stack_alloc 40` = 5 × i64）、逐槽
+`store data+8k, 0` 初始化、循环里反复写 `off = i * 8` / `addr = ptr_add data, off`
+/ `v = load addr+0 as i64` 三行地址链（c03/c09 合计约 17 行纯地址算术）。本段把
+声明与下标写成源码内绑定，下降仍落到同一串既有 SA 指令，纯下降、零新语义。
+
+## 108. 语法与声明纪律（沿第 27/28 段）
+
+```
+buf NAME TYPE LEN [raw]
+```
+
+- `NAME` 是 identifier；`LEN` 是正十进制整数；`TYPE ∈ {u8,u16,u32,i32,u64,i64}`，
+  字节数由展开器按宽度 × 长度算（`len > max_source_bytes / width` 拒绝）。
+- `raw` 只发 `stack_alloc`、不发零初始化——供作者逐槽显式赋值时与手写版逐字节对拍。
+- 声明位置纪律同 vec/struct/string：只在语句位置；`buf = take ...` 的寄存器名与
+  `[MACRO]` 行保持原样；同作用域重名响亮拒绝；绑定按 `parseBlock` 块作用域，内层遮蔽外层。
+- 未知/未发布元素类型（含 `ptr`/`f32`/`f64`）分别报 `BufElemTypeUndeclared` /
+  `BufElemTypeUnsupported`，不猜宽度。
+
+## 109. 下降规则（逐字节对拍手写链）
+
+- 声明：`buf NAME TYPE LEN` → 一条 `NAME = stack_alloc W*LEN` + 每槽一条
+  `store NAME+k*W, 0 as TYPE`；`raw` 省略零槽。
+- 字面量下标读 `x = a[k]` → `x = load a+k*W as TYPE`；写 `a[k] = v` →
+  `store a+k*W, <v 的求值> as TYPE`。
+- 变量下标读/写：宽 1 折成 `addr = ptr_add a, i`；宽 >1 先 `off = i*W`（复用
+  `expandAssignment` 的 `__sa2_e_N` 编号）再 `addr = ptr_add a, off`，随后
+  `load addr+0 as TYPE` / `store addr+0, <v> as TYPE`。
+- 仅放行两类表面：整条赋值右值 `x = a[i]` 与裸写语句 `a[i] = v`。`off`/`addr`
+  是固定协议名，与作者寄存器/缓冲同名即拒绝，不静默覆盖。
+
+## 110. 负例与边界（响亮拒绝，具名错误 + 源行号）
+
+| 负例 | 错误 | 说明 |
+|---|---|---|
+| 未声明 `x = data[i]` / `data[i] = 1` | `BufUndeclaredReceiver` | 无 `buf` 绑定 |
+| 寄存器绑定 `data = stack_alloc 40` 后下标 | `BufNotBufferBinding` | 不是声明缓冲 |
+| `buf data` / `buf data i64` | `BufMissingType` / `BufMissingLen` | 声明三要素缺失 |
+| `x = 1 + data[i]` / `x = data[i + 1]` | `BufIndexBadContext` / `BufIndexMalformed` | 非整条右值、复合下标 |
+| 同作用域 `buf data ...` 两次 | `BufRedefinition` | 不遮蔽本作用域 |
+| `buf data ptr 2` | `BufElemTypeUnsupported` | 指针/浮点不发布 |
+| 已有 `off`/`addr` 寄存器后变量下标 | `BufIndexTempCollision` | 协议名不静默覆盖 |
+
+越界检查**不在本段**（与 SA 现状一致）：运行时/检查器口径不变，不新增边界检查语义。
+
+## 111. 验收、覆盖率、版本与对拍口径
+
+新增 `accept_buffer_index.sh`：零初始化与变量下标两例 `sa check` ok、`sa run` 退出码
+4/3；c03/c09 两份 `*.seg33.sugar.sa2` 的展开与既有手写 `*.expanded.sa` **逐字节相同**
+且退出码 15/10；10 个具名负例 + 2 个负例文件均 rc=1、具名错误 + 源行号；无新形态语料
+v12/v13 逐字节对照 141 份可展开 + 7 份同形拒绝零差异。展开器单测新增 16 例 `segment33`。
+`expander_version` 升到 `sa2-expand-v13`（发射行为变化触发缓存键更新）。覆盖率梯子按
+§44 纪律不向探底语料添加可写性协议行，数值不因本段变化。
+
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）
