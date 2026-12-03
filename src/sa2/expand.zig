@@ -275,6 +275,10 @@ const Ctx = struct {
     // whose enum is declared but not visible here is refused as unprovable.
     enum_scopes: std.ArrayListUnmanaged(EnumScope) = .empty,
     enum_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    // Segment 41: struct methods declared inside a struct block. Each method
+    // is a file-wide table entry (so a call resolves to a method declared in
+    // an earlier struct block) and lowers to one ordinary top-level function.
+    method_defs: std.ArrayListUnmanaged(StructMethodDef) = .empty,
     // Segment 39: deterministic temp-name allocator for match tag/eq temps.
     match_counter: usize = 0,
     // Segment 40: a function header may declare `-> Result(<ty>):`. The payload
@@ -1680,6 +1684,42 @@ const StructScope = struct {
     values: std.ArrayListUnmanaged(StructValue) = .empty,
 };
 
+// ---- Segment 41: struct methods (C-style, data + associated functions) ---
+//
+// A struct block may declare methods alongside its fields. A method is NOT an
+// OOP class member: there is no inheritance, no overriding, no dynamic
+// dispatch and no reference identity — the receiver is a plain value binding
+// of the declared struct type. Each method lowers to an ordinary top-level
+// function named `sa_<Struct>_<method>` (the same `sa_*` protocol-name family
+// the Vec method sugar uses), and `x.m(args)` lowers to `call @sa_<Struct>_<m>`
+// with the receiver passed as the first argument. See SA2-DESIGN.md §132-136.
+
+/// A method header written inside a struct block:
+/// `fn NAME(self: STRUCT[, params]) -> RET:`.
+const StructMethodHeader = struct {
+    name: []const u8,
+    self_type: []const u8,
+    params_tail: []const u8, // verbatim text after the `self` param, e.g. ", k: i64"
+    ret: []const u8,
+    indent: usize, // leading spaces of the header line
+    arity: usize, // number of non-self parameters
+};
+
+/// A registered method. `body` lines are dedented to the 4-space function-body
+/// indent and still contain SA2 sugar (e.g. `self.field`), so lowering the
+/// body reuses the existing parseBlock/dot-access paths verbatim.
+const StructMethodDef = struct {
+    struct_name: []const u8,
+    method_name: []const u8,
+    lowered_name: []const u8,
+    params_tail: []const u8,
+    ret: []const u8,
+    body: [][]const u8,
+    arity: usize,
+    line_no: usize,
+    emitted: bool = false,
+};
+
 fn isStructKeywordAt(t: []const u8) bool {
     if (!std.mem.startsWith(u8, t, "struct")) return false;
     return t.len == 6 or t[6] == ' ' or t[6] == '\t';
@@ -1779,7 +1819,32 @@ fn structErrorMessage(err: anyerror) []const u8 {
         error.StructFieldChainUnsupported => "chained field access (`p.inner.x`) is not released; one field per access (SA2-DESIGN.md §79)",
         error.StructFieldTypeNotReleased => "struct-typed field access is not released; only i64 fields have a released slot (SA2-DESIGN.md §79)",
         error.StructFieldBadContext => "struct field access is only allowed as a whole assignment RHS or a bare `p.x = expr` statement (SA2-DESIGN.md §80)",
-        else => "struct boundary (SA2-DESIGN.md §61-64, §77-81)",
+        else => "struct boundary (SA2-DESIGN.md §61-64, §77-81, §132-136)",
+    };
+}
+
+/// Segment 41: named, line-numbered boundaries for struct methods.
+fn isOwnStructMethodError(err: anyerror) bool {
+    return switch (err) {
+        error.StructMethodMalformed, error.StructMethodDuplicate,
+        error.StructMethodReceiverMismatch, error.StructMethodNameCollision,
+        error.StructMethodReceiverNotDeclared, error.StructMethodUnknown,
+        error.StructMethodArity, error.StructMethodBadContext => true,
+        else => false,
+    };
+}
+
+fn structMethodErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.StructMethodMalformed => "malformed struct method (expected `fn NAME(self: STRUCT[, params]) -> RET:` inside the struct block)",
+        error.StructMethodDuplicate => "duplicate method name in the same struct declaration",
+        error.StructMethodReceiverMismatch => "struct method receiver type must equal the enclosing struct declaration",
+        error.StructMethodNameCollision => "struct method lowered name collides with an existing top-level function; cannot disambiguate",
+        error.StructMethodReceiverNotDeclared => "struct method receiver is not provably bound as that struct type (SA2-DESIGN.md §134)",
+        error.StructMethodUnknown => "method is not declared in the receiver's struct",
+        error.StructMethodArity => "struct method call argument count does not match its declaration",
+        error.StructMethodBadContext => "struct method call is only allowed as a whole assignment RHS or a bare `x.m(...)` statement (SA2-DESIGN.md §134)",
+        else => "struct method boundary (SA2-DESIGN.md §132-136)",
     };
 }
 
@@ -1903,16 +1968,76 @@ fn parseStructDeclFields(
     return try fields.toOwnedSlice();
 }
 
-/// Consume `struct NAME { ... }` (single-line or one-field-per-line) at
-/// declaration position. `idx` finishes on the closing line; the caller
-/// advances past it. The declaration emits no bytes.
+/// `sa_<Struct>_<method>` — the same `sa_*` protocol-name family as the Vec
+/// method sugar (`sa_vec_new`, `sa_vec_push`, ...). No `__sa2_` prefix: that
+/// prefix is reserved in *input*, and the hand-written oracle must be able to
+/// spell the same top-level function name verbatim.
+fn structMethodLoweredName(allocator: std.mem.Allocator, struct_name: []const u8, method_name: []const u8) ![]const u8 {
+    return std.fmt.allocPrint(allocator, "sa_{s}_{s}", .{ struct_name, method_name });
+}
+
+/// Parse one method header line inside a struct block:
+/// `fn NAME(self: STRUCT[, params]) -> RET:`. The first parameter must be
+/// spelled `self: <STRUCT>`; its type is checked against the enclosing
+/// declaration by `parseStructDecl`. Extra parameters and the return type are
+/// copied verbatim into the generated top-level function header.
+fn parseStructMethodHeader(t_in: []const u8) ?StructMethodHeader {
+    const t = trim(t_in);
+    if (!std.mem.startsWith(u8, t, "fn ") or !std.mem.endsWith(u8, t, ":")) return null;
+    const rest = t[3 .. t.len - 1];
+    const open = std.mem.indexOfScalar(u8, rest, '(') orelse return null;
+    const name = trim(rest[0..open]);
+    if (!isIdentifier(name)) return null;
+    const close = std.mem.lastIndexOfScalar(u8, rest, ')') orelse return null;
+    if (close < open) return null;
+    const params = rest[open + 1 .. close];
+    const tail_after = trim(rest[close + 1 ..]);
+    const arrow = std.mem.indexOf(u8, tail_after, "->") orelse return null;
+    const ret = trim(tail_after[arrow + 2 ..]);
+    if (ret.len == 0) return null;
+    for (ret) |c| if (std.ascii.isWhitespace(c) or c == ',') return null;
+    // First parameter: `self: TYPE` (optional leading `&`/`^` is not allowed
+    // here — the receiver is a plain value).
+    const first_comma = std.mem.indexOfScalar(u8, params, ',');
+    const self_param = trim(params[0 .. first_comma orelse params.len]);
+    const sc = std.mem.indexOfScalar(u8, self_param, ':') orelse return null;
+    const self_name = trim(self_param[0..sc]);
+    const self_type = trim(self_param[sc + 1 ..]);
+    if (!std.mem.eql(u8, self_name, "self") or !isIdentifier(self_type)) return null;
+    var arity: usize = 0;
+    if (first_comma) |c| {
+        const tail = trim(params[c + 1 ..]);
+        if (tail.len == 0) return null; // trailing comma with no parameters
+        var it = std.mem.splitScalar(u8, tail, ',');
+        while (it.next()) |part| {
+            const p = trim(part);
+            if (p.len == 0 or std.mem.indexOfScalar(u8, p, ':') == null) return null;
+            arity += 1;
+        }
+    }
+    return .{
+        .name = name,
+        .self_type = self_type,
+        .params_tail = if (first_comma) |c| params[c..] else "",
+        .ret = ret,
+        .indent = leadingWhitespace(t_in).len,
+        .arity = arity,
+    };
+}
+
+/// Consume `struct NAME { ... }` (single-line, one-field-per-line, or with
+/// methods) at declaration position. `idx` finishes on the closing line; the
+/// caller advances past it. The declaration's fields emit no bytes; any
+/// methods are registered in `ctx.method_defs` for `parseBlock` to emit as
+/// ordinary top-level functions.
 fn parseStructDecl(
     allocator: std.mem.Allocator,
     lines: []const []const u8,
     idx: *usize,
     ctx: *Ctx,
 ) !void {
-    const t = trim(lines[idx.*]);
+    const header_line = lines[idx.*];
+    const t = trim(header_line);
     var p = skipStructSpace(t, 6);
     const name_end = structWordEnd(t, p);
     if (name_end == p) return error.StructMissingName;
@@ -1922,22 +2047,65 @@ fn parseStructDecl(
     if (p >= t.len or t[p] != '{') return error.StructMalformed;
     p += 1;
 
-    var body = std.array_list.Managed(u8).init(allocator);
-    try body.appendSlice(t[p..]);
-    while (true) {
-        // Field types are identifiers only, so the first `}` closes the
-        // declaration body; a nested `{` here is a malformed declaration.
-        if (std.mem.indexOfScalar(u8, body.items, '}')) |close| {
-            body.shrinkRetainingCapacity(close);
-            break;
+    var fields_text = std.array_list.Managed(u8).init(allocator);
+    const PendingMethod = struct {
+        header: StructMethodHeader,
+        body: [][]const u8,
+        line_no: usize,
+    };
+    var methods = std.array_list.Managed(PendingMethod).init(allocator);
+
+    const tail = t[p..];
+    if (std.mem.indexOfScalar(u8, tail, '}')) |close| {
+        // Single-line struct: fields only, no methods (legacy shape).
+        try fields_text.appendSlice(tail[0..close]);
+    } else {
+        try fields_text.appendSlice(tail);
+        try fields_text.append(' ');
+        var li = idx.* + 1;
+        while (li < lines.len) {
+            const line = lines[li];
+            const lt = trim(line);
+            if (lt.len == 0) {
+                li += 1;
+                continue;
+            }
+            if (lt[0] == '}') break;
+            if (parseStructMethodHeader(line)) |mh| {
+                if (!std.mem.eql(u8, mh.self_type, name))
+                    return error.StructMethodReceiverMismatch;
+                var body = std.array_list.Managed([]const u8).init(allocator);
+                var j = li + 1;
+                while (j < lines.len) {
+                    const bl = lines[j];
+                    if (trim(bl).len == 0) {
+                        j += 1;
+                        continue;
+                    }
+                    if (leadingWhitespace(bl).len <= mh.indent) break;
+                    // Dedent by the method header's indent so the body sits
+                    // at the ordinary 4-space function-body indent.
+                    try body.append(if (bl.len >= mh.indent) bl[mh.indent..] else trim(bl));
+                    j += 1;
+                }
+                if (body.items.len == 0) return error.StructMethodMalformed;
+                try methods.append(.{
+                    .header = mh,
+                    .body = try body.toOwnedSlice(),
+                    .line_no = li + 1,
+                });
+                li = j;
+                continue;
+            }
+            try fields_text.appendSlice(lt);
+            try fields_text.append(' ');
+            li += 1;
         }
-        idx.* += 1;
-        if (idx.* >= lines.len) return error.StructMalformed;
-        try body.append(' ');
-        try body.appendSlice(trim(lines[idx.*]));
+        if (li >= lines.len) return error.StructMalformed;
+        idx.* = li; // closing line; caller advances past it
     }
 
-    const fields = try parseStructDeclFields(allocator, ctx, body.items);
+    const fields = try parseStructDeclFields(allocator, ctx, fields_text.items);
     const decl = StructDecl{
         .name = name,
         .fields = fields,
@@ -1949,7 +2117,154 @@ fn parseStructDecl(
     for (scope.decls.items) |old| {
         if (std.mem.eql(u8, old.name, decl.name)) return error.StructRedefinition;
     }
+    // Register every method before any body is emitted, so one method may
+    // call another regardless of their order inside the block.
+    for (methods.items, 0..) |m, mi| {
+        for (methods.items[0..mi]) |prev| {
+            if (std.mem.eql(u8, prev.header.name, m.header.name))
+                return error.StructMethodDuplicate;
+        }
+    }
+    for (methods.items) |m| {
+        const lowered = try structMethodLoweredName(allocator, name, m.header.name);
+        if (lookupFunc(ctx, lowered) != null) return error.StructMethodNameCollision;
+        for (ctx.method_defs.items) |old| {
+            if (std.mem.eql(u8, old.lowered_name, lowered))
+                return error.StructMethodNameCollision;
+        }
+        try ctx.method_defs.append(allocator, .{
+            .struct_name = name,
+            .method_name = m.header.name,
+            .lowered_name = lowered,
+            .params_tail = m.header.params_tail,
+            .ret = m.header.ret,
+            .body = m.body,
+            .arity = m.header.arity,
+            .line_no = m.line_no,
+        });
+    }
     try scope.decls.append(allocator, decl);
+}
+
+/// Emit one registered method as an ordinary top-level function at the point
+/// where its struct was declared. `self` is bound as a struct value in the
+/// current scope, so `self.field` in the body reuses the segment-28 dot-access
+/// lowering verbatim; all other body lines reuse the normal parseBlock paths.
+fn emitStructMethod(
+    allocator: std.mem.Allocator,
+    nodes: *std.array_list.Managed(Node),
+    def: *const StructMethodDef,
+    ctx: *Ctx,
+) anyerror!void {
+    // Copy everything needed before the recursive parseBlock, which may grow
+    // ctx.method_defs and ctx.struct_scopes and invalidate pointers into them.
+    const lowered_name = def.lowered_name;
+    const params_tail = def.params_tail;
+    const ret = def.ret;
+    const struct_name = def.struct_name;
+    const body = def.body;
+
+    try nodes.append(.{ .raw = try std.fmt.allocPrint(allocator,
+        "@{s}(self: ptr{s}) -> {s}:", .{ lowered_name, params_tail, ret }) });
+    // The hand-written oracle spells an explicit `L_ENTRY:`; emit the same.
+    if (body.len == 0 or !isEntryLabelLine(trim(body[0])))
+        try nodes.append(.{ .raw = "L_ENTRY:" });
+
+    // Bind `self` in the current (outer) struct scope; the recursive
+    // parseBlock pushes its own inner scope and sees this binding by walking
+    // outward. Save the length so the binding can be removed afterwards even
+    // if the body parse fails.
+    const outer = ctx.struct_scopes.items.len - 1;
+    const saved = ctx.struct_scopes.items[outer].values.items.len;
+    try ctx.struct_scopes.items[outer].values.append(allocator, .{
+        .name = "self", .type_name = struct_name,
+    });
+    defer {
+        const cur = ctx.struct_scopes.items.len - 1;
+        ctx.struct_scopes.items[cur].values.shrinkRetainingCapacity(saved);
+    }
+
+    var bi: usize = 0;
+    const body_nodes = try parseBlock(allocator, body, &bi, ctx, false);
+    if (bi != body.len) return error.StructMethodMalformed; // stray `}` in body
+    try nodes.appendSlice(body_nodes);
+}
+
+fn lookupStructMethod(ctx: *const Ctx, type_name: []const u8, method: []const u8) ?*const StructMethodDef {
+    for (ctx.method_defs.items) |*d| {
+        if (std.mem.eql(u8, d.struct_name, type_name) and
+            std.mem.eql(u8, d.method_name, method)) return d;
+    }
+    return null;
+}
+
+fn structMethodNameExists(ctx: *const Ctx, method: []const u8) bool {
+    for (ctx.method_defs.items) |*d| {
+        if (std.mem.eql(u8, d.method_name, method)) return true;
+    }
+    return false;
+}
+
+/// Lower `x.m(args)` to `call @sa_<Struct>_<m>(x, args)` (receiver first,
+/// C-style). The receiver must be a provable struct binding; arity and plain
+/// arguments are checked, never inferred.
+fn lowerStructMethodCall(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    call: VecCall,
+    lhs: ?[]const u8,
+    indent: []const u8,
+    ctx: *const Ctx,
+) !void {
+    const value = lookupStructValue(ctx, call.recv) orelse return error.StructMethodReceiverNotDeclared;
+    const def = lookupStructMethod(ctx, value.type_name, call.method) orelse return error.StructMethodUnknown;
+    if (call.args.len != def.arity) return error.StructMethodArity;
+    for (call.args) |arg| {
+        if (!isIdentifier(arg) and !isVecIntLiteral(arg)) return error.StructMethodMalformed;
+    }
+    const args_joined = try std.mem.join(allocator, ", ", call.args);
+    const all_args = if (args_joined.len == 0)
+        try allocator.dupe(u8, call.recv)
+    else
+        try std.fmt.allocPrint(allocator, "{s}, {s}", .{ call.recv, args_joined });
+    if (lhs) |l| {
+        try appendLine(out, allocator, "{s}{s} = call @{s}({s})", .{ indent, l, def.lowered_name, all_args });
+    } else {
+        try appendLine(out, allocator, "{s}call @{s}({s})", .{ indent, def.lowered_name, all_args });
+    }
+}
+
+/// A `.name(` on a provable struct receiver that the whole-RHS/bare path did
+/// not consume is a loud bad-context boundary (never raw pass-through). Vec
+/// and string receivers are left to their own paths.
+fn hasBadStructMethodSurface(line: []const u8, ctx: *const Ctx) bool {
+    const t = trim(line);
+    if (std.mem.startsWith(u8, t, "@import") or std.mem.startsWith(u8, t, "//")) return false;
+    var i: usize = 0;
+    var in_string = false;
+    while (i < line.len) : (i += 1) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (!in_string and c == '.' and i > 0) {
+            var start = i - 1;
+            while (start > 0 and (std.ascii.isAlphanumeric(line[start - 1]) or line[start - 1] == '_')) start -= 1;
+            const recv = line[start..i];
+            if (!std.ascii.isAlphabetic(recv[0]) and recv[0] != '_') continue;
+            if (lookupStructValue(ctx, recv) == null) continue;
+            var p = i + 1;
+            const name_start = p;
+            while (p < line.len and (std.ascii.isAlphanumeric(line[p]) or line[p] == '_')) p += 1;
+            if (p == name_start) continue;
+            var q = p;
+            while (q < line.len and (line[q] == ' ' or line[q] == '\t')) q += 1;
+            if (q < line.len and line[q] == '(' and structMethodNameExists(ctx, line[name_start..p])) return true;
+        }
+    }
+    return false;
 }
 
 /// The head of a struct literal: `NAME {`, with the body's end index.
@@ -2413,6 +2728,10 @@ fn isEnumCtorSurface(ctx: *const Ctx, ctor: EnumCtor) bool {
         return false;
     const vec_methods = [_][]const u8{ "new", "push", "len", "ptr", "get", "set" };
     for (vec_methods) |m| if (std.mem.eql(u8, ctor.variant_name, m)) return false;
+    // Segment 41: a known struct method name is a method call, never an enum
+    // variant construction — even when the receiver is not provable (the
+    // method path then emits its own loud receiver diagnostic).
+    if (structMethodNameExists(ctx, ctor.variant_name)) return false;
     return true;
 }
 
@@ -5089,9 +5408,29 @@ fn parseBlock(
         // Segment 24: a `struct NAME { ... }` declaration emits nothing. It
         // registers field names and their 8-byte slot offsets for literals.
         if (isStructKeywordAt(t_eff)) {
+            const methods_start = ctx.method_defs.items.len;
             parseStructDecl(allocator, lines, idx, ctx) catch |err| {
+                if (isOwnStructMethodError(err))
+                    return fail(ctx, line_no, structMethodErrorMessage(err), err);
                 return fail(ctx, line_no, structErrorMessage(err), err);
             };
+            const methods_end = ctx.method_defs.items.len;
+            // Segment 41: each method lowers to an ordinary top-level function
+            // emitted at the struct's position, byte-identical to the
+            // hand-written oracle. Captured end so a struct declared inside a
+            // method body cannot be emitted twice.
+            var mi = methods_start;
+            while (mi < methods_end) : (mi += 1) {
+                if (ctx.method_defs.items[mi].emitted) continue;
+                ctx.method_defs.items[mi].emitted = true;
+                emitStructMethod(allocator, &nodes, &ctx.method_defs.items[mi], ctx) catch |err| {
+                    if (isOwnStructMethodError(err))
+                        return fail(ctx, line_no, structMethodErrorMessage(err), err);
+                    if (isOwnStructError(err))
+                        return fail(ctx, line_no, structErrorMessage(err), err);
+                    return fail(ctx, line_no, "struct method body boundary", err);
+                };
+            }
             idx.* += 1; // parseStructDecl stops on the declaration/closing line
             continue;
         } else if (containsStructToken(t_eff)) {
@@ -5282,6 +5621,56 @@ fn parseBlock(
                 idx.* += 1;
                 continue;
             }
+        }
+
+        // Segment 41: a struct method call on a provably-bound struct value.
+        // This runs before the Vec path so a struct receiver is never reported
+        // as an undeclared Vec. A known Vec / string receiver is left to its
+        // own path; an unknown receiver naming a real struct method is loud.
+        const t_smethod = trim(effective_line);
+        var sm_call: ?VecCall = null;
+        var sm_lhs: ?[]const u8 = null;
+        if (assignmentLiteralRhs(t_smethod)) |asn| {
+            if (parseVecCall(allocator, asn.rhs)) |c| {
+                sm_call = c;
+                sm_lhs = asn.name;
+            }
+        }
+        if (sm_call == null) {
+            if (parseVecCall(allocator, t_smethod)) |c| {
+                sm_call = c;
+                sm_lhs = null;
+            }
+        }
+        if (sm_call) |c| {
+            if (lookupStructValue(ctx, c.recv) != null) {
+                var snippet = std.array_list.Managed(u8).init(allocator);
+                lowerStructMethodCall(allocator, &snippet, c, sm_lhs,
+                    leadingWhitespace(effective_line), ctx) catch |err| {
+                    if (isOwnStructMethodError(err))
+                        return failNamed(ctx, line_no, structMethodErrorMessage(err), c.method, err);
+                    return fail(ctx, line_no, "struct method call boundary", err);
+                };
+                var smit = std.mem.splitScalar(u8, snippet.items, '\n');
+                while (smit.next()) |gl| {
+                    if (gl.len == 0) continue;
+                    try nodes.append(.{ .raw = gl });
+                }
+                idx.* += 1;
+                continue;
+            }
+            if (lookupVecValue(ctx, c.recv) == null and lookupString(ctx, c.recv) == null and
+                structMethodNameExists(ctx, c.method))
+            {
+                return failNamed(ctx, line_no,
+                    structMethodErrorMessage(error.StructMethodReceiverNotDeclared),
+                    c.recv, error.StructMethodReceiverNotDeclared);
+            }
+        }
+        if (hasBadStructMethodSurface(effective_line, ctx)) {
+            return fail(ctx, line_no,
+                structMethodErrorMessage(error.StructMethodBadContext),
+                error.StructMethodBadContext);
         }
 
         // Segment 27: a whole-RHS Vec method call (or a bare `v.set(...)`)
@@ -5901,7 +6290,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v17";
+pub const expander_version = "sa2-expand-v18";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -10023,7 +10412,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v17", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -10224,7 +10613,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v17", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -10332,5 +10721,159 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v17", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
+}
+
+// ---- Segment 41: struct methods (C-style) -------------------------------
+
+fn expectStructMethodErr(a: std.mem.Allocator, src: []const u8, err: anyerror) !void {
+    var diag = Diag{};
+    _ = expandSource(a, src, &diag) catch |e| {
+        try std.testing.expectEqual(err, e);
+        try std.testing.expect(diag.line_no > 0);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment41: method sugar expands byte-identically to hand-written function + call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sugar =
+        "struct P {\n" ++
+        "    x: i64,\n" ++
+        "    y: i64,\n" ++
+        "    fn sum(self: P) -> i64:\n" ++
+        "        a = self.x\n" ++
+        "        b = self.y\n" ++
+        "        t = a + b\n" ++
+        "        !self\n" ++
+        "        return t\n" ++
+        "}\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    let p = P { x: 3, y: 4 }\n" ++
+        "    r = p.sum()\n" ++
+        "    return r\n";
+    const hand =
+        "@sa_P_sum(self: ptr) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    a = load self+0 as i64\n" ++
+        "    b = load self+8 as i64\n" ++
+        "    t = a + b\n" ++
+        "    !self\n" ++
+        "    return t\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    p = stack_alloc 16\n" ++
+        "    store p+0, 3 as i64\n" ++
+        "    store p+8, 4 as i64\n" ++
+        "    r = call @sa_P_sum(p)\n" ++
+        "    return r\n";
+    try std.testing.expectEqualStrings(try expandForTest(a, hand), try expandForTest(a, sugar));
+}
+
+test "segment41: field reads and writes in a method reuse dot-access lowering" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P {\n" ++
+        "    x: i64,\n" ++
+        "    fn set(self: P, v: i64) -> i64:\n" ++
+        "        self.x = v\n" ++
+        "        r = self.x\n" ++
+        "        !self\n" ++
+        "        return r\n" ++
+        "}\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    let p = P { x: 1 }\n" ++
+        "    r = p.set(9)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@sa_P_set(self: ptr, v: i64) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store self+0, v as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = load self+0 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @sa_P_set(p, 9)\n") != null);
+}
+
+test "segment41: a method call on an undeclared receiver is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectStructMethodErr(arena.allocator(),
+        "struct P {\n" ++
+        "    x: i64,\n" ++
+        "    fn sum(self: P) -> i64:\n" ++
+        "        r = self.x\n" ++
+        "        !self\n" ++
+        "        return r\n" ++
+        "}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    q = 7\n    r = q.sum()\n    return r\n",
+        error.StructMethodReceiverNotDeclared);
+}
+
+test "segment41: a method name colliding with a top-level function is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectStructMethodErr(arena.allocator(),
+        "@sa_P_sum(self: ptr) -> i64:\nL_ENTRY:\n    !self\n    return 1\n" ++
+        "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.StructMethodNameCollision);
+}
+
+test "segment41: a self type that does not match the declaration is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectStructMethodErr(arena.allocator(),
+        "struct P {\n    x: i64,\n    fn get(self: Q) -> i64:\n        r = self.x\n        return r\n}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.StructMethodReceiverMismatch);
+}
+
+test "segment41: unknown method and wrong arity are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const base =
+        "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n";
+    try expectStructMethodErr(arena.allocator(), base ++ "    r = p.nope()\n    return r\n", error.StructMethodUnknown);
+    try expectStructMethodErr(arena.allocator(), base ++ "    r = p.sum(1)\n    return r\n", error.StructMethodArity);
+}
+
+test "segment41: bad call context and duplicate method name are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const decl =
+        "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n";
+    try expectStructMethodErr(arena.allocator(),
+        decl ++ "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum() + 1\n    return r\n",
+        error.StructMethodBadContext);
+    try expectStructMethodErr(arena.allocator(),
+        "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    return 0\n",
+        error.StructMethodDuplicate);
+}
+
+test "segment41: Vec method sugar is unchanged beside struct methods" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
+        "vec V i64\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    v = V.new()\n    n = v.len()\n    return n\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    v = call @sa_vec_new()\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    n = load v+Vec_len as u64\n") != null);
+}
+
+test "segment41: expansion is deterministic and version is v18" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
+    try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
+    try std.testing.expectEqualStrings("sa2-expand-v18", expander_version);
 }

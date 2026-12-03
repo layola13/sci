@@ -1,0 +1,18 @@
+// C10-SA2 (segment 41): struct method sugar vs hand-written top-level function.
+// Both must expand byte-for-byte identically and exit 7.
+struct P {
+    x: i64,
+    y: i64,
+    fn sum(self: P) -> i64:
+        a = self.x
+        b = self.y
+        t = a + b
+        !self
+        return t
+}
+
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 3, y: 4 }
+    r = p.sum()
+    return r

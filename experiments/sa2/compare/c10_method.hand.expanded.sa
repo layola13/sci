@@ -1,0 +1,19 @@
+// C10-SA2 (segment 41): struct method sugar vs hand-written top-level function.
+// Both must expand byte-for-byte identically and exit 7.
+@sa_P_sum(self: ptr) -> i64:
+L_ENTRY:
+    a = load self+0 as i64
+    b = load self+8 as i64
+    __sa2_e_0 = add a, b
+    t = __sa2_e_0
+    !self
+    return t
+
+@main() -> i32:
+L_ENTRY:
+    p = stack_alloc 16
+    store p+0, 3 as i64
+    store p+8, 4 as i64
+    r = call @sa_P_sum(p)
+    return r
+

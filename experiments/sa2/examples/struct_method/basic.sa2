@@ -1,0 +1,19 @@
+// Segment 41 basic: a struct method declared inside the struct block.
+// `sum` lowers to @sa_P_sum; `p.sum()` lowers to call @sa_P_sum(p).
+// Expected exit code: 7 (3 + 4).
+struct P {
+    x: i64,
+    y: i64,
+    fn sum(self: P) -> i64:
+        a = self.x
+        b = self.y
+        t = a + b
+        !self
+        return t
+}
+
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 3, y: 4 }
+    r = p.sum()
+    return r
