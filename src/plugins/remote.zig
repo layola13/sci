@@ -16,6 +16,7 @@ const parseArchiveSha256 = @import("fetch.zig").parseArchiveSha256;
 const parseSapManifest = @import("fetch.zig").parseSapManifest;
 const pluginDevMode = @import("util.zig").pluginDevMode;
 const pluginsHome = @import("fetch.zig").pluginsHome;
+const probeSandboxEnforcement = @import("sandbox_probe.zig").probeSandboxEnforcement;
 const readFileAbsoluteAlloc = @import("util.zig").readFileAbsoluteAlloc;
 
 pub fn installPluginDependencies(allocator: std.mem.Allocator, manifest: SapManifest, stdout: anytype, options: InstallOptions, depth: u8, ancestors: []const []const u8) anyerror!u8 {
@@ -124,6 +125,7 @@ pub fn renderPermissionsLock(allocator: std.mem.Allocator, manifest: SapManifest
     const digest_hex = std.fmt.bytesToHex(manifest.permission_digest, .lower);
     const graph_digest = dependencyGraphDigest(manifest);
     const graph_digest_hex = std.fmt.bytesToHex(graph_digest, .lower);
+    const sandbox = probeSandboxEnforcement();
     try w.print(
         \\schema=sa.permissions/1
         \\plugin={s}
@@ -135,7 +137,8 @@ pub fn renderPermissionsLock(allocator: std.mem.Allocator, manifest: SapManifest
         \\dev_install={s}
         \\workspace_declared={s}
         \\artifact_scan=dynamic-imports
-        \\sandbox_enforced=false
+        \\sandbox_enforced={s}
+        \\sandbox_probe={s}
         \\
     , .{
         manifest.name,
@@ -146,6 +149,8 @@ pub fn renderPermissionsLock(allocator: std.mem.Allocator, manifest: SapManifest
         if (confirmed) "true" else "false",
         if (dev_install) "true" else "false",
         if (workspace_declared) "true" else "false",
+        if (sandbox.enforced) "true" else "false",
+        sandbox.method,
     });
     if (manifest.external_urls.len != 0) {
         try w.writeAll("external_urls\n");
