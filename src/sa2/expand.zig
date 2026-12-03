@@ -51,6 +51,16 @@
 //! before. This is the same pure-insertion rule llvm2sa already applies in
 //! `src/llvm2sa/translate.zig`; no new semantics. See SA2-DESIGN.md §87-91.
 //!
+//! Phase 10 (segment 31) removes the two most visible assembly smells in the
+//! user's own example. A source-declared function may be called as `f(args)`
+//! (expression position, or as a bare statement when its signature returns
+//! void/unit) and lowers to the byte-identical hand-written `call @f(args)`.
+//! A function header may omit the `@` prefix (`main() -> i32:`), which is
+//! restored at expansion. Both forms are file-wide and mixable; explicit
+//! `@` headers / `call @` lines are untouched. Callees must be provable
+//! (declared in this source and not a variable name) — every other surface is
+//! a loud, line-numbered boundary. See SA2-DESIGN.md §92-96.
+//!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
 //! every exit path from that scope (block end, break, continue, return), in
@@ -129,6 +139,17 @@ const Node = union(enum) {
     continue_node: []const u8, // indent of the `continue` line
 };
 
+// ---- Segment 31: source-declared function signatures --------------------
+//
+// A file-wide prescan collects every function header (both `@name(...)`
+// and the segment-31 bare `name(...)` form) and every assignment/parameter
+// name. A `name(args)` call site lowers only when `name` is a declared
+// function and is not also a variable name; anything else is a loud boundary.
+const FuncSig = struct {
+    name: []const u8,
+    returns_unit: bool,
+};
+
 const Ctx = struct {
     line_no: usize = 0,
     msg: []const u8 = "",
@@ -157,6 +178,9 @@ const Ctx = struct {
     vec_scopes: std.ArrayListUnmanaged(VecScope) = .empty,
     // Deterministic collision-free names for get/set pointer temporaries.
     vec_temp_counter: usize = 0,
+    // Segment 31: file-wide function table and variable-name set (see above).
+    funcs: std.ArrayListUnmanaged(FuncSig) = .empty,
+    var_names: std.ArrayListUnmanaged([]const u8) = .empty,
 };
 
 // ---- Segment 21: `const` literal constants -------------------------------
@@ -2359,12 +2383,177 @@ fn registerStringBinding(ctx: *Ctx, allocator: std.mem.Allocator, name: []const 
     try scope.bindings.append(allocator, .{ .name = name, .const_name = "" });
 }
 
-/// A top-level `@name(...) -> type:` line starts a function body. Other
-/// top-level `@` lines (`@import`, `@const`) are not function headers.
+/// A function header line, in the original `@name(...) -> ret:` form or the
+/// segment-31 bare `name(...) -> ret:` form. `@export name(...)` is a header
+/// too (the symbol name is the identifier after `@export`). `body` is the
+/// `name(params) -> ret:` slice with any leading `@` / `@export ` removed, so
+/// callers can read the parameter list without re-deriving the offset.
+const FuncHeader = struct {
+    name: []const u8,
+    returns_unit: bool,
+    body: []const u8,
+};
+
+fn parseFuncHeader(line: []const u8) ?FuncHeader {
+    const t = trim(line);
+    if (t.len == 0 or std.mem.startsWith(u8, t, "//")) return null;
+    if (std.mem.startsWith(u8, t, "@const") or std.mem.startsWith(u8, t, "@import") or
+        std.mem.startsWith(u8, t, "@test")) return null;
+    var body = t;
+    if (body[0] == '@') {
+        body = body[1..];
+        if (std.mem.startsWith(u8, body, "export ")) body = body[7..];
+    }
+    if (body.len == 0 or body[body.len - 1] != ':') return null;
+    const open = std.mem.indexOfScalar(u8, body, '(') orelse return null;
+    const name = trim(body[0..open]);
+    if (!isIdentifier(name)) return null;
+    const close = std.mem.indexOfScalarPos(u8, body, open + 1, ')') orelse return null;
+    var p = close + 1;
+    while (p < body.len and (body[p] == ' ' or body[p] == '\t')) p += 1;
+    if (p + 2 > body.len or body[p] != '-' or body[p + 1] != '>') return null;
+    p += 2;
+    while (p < body.len and (body[p] == ' ' or body[p] == '\t')) p += 1;
+    const ret_start = p;
+    while (p < body.len and body[p] != ':') p += 1;
+    const ret = trim(body[ret_start..p]);
+    if (ret.len == 0) return null;
+    for (ret) |c| if (std.ascii.isWhitespace(c) or c == ',') return null;
+    return .{
+        .name = name,
+        .returns_unit = std.mem.eql(u8, ret, "void") or std.mem.eql(u8, ret, "unit"),
+        .body = body,
+    };
+}
+
+/// A top-level `[@]name(...) -> type:` line starts a function body. Other
+/// top-level `@` lines (`@import`, `@const`, `@test`) are not function headers.
 fn isFunctionHeader(t: []const u8) bool {
-    if (t.len < 2 or t[0] != '@' or t[t.len - 1] != ':') return false;
-    if (std.mem.startsWith(u8, t, "@const") or std.mem.startsWith(u8, t, "@import")) return false;
-    return std.mem.indexOfScalar(u8, t, '(') != null;
+    return parseFuncHeader(t) != null;
+}
+
+/// `IDENT(args)` with balanced parentheses and nothing trailing. Arguments
+/// are copied verbatim into `call @IDENT(args)`; they are not parsed here.
+const CallSite = struct { name: []const u8, args: []const u8 };
+
+fn parseCallShape(s_in: []const u8) ?CallSite {
+    const s = trim(s_in);
+    const open = std.mem.indexOfScalar(u8, s, '(') orelse return null;
+    const name = s[0..open];
+    if (!isIdentifier(name)) return null;
+    var depth: usize = 0;
+    var close: ?usize = null;
+    for (s[open..], open..) |c, i| {
+        if (c == '(') depth += 1;
+        if (c == ')') {
+            if (depth == 0) return null;
+            depth -= 1;
+            if (depth == 0) {
+                close = i;
+                break;
+            }
+        }
+    }
+    const cl = close orelse return null;
+    if (cl != s.len - 1) return null;
+    return .{ .name = name, .args = s[open + 1 .. cl] };
+}
+
+/// SA instruction forms that are written with parentheses and are not calls.
+/// `panic(1301)` / `panic_msg(7, *m, n)` already appear in the corpus and must
+/// pass through byte-for-byte; `take` is deliberately NOT exempt because the
+/// user's own example declares and calls a function named `take`.
+fn isCallBuiltin(name: []const u8) bool {
+    return std.mem.eql(u8, name, "panic") or std.mem.eql(u8, name, "panic_msg");
+}
+
+fn lookupFunc(ctx: *const Ctx, name: []const u8) ?*const FuncSig {
+    for (ctx.funcs.items) |*f| {
+        if (std.mem.eql(u8, f.name, name)) return f;
+    }
+    return null;
+}
+
+fn isVarName(ctx: *const Ctx, name: []const u8) bool {
+    for (ctx.var_names.items) |n| {
+        if (std.mem.eql(u8, n, name)) return true;
+    }
+    return false;
+}
+
+fn addVarName(allocator: std.mem.Allocator, ctx: *Ctx, name: []const u8) !void {
+    if (!isIdentifier(name) or isVarName(ctx, name)) return;
+    try ctx.var_names.append(allocator, name);
+}
+
+/// Collect parameter names of a header into the variable-name set, so a call
+/// target that collides with a local name is rejected as ambiguous.
+fn collectParamNames(allocator: std.mem.Allocator, ctx: *Ctx, h: FuncHeader) !void {
+    const open = std.mem.indexOfScalar(u8, h.body, '(') orelse return;
+    const close = std.mem.indexOfScalarPos(u8, h.body, open + 1, ')') orelse return;
+    var it = std.mem.splitScalar(u8, h.body[open + 1 .. close], ',');
+    while (it.next()) |part| {
+        const colon = std.mem.indexOfScalar(u8, part, ':') orelse continue;
+        var name = trim(part[0..colon]);
+        while (name.len > 0 and (name[0] == '&' or name[0] == '^')) name = name[1..];
+        try addVarName(allocator, ctx, name);
+    }
+}
+
+/// File-wide prescan. Functions may be declared after their call sites, and
+/// the ambiguity check must see variables from every function, so this runs
+/// once over the whole source before `parseBlock`.
+fn prescanFunctionsAndVars(allocator: std.mem.Allocator, ctx: *Ctx, lines: []const []const u8) !void {
+    for (lines) |line| {
+        const t = trim(line);
+        if (t.len == 0 or std.mem.startsWith(u8, t, "//") or
+            std.mem.startsWith(u8, t, "/*") or std.mem.startsWith(u8, t, "*")) continue;
+        if (parseFuncHeader(line)) |h| {
+            if (lookupFunc(ctx, h.name) == null)
+                try ctx.funcs.append(allocator, .{ .name = h.name, .returns_unit = h.returns_unit });
+            try collectParamNames(allocator, ctx, h);
+            continue;
+        }
+        if (declName(t)) |name| try addVarName(allocator, ctx, name);
+    }
+}
+
+const CallLine = struct { lhs: ?[]const u8, call: CallSite };
+
+/// Recognise the two call-sugar surfaces: `lhs = IDENT(args)` and the bare
+/// statement `IDENT(args)`. Builtin instruction forms are not sugar sites.
+fn callSurface(line: []const u8) ?CallLine {
+    const t = trim(line);
+    if (t.len == 0 or std.mem.startsWith(u8, t, "//") or t[0] == '@') return null;
+    if (assignmentLiteralRhs(t)) |asn| {
+        if (parseCallShape(asn.rhs)) |c| {
+            if (!isCallBuiltin(c.name)) return .{ .lhs = asn.name, .call = c };
+        }
+    }
+    if (parseCallShape(t)) |c| {
+        if (!isCallBuiltin(c.name)) return .{ .lhs = null, .call = c };
+    }
+    return null;
+}
+
+fn lowerCall(allocator: std.mem.Allocator, line: []const u8, surf: CallLine, ctx: *const Ctx) ![]const u8 {
+    const f = lookupFunc(ctx, surf.call.name) orelse return error.CallTargetUndeclared;
+    if (isVarName(ctx, surf.call.name)) return error.CallNameAmbiguous;
+    const indent = leadingWhitespace(line);
+    if (surf.lhs) |lhs| {
+        return try std.fmt.allocPrint(allocator, "{s}{s} = call @{s}({s})", .{ indent, lhs, surf.call.name, surf.call.args });
+    }
+    if (!f.returns_unit) return error.CallResultDiscarded;
+    return try std.fmt.allocPrint(allocator, "{s}call @{s}({s})", .{ indent, surf.call.name, surf.call.args });
+}
+
+fn callErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.CallTargetUndeclared => "`name(args)` callee is not a function declared in this .sa2 source (SA2-DESIGN.md §92)",
+        error.CallNameAmbiguous => "`name(args)` callee is also a variable name; ambiguous call is a boundary (SA2-DESIGN.md §94)",
+        error.CallResultDiscarded => "bare call to a non-void/non-unit function discards its result; assign it (SA2-DESIGN.md §93)",
+        else => "call sugar boundary (SA2-DESIGN.md §92-96)",
+    };
 }
 
 /// Segment 30: the exact label surface the SA flattener accepts
@@ -3074,6 +3263,14 @@ fn parseBlock(
                 ctx.string_scopes.items[0].bindings.clearRetainingCapacity();
             if (try rewriteStringParams(allocator, effective_line, ctx)) |rewritten|
                 effective_line = rewritten;
+            // Segment 31: a header written without `@` gets the prefix back,
+            // emitting byte-for-byte what the author-written `@` form emits.
+            // Explicit `@` / `@export` headers are left untouched.
+            if (!std.mem.startsWith(u8, trim(effective_line), "@")) {
+                effective_line = try std.fmt.allocPrint(allocator, "{s}@{s}", .{
+                    leadingWhitespace(effective_line), trim(effective_line),
+                });
+            }
             t = trim(effective_line);
             // Segment 30: the next real body line decides whether an entry
             // label must be supplied.
@@ -3431,6 +3628,21 @@ fn parseBlock(
             continue;
         }
 
+        // Segment 31: function-call sugar. `r = take(sl)` descends to the exact
+        // hand-written `r = call @take(sl)` line (emitted `.raw`, so phase-2
+        // decl/auto-! tracking is identical). A bare `take(sl)` is legal only
+        // for a source-declared void/unit function. Builtin instruction forms
+        // and explicit `call @` lines are not sugar sites. Undeclared targets,
+        // non-void bare calls and variable-name collisions are loud boundaries.
+        if (callSurface(effective_line)) |surf| {
+            const out_line = lowerCall(allocator, effective_line, surf, ctx) catch |err| {
+                return fail(ctx, line_no, callErrorMessage(err), err);
+            };
+            try nodes.append(.{ .raw = out_line });
+            idx.* += 1;
+            continue;
+        }
+
         // Segment 19: `store` is a memory_addr statement, not an assignment.
         // Recognise the empirical shapes and keep the line verbatim; a
         // malformed `store` is a loud boundary, never a silent pass-through.
@@ -3702,7 +3914,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v10";
+pub const expander_version = "sa2-expand-v11";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -3745,6 +3957,9 @@ pub fn expandSource(allocator: std.mem.Allocator, source: []const u8, diag: ?*Di
     }
 
     var ctx = Ctx{};
+    // Segment 31: file-wide function/variable table, built before the parse
+    // so a call may resolve to a function declared later in the source.
+    try prescanFunctionsAndVars(a, &ctx, lines_list.items);
     var idx: usize = 0;
     const nodes = parseBlock(a, lines_list.items, &idx, &ctx, false) catch |err| {
         if (diag) |d| d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
@@ -6319,4 +6534,307 @@ test "segment30: reserved-prefix boundary is unchanged" {
         "    x = 1\n" ++
         "    y = __sa2_e_0\n" ++
         "    return x\n"));
+}
+
+// ---- Segment 31: de-assembled calls and definitions ----------------------
+
+test "segment31: expression call lowers to call @" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = f(x)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @f(x)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = f(x)\n") == null);
+}
+
+test "segment31: expression call equals hand-written call byte-for-byte" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head =
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    y = x + 2\n";
+    const hand = try expandForTest(a, head ++ "    r = call @f(y)\n    return r\n");
+    const sugar = try expandForTest(a, head ++ "    r = f(y)\n    return r\n");
+    try std.testing.expectEqualStrings(hand, sugar);
+}
+
+test "segment31: callee declared after the call site still resolves" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = later(x)\n" ++
+        "    return r\n" ++
+        "\n" ++
+        "@later(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @later(x)\n") != null);
+}
+
+test "segment31: bare call to a void function lowers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@log(x: i64) -> void:\n" ++
+        "L_ENTRY:\n" ++
+        "    return\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    log(x)\n" ++
+        "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    call @log(x)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    log(x)\n") == null);
+}
+
+test "segment31: unit return type also permits a bare call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@log(x: i64) -> unit:\n" ++
+        "L_ENTRY:\n" ++
+        "    return\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    log(x)\n" ++
+        "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    call @log(x)\n") != null);
+}
+
+test "segment31: undeclared callee is a loud boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.CallTargetUndeclared, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = nosuch(x)\n" ++
+        "    return r\n"));
+}
+
+test "segment31: bare call to a non-void function is a loud boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.CallResultDiscarded, expandForTest(arena.allocator(),
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    f(x)\n" ++
+        "    return x\n"));
+}
+
+test "segment31: callee colliding with a variable name is a loud boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.CallNameAmbiguous, expandForTest(arena.allocator(),
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    f = 1\n" ++
+        "    r = f(f)\n" ++
+        "    return r\n"));
+}
+
+test "segment31: bare definition gets its @ restored" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "main() -> i32:\n" ++
+        "    r = 5\n" ++
+        "    return r\n");
+    try std.testing.expectEqualStrings(
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    r = 5\n" ++
+        "    return r\n" ++
+        "\n", got);
+}
+
+test "segment31: bare definition equals hand-written @ definition byte-for-byte" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const body =
+        "    x = 1 + 2\n" ++
+        "    return x\n";
+    const hand = try expandForTest(a, "@main() -> i32:\nL_ENTRY:\n" ++ body);
+    const bare = try expandForTest(a, "main() -> i32:\n" ++ body);
+    try std.testing.expectEqualStrings(hand, bare);
+}
+
+test "segment31: explicit @ and bare headers mix in one source" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "g(x: i64) -> i64:\n" ++
+        "L_BODY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = g(x)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@f(x: i64) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "@g(x: i64) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "@main() -> i32:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_BODY:\n") != null);
+}
+
+test "segment31: string parameters in a bare header are erased" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "take(sl: string) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    n = sl.len\n" ++
+        "    return n\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@take(sl: ptr) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    n = load sl+Slice_len as u64\n") != null);
+}
+
+test "segment31: explicit call @ and panic instruction pass through untouched" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = call @f(x)\n" ++
+        "    panic(1301)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @f(x)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    panic(1301)\n") != null);
+}
+
+test "segment31: multi-argument call copies arguments verbatim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@f(a: i64, b: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return a\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    a = 1\n" ++
+        "    b = 2\n" ++
+        "    r = f(a, b)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @f(a, b)\n") != null);
+}
+
+test "segment31: a declared function named like an SA instruction still lowers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@take(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = take(x)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @take(x)\n") != null);
+}
+
+test "segment31: user string example shape lowers every line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    n = sl.len\n" ++
+        "    p = sl.ptr\n" ++
+        "    r0 = n as i64\n" ++
+        "    r = r0 + 1\n" ++
+        "    !sl\n" ++
+        "    return r\n" ++
+        "\n" ++
+        "main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    sl = \"abcd\"\n" ++
+        "    n = sl.len\n" ++
+        "    ptr = sl.ptr\n" ++
+        "    r = take(sl)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@main() -> i32:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @take(sl)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "store sl+Slice_len, 4 as u64\n") != null);
+}
+
+test "segment31: call inside a structured block lowers" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    c = 1\n" ++
+        "    if c {\n" ++
+        "        r = f(c)\n" ++
+        "        return r\n" ++
+        "    }\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "        r = call @f(c)\n") != null);
+}
+
+test "segment31: expansion is deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "@f(x: i64) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = f(x)\n" ++
+        "    return r\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
 }

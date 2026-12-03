@@ -131,6 +131,8 @@ mapfile -t corpus < <(
             -not -path "$HERE/compare/c06_vec.sugar.sa2" \
             -not -path "$HERE/examples/struct_field/*" \
             -not -path "$HERE/compare/c05_field.sugar.sa2" \
+            -not -path "$HERE/examples/call/*" \
+            -not -path "$HERE/compare/c07_call.seg31.sugar.sa2" \
             -not -path "$HERE/out/*"
         if [[ -d /home/ctyun/sa2-probe ]]; then
             find /home/ctyun/sa2-probe -maxdepth 1 -type f -name '*.sa2'
