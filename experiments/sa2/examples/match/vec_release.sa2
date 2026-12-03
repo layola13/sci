@@ -1,0 +1,23 @@
+// Segment 39 positive 2: a Vec binding declared inside a match arm is
+// released by phase-2 auto-! at that arm's scope exit (no early return here).
+// Expected exit code: 37 (payload 36 + 1).
+@import "sa_std/vec.sa"
+enum E {
+    A(x: i64),
+    B(y: i64),
+}
+@main() -> i32:
+L_ENTRY:
+    v = E.A(36)
+    vec V i64
+    out = 0
+    match v {
+        A(x) {
+            xs = V.new()
+            out = x + 1
+        }
+        B(y) {
+            out = y + 2
+        }
+    }
+    return out

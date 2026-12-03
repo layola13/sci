@@ -1,0 +1,22 @@
+// Segment 39 positive 3: a wildcard fallback covers the remaining variant,
+// and a two-payload arm binds both slots (i64 + ptr) with a manual !p.
+// Expected exit code: 7 (payload 6 + 1).
+@main() -> i32:
+L_ENTRY:
+    v = stack_alloc 24
+    store v+0, 1 as i64
+    store v+8, 6 as i64
+    store v+16, 0 as ptr
+    __sa2_m_0_tag = load v+0 as i64
+    __sa2_m_0_c0 = eq __sa2_m_0_tag, 1
+    br __sa2_m_0_c0 -> L_SA2_then_0, L_SA2_else_0
+L_SA2_then_0:
+            x = load v+8 as i64
+            p = load v+16 as ptr
+            !p
+            __sa2_e_0 = add x, 1
+            r = __sa2_e_0
+            return r
+L_SA2_else_0:
+            return 42
+
