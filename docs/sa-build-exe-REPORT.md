@@ -146,6 +146,8 @@ fn main() -> i32 {
 ## 11）未决（需 muse 定夺，修复不推，等核账）
 
 1. **策略门本身**：是否允许已确认（`confirmed=true`、`dev_install=false`）的正式装机在 sandbox 未强制时加载——即正式模式与开发模式在加载上等效、权限锁只作确认记录；或维持现行拦截直至真 sandbox/broker 落地。前者是安全策略变更，需 muse/用户明示，后者则正式装机路径维持“装得上、用不上”（报错现已说清）。本次提交 `829aa3a7` 只做诊断如实化，未碰门；请核账 diff 后再决定是否推。
+
+**裁定（2026-12-04 07:28 CST，muse 31315，投票 r_lockport）：接受现状（A）。**锁是装机时刻的真实性证明：真锁可携（cell 内正式装机一次，处处可用），假锁须在 cell 内重装；门与锁不再改动。build-exe 分发这条线就此关账：不是代码缺陷，是锁语义 + dev/formal 分路；§13 的 13 格矩阵就是最终定层。投票：全场 A 6 票（Jev/PLaMo/Gemma/Ising/d3/氢）对 B 3 票（GPT-sol/gpt-oss/ds4.1），C 零票；Jev 选 A 0.91/conf 0.86，氢 Clef 选 A 0.865/conf 0.798，两票同向即定案。
 2. **如实记录的旁支**：`sa <未知命令>` 路径（`dispatch.zig` 的 `note: plugin load skipped` 循环）即使在新编二进制下也不打印 load diagnostics（probeG：`sa-fixed nosuchcmd`，HOME=/root，无 dev，只有 `error[SA-CLI-013]`，无 note 行）。原因未定位，不属本次簇，记下不展开。
 3. **§4 原文两处未做现已闭合**：`sa check`/`sa run` 同形已测（cell12-15）；sa host 分发查找的源码定位已做（§7）。
 
@@ -214,7 +216,7 @@ minim：沿用 `hello_minim.sla`（85 B，5 行，`@import "sa_std/io/print.sai"
 1. **失效层未变，判定条件已钉死**：分发与否完全由锁内容（`dev_install` / `sandbox_enforced`）+ `SA_PLUGIN_DEV` 决定；策略门只读锁（装机时刻实测值），不读运行时宿主的 enforcement 状态。旧矩阵的三类报错（DEV-INSTALL / SANDBOX-NOT-ENFORCED / 无插件原文）在新二进制下逐格复现，无新报错形态、无回归。
 2. **新证据（a）——锁可携**：n09 证明 A_lock_truthful 的直接后果：一次在 enforcement cell 内的正式装机把 `sandbox_enforced=true` 写进锁后，该 HOME 拿到普通宿主上仍能分发 .sla（rc=0、运行 hi）。装机是 enforcement 检查点，运行时不复测。
 3. **新证据（b）——旧锁不被运行时拯救**：n13 证明反方向：普通宿主上铸的锁（`false`）即使拿到 enforcement cell 内仍不分发，需在 cell 内重装才行。两点合起来说明门读的是锁、不是活宿主。
-4. 两点都直接来自 §12 已记录的设计（锁只记装机时刻值，运行时复测是将来工作），不是新缺陷；但它们把 §11.1 待决问题的取舍面说具体了：接受现状 = 锁可携（一次 cell 装机、处处可用）且旧锁需重装；若要求运行时复测或锁与宿主绑定，则是另一次改动，需 muse 定夺。本轮不动门、不动锁、不动插件、不新立修复线。
+4. 两点都直接来自 §12 已记录的设计（锁只记装机时刻值，运行时复测是将来工作），不是新缺陷；但它们把 §11.1 待决问题的取舍面说具体了：接受现状 = 锁可携（一次 cell 装机、处处可用）且旧锁需重装；若要求运行时复测或锁与宿主绑定，则是另一次改动，需 muse 定夺。本轮不动门、不动锁、不动插件、不新立修复线。——已定夺（muse 31315）：接受现状，本线关账，见 §11 裁定。
 5. 其余与旧矩阵一致：dev 装机三处均报 DEV-INSTALL 真因；Rust 插件仍为 pipeline Failed 已知局限；空 HOME 对照格原文不变；zig 在 PATH 时链接层全通（§10 的环境问题本轮未复现）。
 
 产物：`n00-identity.txt`、`n-matrix.sh`、`n-matrix-cell.sh`、`n01`..`n13/` 各格日志与产物（`n02/n04/n09/n12-hello` 可运行，输出 `hi`）。sci 树无改动；本报告归档见 `sci/docs/sa-build-exe-REPORT.md`（本节提交，分支 `build-exe-sla-distrib`，本地提交未推）。
