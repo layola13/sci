@@ -1,0 +1,16 @@
+// A Vec bound to a declared struct element uses the 8-byte pointer slot.
+// Expected exit code 1 (one element was pushed).
+@import "sa_std/vec.sa"
+struct P { x: i64 }
+@main() -> i32:
+L_ENTRY:
+    vec V P
+    v = V.new()
+    p = stack_alloc 8
+    store p+0, 5 as i64
+    v = v.push(p)
+    base = v.ptr()
+    x = v.get(base, 0)
+    !base
+    n = v.len()
+    return n

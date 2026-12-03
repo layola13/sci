@@ -1578,3 +1578,65 @@ Istore s+Slice_len, <byte_len> as u64
 - **不退化底线**：`zig test` 108/108；展开器零改动；既有 `.sa2` 展开逐字节不变；
   14 份提交的 `.expanded.sa` 与现行展开器重展开逐字节一致。若必须改展开器才能复测，
   停下并在 RESULT 登记，不顺手改。
+
+## 72. 第 27 段：Vec 声明面（R2220 收窄放行）
+
+一条声明把名字绑到 `Vec<ELEM>`，单行、声明位、零字节输出：
+
+```
+vec V i64
+vec V P        # P 为先前已声明的 struct 名
+```
+
+`ELEM` 的允许 token 集合与 struct 段 §62 相同：只收 `i64` 或**此前已声明**的
+struct 名。`i32` / `ptr` / `u64` / `u8` → `VecElemTypeUnsupported`；未知类型 →
+`VecElemTypeUndeclared`；同作用域重复名 → `VecRedefinition`；非声明位 →
+`VecNotDecl`；残缺 → `VecMissingName` / `VecMalformed`。既有 `.sa2` 里名为
+`vec` 的普通寄存器（`vec = alloc Vec_SIZE`）不是声明，逐字节透传。
+声明按 `parseBlock` 逐块建表、块尾/错误路径弹出，与 const/struct/string 同规则。
+
+## 73. 接收者必须显式声明（不推断）
+
+`NAME.new()` 以前面的声明 `NAME` 为接收者，构造一个显式 Vec 值并绑定 LHS；
+`v.push/len/ptr/get/set` 的接收者必须是**此前由 `NAME.new()` 显式构造并绑定**
+的名字。查不到即 `VecUndeclaredReceiver`，带源行号响亮拒绝。绝不推断类型、
+绝不推断所有权、绝不追踪临时量；未声明的站点继续写裸 `sa_vec_*` 协议，
+展开器对其逐字节透传（`harden2/vec.sa2` 等既有文件是回归证据）。
+
+## 74. 下降规则（与 c06 手写协议同形）
+
+| 糖形态（赋值右值，除非注明） | 下降 |
+|---|---|
+| `v = V.new()` | `v = call @sa_vec_new()`（作为被跟踪赋值发出，阶段 2 在作用域出口补 `!v`） |
+| `v = v.push(x)` | `v = call @sa_vec_push(^v, x, W)` |
+| `n = v.len()` | `n = load v+Vec_len as u64` |
+| `p = v.ptr()` | `p = load v+Vec_ptr as ptr` |
+| `x = v.get(base, i)` | `pN = ptr_add base, i*W` + `x = load pN+0 as T` + `!pN` |
+| `v.set(base, i, x)`（裸语句） | `pN = ptr_add base, i*W` + `store pN+0, x as T` + `!pN` |
+
+`i` 必须是非负十进制整字面量，`base` 必须是标识符，实参只收标识符 / 整字面量；
+`pN` 是确定性、不撞名的 `p0/p1/...`（c06 读回序列恰为 `p0/p1/p2`）。
+形状固定：`i64` 元素用 c06 手写侧的 **4 字节 `i32` 槽**（W=4、T=`i32`，与
+`c06_vec.sa2` 的 `@sa_vec_push(..., 4)` / `load ... as i32` 完全一致）；已声明
+struct 元素用 §24 的 8 字节指针槽（W=8、T=`ptr`）。宽度与 load/store 类型由
+已声明的元素类型固定，不从值、上下文或临时量推断。
+
+## 75. 边界
+
+format 全链、`Vec { ... }` 字面量、迭代器糖不在本段范围；展开器不生成任何
+`FORMAT_*` 指令。方法只能出现在整条赋值右值或裸 `set` 语句；条件、call 实参、
+混合表达式、三元臂、多个实参嵌套调用等 → `VecMethodBadContext` /
+`VecMethodMalformed`；未知方法 → `VecMethodUnsupported`。`let` 形态与裸赋值
+同形。成员调用扫描在 string 扫描之前完成，故 `v.len()` / `v.ptr()` 不会被误读为
+string 字段。
+
+## 76. 验收与覆盖率口径
+
+配对例 `compare/c06_vec.sugar.sa2` 的展开产物与手写
+`compare/c06_vec.expanded.sa` **逐字节相同**（含原文件头注释与 `@import`），
+check ok、native 退出码同为 9；作者行 24 → 19（SLA 8，收窄 5 行）。
+`expander_version` 升至 `sa2-expand-v7`；accept_const/struct/string 追加新形态
+排除项。梯子复跑仍为 13,406 / 41,998 = 31.92%。探底语料实测 6 份生成 `.sa`、
+**0 份 `.sa2`**、`0` 行 `vec NAME ELEM` 声明，故 Vec 声明面实际解锁
+**0 行 / 0 pt**；第 22 段量得的 1,244 行 / 2.962 pt 仅为严格口径**上限**，
+不得冒充兑现值。
