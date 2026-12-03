@@ -1640,3 +1640,80 @@ check ok、native 退出码同为 9；作者行 24 → 19（SLA 8，收窄 5 行
 **0 份 `.sa2`**、`0` 行 `vec NAME ELEM` 声明，故 Vec 声明面实际解锁
 **0 行 / 0 pt**；第 22 段量得的 1,244 行 / 2.962 pt 仅为严格口径**上限**，
 不得冒充兑现值。
+
+## 77. 第 28 段：定位、铁规与缺口登记
+
+第 24 段落地的 `struct NAME { field: TYPE, ... }` + 字面量只解决了构造，
+字段读写仍须写 `load p+OFF as i64` / `store p+OFF, v as i64`。用户
+2026-12-03 亲令「struct 要增强，通过点号获取属性」。本段严格照第 25 段
+string 的 `.len` / `.ptr` 先例：接收者必须是**源码内已声明的绑定**，字段名、
+偏移和类型只从该声明取，**纯结构下降、零新语义**——下降后的行必须与手写
+偏移版逐字节相同，不生成新指令、不推断类型 / 所有权 / 临时量。
+
+铁规：① 不存在的声明 / 绑定 / 字段一律响亮拒绝，不静默猜偏移；
+② 点访问只覆盖整条赋值右值与裸写语句，混合表达式 / call 实参 / 条件一律拒绝；
+③ 字段类型口径与 §24 一致：只放行 `i64` 槽，struct 类型字段的点读 / 点写留待后续段；
+④ `expander_version` 升至 `sa2-expand-v8`（缓存键失效）。
+
+## 78. 选定语法与接收者声明纪律
+
+```
+struct P { x: i64, y: i64 }
+let p = P { x: 3, y: 4 }   # 绑定 p : P
+x = p.x                    # 整条赋值右值
+p.x = x2                   # 裸写语句
+```
+
+字面量下降成功后，在当前 `parseBlock` 的 `struct_scopes` 里把 LHS 名字绑定到
+声明类型（内层字面量的 `__sa2_sr_N` 临时量不注册）。查找按 innermost-first，
+同块后绑定遮蔽先绑定；块尾 / 错误路径随 struct 表一起弹出。字段偏移来自
+`StructField.offset`（声明顺序 × 8 字节槽），字段名按**名字**匹配而非按位置，
+未知字段拒绝。`let` 形态由已有 `deLetLine` 擦除，与裸赋值逐字节同形。
+
+`.len` / `.ptr` 若接收者不是 struct 绑定，则让位给 §25 的 string 路径
+（保持 `StringNotLiteralBound` 既有诊断）；其余非 struct 接收者的点访问一律
+`StructFieldReceiverNotDeclared`。
+
+## 79. 下降规则（与手写偏移版逐字节相同）
+
+| 糖 | 下降 |
+|---|---|
+| `x = p.x`（整条右值） | `x = load p+OFF as i64` |
+| `p.x = expr`（裸语句） | `store p+OFF, expr as i64` |
+
+`OFF` 与 `as i64` 由 `struct P` 的声明固定。写右值复用 §3/§4 的表达式层
+（`parseExpression` / `evalExpr`），并沿用 §63 的可选 `as i64` 擦除；生成的
+临时行、store 行均为 `.generated`，不触发阶段 2 的 auto-`!`（与第 24 段
+字面量下降一致）。同一绑定可反复读写，偏移恒定。
+
+配对例 `compare/c05_field.sugar.sa2` 与手写 `compare/c05_struct_field.expanded.sa`
+逐字节相同：构造仍是 `p = stack_alloc 16` + 两条 store，`x = p.x` / `y = p.y`
+/ `p.x = x2` / `r = p.x` 分别下降为 `load p+0` / `load p+8` / `store p+0`
+/ `load p+0`，求和仍为 `__sa2_e_0 = add x, y`；check ok、退出码 7。
+
+## 80. 响亮拒绝台账（均带 `.sa2` 源行号）
+
+| 形态 | 错误名 |
+|---|---|
+| 接收者未由 struct 字面量绑定（读 / 写） | `StructFieldReceiverNotDeclared` |
+| 字段名不在接收者声明内（读 / 写） | `StructFieldUnknown` |
+| 点链 `p.inner.x`（读 / 写） | `StructFieldChainUnsupported` |
+| 字段本身是 struct 类型，读整个字段 / 写整个字段 | `StructFieldTypeNotReleased` |
+| 混合表达式 / call 实参 / 条件 / `+=` 中的点访问 | `StructFieldBadContext` |
+
+方法调用 `<recv>.<method>(...)` 与十进制字面量 `3.14` 不是字段访问；字符串和
+`//` 注释中的点号（含注释散文里的 `1..5 = 15`）不当作代码。既有 `.sa2`
+语料扫描确认没有未声明的 `ident.field` 形态，故坏上下文扫描不会回归旧文件。
+
+## 81. 验收与覆盖率口径
+
+新增 `accept_struct_field.sh`：2 正例 + 1 c05 配对 + 12 负例 + 109 份无新形态
+`.sa2` 的 v7/v8 逐字节对照 + 6 份同形拒绝；`zig test src/sa2/expand.zig`
+133/133（120 基线 + 13 `segment28`）；旧 accept 脚本与 harden 全不退化；
+三利用率文件 `verify=true`、探针 `(32, "")`。
+
+作者行对照：手写偏移版 11 行（§24 起算），第 24 段字面量版 10 行，
+本段点访问版仍 **10 行**（字段访问原本就是一行，收窄为 0 行）——如实登记，
+本段的收益是书写形态与逐字节等价，不是行数下降，不为凑数加糖。
+梯子复跑仍为 13,406 / 41,998 = **31.92%**，0 行 / 0 pt 变化：点访问属可写性，
+探底语料没有用新形态改写的 `.sa2`，不计分子。

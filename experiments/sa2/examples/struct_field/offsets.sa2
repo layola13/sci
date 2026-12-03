@@ -1,0 +1,11 @@
+// Segment 28 offsets: declaration-order slots + expression field write.
+// Expected exit code: 7 (b = a + c = 2 + 5).
+struct P { a: i64, b: i64, c: i64 }
+@main() -> i32:
+L_ENTRY:
+    let p = P { a: 2, b: 0, c: 5 }
+    a = p.a
+    c = p.c
+    p.b = a + c
+    r = p.b
+    return r

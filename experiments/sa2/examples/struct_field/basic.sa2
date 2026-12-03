@@ -1,0 +1,12 @@
+// Segment 28 basic: struct literal construction + field dot read/write.
+// Expected exit code: 7 (same program as the hand-written c05 offset form).
+struct P { x: i64, y: i64 }
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 3, y: 4 }
+    x = p.x
+    y = p.y
+    x2 = x + y
+    p.x = x2
+    r = p.x
+    return r
