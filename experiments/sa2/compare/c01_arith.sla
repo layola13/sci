@@ -1,0 +1,13 @@
+// C01-SLA: arithmetic + const/let + multi-arg call, returned value reused.
+// Expected exit code: 13 (scale(2,3)=7, x=11, scale(11,2)-10=13).
+const K: i32 = 3;
+
+fn scale(a: i32, b: i32) -> i32 {
+    return a * b + 1;
+}
+
+fn main() -> i32 {
+    let x = scale(2, K) + 4;
+    let y = scale(x, 2) - 10;
+    return y;
+}

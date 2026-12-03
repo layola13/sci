@@ -1,0 +1,10 @@
+// C03-SLA: for-loop accumulation over an array (sum 1..5 = 15).
+// Expected exit code: 15.
+fn main() -> i32 {
+    let a = [1, 2, 3, 4, 5];
+    let s = 0;
+    for i in 0..5 {
+        s = s + a[i];
+    }
+    return s;
+}

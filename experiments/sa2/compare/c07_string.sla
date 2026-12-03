@@ -1,0 +1,14 @@
+// C07-SLA: string literal + len/ptr use + pass to a function.
+// Expected exit code: 5.
+fn take(s: String) -> i32 {
+    return len(s) as i32 + 1;
+}
+
+fn main() -> i32 {
+    let s = format("abcd");
+    let p = s.as_ptr();
+    if p == p {
+        return take(s);
+    };
+    return 0;
+}

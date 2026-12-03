@@ -1,0 +1,85 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    a = alloc 40
+    tmp_0 = 1
+    store a+0, tmp_0 as i64
+    !tmp_0
+    tmp_1 = 2
+    store a+8, tmp_1 as i64
+    !tmp_1
+    tmp_2 = 3
+    store a+16, tmp_2 as i64
+    !tmp_2
+    tmp_3 = 4
+    store a+24, tmp_3 as i64
+    !tmp_3
+    tmp_4 = 5
+    store a+32, tmp_4 as i64
+    !tmp_4
+    tmp_5 = 0
+    s = add tmp_5, 0
+    !tmp_5
+    tmp_6 = 0
+    tmp_7 = 5
+    store i_slot+0, tmp_6 as i64
+    !tmp_6
+    jmp L_LOOP_HEAD_0
+
+L_LOOP_HEAD_0:
+    tmp_8 = load i_slot+0 as i64
+    tmp_9 = slt tmp_8, tmp_7
+    br tmp_9 -> L_LOOP_BODY_1, L_LOOP_COND_FALSE_4
+
+L_LOOP_BODY_1:
+    !tmp_9
+    i = add tmp_8, 0
+    tmp_10 = 5
+    tmp_11 = ult i, tmp_10
+    br tmp_11 -> L_INDEX_OK_7, L_INDEX_OOB_8
+
+L_INDEX_OOB_8:
+    panic(32)
+
+L_INDEX_OK_7:
+    !tmp_11
+    tmp_12 = mul i, 8
+    tmp_13 = ptr_add a, tmp_12
+    !tmp_12
+    !tmp_10
+    tmp_14 = load tmp_13+0 as i64
+    !tmp_13
+    tmp_15 = add s, tmp_14
+    !tmp_14
+    !s
+    s = add tmp_15, 0
+    !tmp_15
+L_LOOP_CONTINUE_2:
+    tmp_16 = add tmp_8, 1
+    store i_slot+0, tmp_16 as i64
+    !tmp_16
+    !tmp_8
+    !i
+    jmp L_LOOP_HEAD_0
+
+L_LOOP_COND_FALSE_4:
+    !tmp_9
+    !tmp_8
+    jmp L_LOOP_EXIT_6
+
+L_LOOP_EXIT_6:
+    !tmp_7
+    tmp_17 = 32
+    tmp_18 = shl s, tmp_17
+    tmp_19 = ashr tmp_18, tmp_17
+    !tmp_18
+    !tmp_17
+    !a
+    !s
+    return tmp_19
+

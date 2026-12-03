@@ -1,0 +1,86 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_scale = vtable { call = @sla__scale }
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@sla__scale(a: i32, b: i32) -> i32:
+L_ENTRY:
+    tmp_0 = mul a, b
+    tmp_1 = 1
+    tmp_2 = add tmp_0, tmp_1
+    !tmp_0
+    !tmp_1
+    tmp_3 = 32
+    tmp_4 = shl tmp_2, tmp_3
+    tmp_5 = ashr tmp_4, tmp_3
+    !tmp_2
+    !tmp_4
+    !tmp_3
+    !a
+    !b
+    return tmp_5
+
+@main() -> i32:
+L_ENTRY:
+    tmp_6 = 2
+    tmp_7 = 32
+    tmp_8 = shl tmp_6, tmp_7
+    tmp_9 = ashr tmp_8, tmp_7
+    !tmp_6
+    !tmp_8
+    !tmp_7
+    tmp_10 = 3
+    tmp_11 = 32
+    tmp_12 = shl tmp_10, tmp_11
+    tmp_13 = ashr tmp_12, tmp_11
+    !tmp_10
+    !tmp_12
+    !tmp_11
+    tmp_14 = call @sla__scale(tmp_9, tmp_13)
+    !tmp_9
+    !tmp_13
+    tmp_15 = 4
+    tmp_16 = add tmp_14, tmp_15
+    !tmp_14
+    !tmp_15
+    tmp_17 = 32
+    tmp_18 = shl tmp_16, tmp_17
+    x = ashr tmp_18, tmp_17
+    !tmp_18
+    !tmp_17
+    !tmp_16
+    tmp_19 = 32
+    tmp_20 = shl x, tmp_19
+    tmp_21 = ashr tmp_20, tmp_19
+    !tmp_20
+    !tmp_19
+    tmp_22 = 2
+    tmp_23 = 32
+    tmp_24 = shl tmp_22, tmp_23
+    tmp_25 = ashr tmp_24, tmp_23
+    !tmp_22
+    !tmp_24
+    !tmp_23
+    tmp_26 = call @sla__scale(tmp_21, tmp_25)
+    !tmp_21
+    !tmp_25
+    tmp_27 = 10
+    tmp_28 = sub tmp_26, tmp_27
+    !tmp_26
+    !tmp_27
+    tmp_29 = 32
+    tmp_30 = shl tmp_28, tmp_29
+    y = ashr tmp_30, tmp_29
+    !tmp_30
+    !tmp_29
+    !tmp_28
+    tmp_31 = 32
+    tmp_32 = shl y, tmp_31
+    tmp_33 = ashr tmp_32, tmp_31
+    !tmp_32
+    !tmp_31
+    !x
+    !y
+    return tmp_33
+

@@ -1,0 +1,36 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@main() -> i32:
+L_ENTRY:
+    tmp_0 = 11
+    a = add tmp_0, 0
+    !tmp_0
+    tmp_1 = 2
+    tmp_2 = shl a, tmp_1
+    !tmp_1
+    tmp_3 = 255
+    tmp_4 = and tmp_2, tmp_3
+    !tmp_2
+    !tmp_3
+    b = add tmp_4, 0
+    !tmp_4
+    tmp_5 = 1
+    tmp_6 = ashr b, tmp_5
+    !tmp_5
+    tmp_7 = 1
+    tmp_8 = or tmp_6, tmp_7
+    !tmp_6
+    !tmp_7
+    tmp_9 = 32
+    tmp_10 = shl tmp_8, tmp_9
+    tmp_11 = ashr tmp_10, tmp_9
+    !tmp_8
+    !tmp_10
+    !tmp_9
+    !a
+    !b
+    return tmp_11
+

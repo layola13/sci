@@ -1,0 +1,8 @@
+// C10-SA2: bitwise and shift combination ((11<<2)&255)>>1 | 1 = 23.
+// Expected exit code: 23.
+@main() -> i32:
+L_ENTRY:
+    a = 11
+    b = (a << 2) & 255
+    x = (b >> 1) | 1
+    return x

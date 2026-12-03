@@ -1,0 +1,15 @@
+// C05-SA2: stack-record construction plus field read and write-back.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    p = stack_alloc 16
+    store p+0, 3 as i64
+    store p+8, 4 as i64
+    x = load p+0 as i64
+    y = load p+8 as i64
+    __sa2_e_0 = add x, y
+    x2 = __sa2_e_0
+    store p+0, x2 as i64
+    r = load p+0 as i64
+    return r
+

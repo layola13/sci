@@ -1,0 +1,10 @@
+// C06-SLA: Vec new + three pushes + indexed read-back sum (2+3+4 = 9).
+// Expected exit code: 9.
+fn main() -> i32 {
+    let v: Vec<i32> = Vec::new();
+    v.push(2);
+    v.push(3);
+    v.push(4);
+    let s = v[0] + v[1] + v[2];
+    return s;
+}

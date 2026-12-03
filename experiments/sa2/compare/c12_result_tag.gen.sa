@@ -1,0 +1,149 @@
+@import "sa_std/fmt.sai"
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_make = vtable { call = @sla__make }
+@const SLA_FNPTR_VT_unwrap = vtable { call = @sla__unwrap }
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@sla__make(ok: i32) -> ptr:
+L_ENTRY:
+    tmp_0 = 1
+    tmp_1 = eq ok, tmp_0
+    !tmp_0
+    br tmp_1 -> L_THEN_0, L_ELSE_1
+
+L_THEN_0:
+    !tmp_1
+    tmp_2 = alloc 8
+    tmp_3 = 0
+    tmp_4 = 32
+    tmp_5 = shl tmp_3, tmp_4
+    tmp_6 = ashr tmp_5, tmp_4
+    !tmp_5
+    !tmp_4
+    store tmp_2+0, tmp_6 as i32
+    !tmp_6
+    !tmp_3
+    tmp_7 = 21
+    tmp_8 = 32
+    tmp_9 = shl tmp_7, tmp_8
+    tmp_10 = ashr tmp_9, tmp_8
+    !tmp_9
+    !tmp_8
+    store tmp_2+4, tmp_10 as i32
+    !tmp_10
+    !tmp_7
+    !ok
+    return tmp_2
+
+L_ELSE_1:
+    !tmp_1
+    jmp L_MERGE_2
+
+L_MERGE_2:
+    tmp_12 = alloc 8
+    tmp_13 = 1
+    tmp_14 = 32
+    tmp_15 = shl tmp_13, tmp_14
+    tmp_16 = ashr tmp_15, tmp_14
+    !tmp_15
+    !tmp_14
+    store tmp_12+0, tmp_16 as i32
+    !tmp_16
+    !tmp_13
+    tmp_17 = 0
+    tmp_18 = 1
+    tmp_19 = sub tmp_17, tmp_18
+    !tmp_17
+    !tmp_18
+    tmp_20 = 32
+    tmp_21 = shl tmp_19, tmp_20
+    tmp_22 = ashr tmp_21, tmp_20
+    !tmp_21
+    !tmp_20
+    store tmp_12+4, tmp_22 as i32
+    !tmp_22
+    !tmp_19
+    !ok
+    return tmp_12
+
+@sla__unwrap(^r: ptr) -> i32:
+L_ENTRY:
+    r__agg_home = stack_alloc 8
+    store r__agg_home+0, r as ptr
+    tmp_23 = load r+0 as i32
+    tmp_24 = 0
+    tmp_25 = eq tmp_23, tmp_24
+    !tmp_23
+    !tmp_24
+    br tmp_25 -> L_THEN_3, L_ELSE_4
+
+L_THEN_3:
+    !tmp_25
+    tmp_26 = load r+4 as i32
+    tmp_27 = 32
+    tmp_28 = shl tmp_26, tmp_27
+    tmp_29 = ashr tmp_28, tmp_27
+    !tmp_26
+    !tmp_28
+    !tmp_27
+    tmp_30 = add r, 0
+    call @sa_mem_free(^tmp_30)
+    !r
+    return tmp_29
+
+L_ELSE_4:
+    !tmp_25
+    jmp L_MERGE_5
+
+L_MERGE_5:
+    tmp_32 = 0
+    tmp_33 = 2
+    tmp_34 = sub tmp_32, tmp_33
+    !tmp_32
+    !tmp_33
+    tmp_35 = 32
+    tmp_36 = shl tmp_34, tmp_35
+    tmp_37 = ashr tmp_36, tmp_35
+    !tmp_34
+    !tmp_36
+    !tmp_35
+    tmp_38 = add r, 0
+    call @sa_mem_free(^tmp_38)
+    !r
+    return tmp_37
+
+@main() -> i32:
+L_ENTRY:
+    tmp_39 = 1
+    tmp_40 = 32
+    tmp_41 = shl tmp_39, tmp_40
+    tmp_42 = ashr tmp_41, tmp_40
+    !tmp_39
+    !tmp_41
+    !tmp_40
+    tmp_43 = call @sla__make(tmp_42)
+    !tmp_42
+    r = tmp_43
+    r__agg_home = stack_alloc 8
+    store r__agg_home+0, r as ptr
+    tmp_44 = alloc 8
+    tmp_45 = load r+0 as i32
+    store tmp_44+0, tmp_45 as i32
+    !tmp_45
+    tmp_46 = load r+4 as i32
+    store tmp_44+4, tmp_46 as i32
+    !tmp_46
+    tmp_47 = call @sla__unwrap(^tmp_44)
+    tmp_48 = 32
+    tmp_49 = shl tmp_47, tmp_48
+    tmp_50 = ashr tmp_49, tmp_48
+    !tmp_47
+    !tmp_49
+    !tmp_48
+    tmp_51 = add r, 0
+    call @sa_mem_free(^tmp_51)
+    !r
+    return tmp_50
+

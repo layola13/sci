@@ -1,0 +1,19 @@
+// C08-SA2: nested control flow with early returns (multi-exit function).
+// Expected exit code: 3.
+@classify(x: i64) -> i64:
+L_ENTRY:
+    if x < 0 {
+        return 1
+    }
+    if x <= 10 {
+        if x == 0 {
+            return 2
+        }
+        return 4
+    }
+    return 3
+
+@main() -> i32:
+L_ENTRY:
+    r = call @classify(20)
+    return r

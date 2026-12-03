@@ -1,0 +1,26 @@
+// C07-SA2: string literal + ptr/len protocol written as raw SA + pass to a
+// function. len=4 -> result 5.
+// Expected exit code: 5.
+@import "sa_std/core/slice/slice.sa"
+@const SLA_STR_0 = utf8:"abcd"
+
+@take(sl: ptr) -> i64:
+L_ENTRY:
+    n = load sl+Slice_len as u64
+    p = load sl+Slice_ptr as ptr
+    r0 = n as i64
+    __sa2_e_0 = add r0, 1
+    r = __sa2_e_0
+    !sl
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    sl = stack_alloc Slice_SIZE
+    p = &SLA_STR_0
+    store sl+Slice_ptr, p as ptr
+    store sl+Slice_len, 4 as u64
+    ptr = load sl+Slice_ptr as ptr
+    r = call @take(sl)
+    return r
+

@@ -1,0 +1,13 @@
+// C02-SA2: if/else branch plus a ternary expression.
+// Expected exit code: 15.
+@main() -> i32:
+L_ENTRY:
+    a = 7
+    if a > 5 {
+        b = a * 2
+    } else {
+        b = a - 1
+    }
+    c = a < 10 ? 1 : 0
+    r = b + c
+    return r

@@ -1,0 +1,22 @@
+// C12-SLA: two-function cooperation plus a manual Result-style tag branch.
+// Expected exit code: 21.
+struct Res { tag: i32, val: i32 }
+
+fn make(ok: i32) -> Res {
+    if ok == 1 {
+        return Res { tag: 0, val: 21 };
+    };
+    return Res { tag: 1, val: -1 };
+}
+
+fn unwrap(r: Res) -> i32 {
+    if r.tag == 0 {
+        return r.val;
+    };
+    return -2;
+}
+
+fn main() -> i32 {
+    let r = make(1);
+    return unwrap(r);
+}
