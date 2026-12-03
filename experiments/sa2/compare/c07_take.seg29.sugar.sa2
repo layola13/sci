@@ -1,0 +1,12 @@
+// C07-SA2 (segment 29): user block one, string parameter receiver.
+// Hand-written and rewritten forms must expand byte-for-byte identically.
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: string) -> i64:
+L_ENTRY:
+    n = sl.len
+    p = sl.ptr
+    r0 = n as i64
+    r = r0 + 1
+    !sl
+    return r

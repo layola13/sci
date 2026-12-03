@@ -183,6 +183,9 @@ mapfile -t corpus < <(
         find "$HERE" -type f -name '*.sa2' \
             -not -path "$HERE/examples/vec/*" \
             -not -path "$HERE/compare/c06_vec.sugar.sa2" \
+            -not -path "$HERE/examples/string_receiver/*" \
+            -not -path "$HERE/compare/c07_take.seg29.*" \
+            -not -path "$HERE/compare/c07_string.seg29.sugar.sa2" \
             -not -path "$HERE/examples/struct_field/*" \
             -not -path "$HERE/compare/c05_field.sugar.sa2" \
             -not -path "$HERE/out/*"

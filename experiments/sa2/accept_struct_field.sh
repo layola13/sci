@@ -124,6 +124,9 @@ mapfile -t corpus < <(
             -not -path "$HERE/compare/c05_field.sugar.sa2" \
             -not -path "$HERE/examples/struct/*" \
             -not -path "$HERE/examples/string/*" \
+            -not -path "$HERE/examples/string_receiver/*" \
+            -not -path "$HERE/compare/c07_take.seg29.*" \
+            -not -path "$HERE/compare/c07_string.seg29.sugar.sa2" \
             -not -path "$HERE/examples/vec/*" \
             -not -path "$HERE/compare/c05_struct_field.sugar.sa2" \
             -not -path "$HERE/compare/c07_string.sugar.sa2" \

@@ -1,0 +1,22 @@
+// Segment 29 copy: whole-RHS copies of a provable parameter stay provable;
+// both bare and `let` copies lower identically. Expected exit code: 6.
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: string) -> i64:
+L_ENTRY:
+    t = sl
+    let u = t
+    n = u.len
+    p = u.ptr
+    r0 = n as i64
+    r = r0 + 1
+    !u
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    sl = "abcde"
+    n = sl.len
+    p = sl.ptr
+    r = call @take(sl)
+    return r

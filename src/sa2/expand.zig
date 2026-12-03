@@ -35,6 +35,14 @@
 //! struct-typed fields and non-struct receivers are loud boundaries.
 //! See SA2-DESIGN.md §77-81.
 //!
+//! Phase 8 (segment 29) widens string receivers from literal-only to every
+//! provably string binding inside a function: a `: string` parameter
+//! annotation is erased to `: ptr` and binds the parameter, and a whole-RHS
+//! copy of an already-provable binding stays provable. `.len` / `.ptr` then
+//! lower to the same Slice loads as before. Unprovable receivers and unknown
+//! dot members stay loud; no type inference crosses function boundaries.
+//! See SA2-DESIGN.md §82-86.
+//!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
 //! every exit path from that scope (block end, break, continue, return), in
@@ -125,9 +133,12 @@ const Ctx = struct {
     // const). A declaration is visible only after its line, to its own block
     // and nested blocks.
     struct_scopes: std.ArrayListUnmanaged(StructScope) = .empty,
-    // Segment 25: one string-binding table per parseBlock (same shadowing
+    // Segment 25/29: one string-binding table per parseBlock (same shadowing
     // rule as const/struct). A `<name>.len` / `<name>.ptr` access is legal only
-    // when `name` is already bound to a literal in this or an enclosing block.
+    // when `name` is provably a string: bound by a literal in this or an
+    // enclosing block (§25), or bound as a `: string` parameter / copied from
+    // another provable binding in the current function (§29). Index 0 is
+    // reset at every function header so parameter bindings never leak.
     string_scopes: std.ArrayListUnmanaged(StringScope) = .empty,
     // Deterministic, global across the file: names the generated utf8 consts.
     string_counter: usize = 0,
@@ -2306,7 +2317,7 @@ fn isOwnStringError(err: anyerror) bool {
     return switch (err) {
         error.StringLiteralMalformed, error.StringEscapeUnsupported,
         error.StringLiteralInvalidUtf8, error.StringNotLiteralBound,
-        error.StringLiteralBadContext => true,
+        error.StringLiteralBadContext, error.StringFieldUnknown => true,
         else => false,
     };
 }
@@ -2316,10 +2327,93 @@ fn stringErrorMessage(err: anyerror) []const u8 {
         error.StringLiteralMalformed => "string literal must be a bare `\"...\"` assignment RHS (SA2-DESIGN.md §66)",
         error.StringEscapeUnsupported => "string escape not covered by the utf8: literal set (\\\\ \\\" \\n \\r \\t \\0 \\xHH) (SA2-DESIGN.md §68)",
         error.StringLiteralInvalidUtf8 => "decoded string bytes are not valid UTF-8 (SA2-DESIGN.md §68)",
-        error.StringNotLiteralBound => "`.len` / `.ptr` receiver is not bound by an earlier string literal (SA2-DESIGN.md §67)",
+        error.StringNotLiteralBound => "`.len` / `.ptr` receiver is not provably a string in this function (SA2-DESIGN.md §67/§83)",
         error.StringLiteralBadContext => "string literal or `.len` / `.ptr` outside a whole assignment RHS is not a released form (SA2-DESIGN.md §69)",
-        else => "string sugar boundary (SA2-DESIGN.md §66-70)",
+        error.StringFieldUnknown => "a provable string receiver only supports `.len` / `.ptr` (SA2-DESIGN.md §85)",
+        else => "string sugar boundary (SA2-DESIGN.md §66-70/§82-86)",
     };
+}
+
+// ---- Segment 29: provable string receivers -------------------------------
+//
+// A receiver is provable when it was bound by a literal (§25), annotated
+// `: string` in the current function's signature, or assigned whole-RHS from
+// another provable binding. This is purely structural dataflow inside one
+// function: no type inference, no cross-function propagation, no revocation
+// of an existing literal binding. See SA2-DESIGN.md §82-86.
+
+fn registerStringBinding(ctx: *Ctx, allocator: std.mem.Allocator, name: []const u8) !void {
+    if (ctx.string_scopes.items.len == 0) return;
+    const scope = &ctx.string_scopes.items[ctx.string_scopes.items.len - 1];
+    for (scope.bindings.items) |b| {
+        if (std.mem.eql(u8, b.name, name)) return;
+    }
+    try scope.bindings.append(allocator, .{ .name = name, .const_name = "" });
+}
+
+/// A top-level `@name(...) -> type:` line starts a function body. Other
+/// top-level `@` lines (`@import`, `@const`) are not function headers.
+fn isFunctionHeader(t: []const u8) bool {
+    if (t.len < 2 or t[0] != '@' or t[t.len - 1] != ':') return false;
+    if (std.mem.startsWith(u8, t, "@const") or std.mem.startsWith(u8, t, "@import")) return false;
+    return std.mem.indexOfScalar(u8, t, '(') != null;
+}
+
+/// Erase every `: string` parameter annotation in a function header, emitting
+/// the exact bytes a hand-written `: ptr` signature would have. The parameter
+/// names are registered in scope 0, which the caller resets at the header.
+fn rewriteStringParams(
+    allocator: std.mem.Allocator,
+    line: []const u8,
+    ctx: *Ctx,
+) !?[]const u8 {
+    const open = std.mem.indexOfScalar(u8, line, '(') orelse return null;
+    const close = std.mem.indexOfScalarPos(u8, line, open + 1, ')') orelse return null;
+    const Replacement = struct { start: usize, end: usize, name: []const u8 };
+    var reps = std.array_list.Managed(Replacement).init(allocator);
+    var cursor: usize = open + 1; // absolute offset of `part` in `line`
+    var it = std.mem.splitScalar(u8, line[open + 1 .. close], ',');
+    while (it.next()) |part| {
+        defer cursor += part.len + 1; // +1 for the separating comma
+        const colon = std.mem.indexOfScalar(u8, part, ':') orelse continue;
+        var name = trim(part[0..colon]);
+        while (name.len > 0 and (name[0] == '&' or name[0] == '^')) name = name[1..];
+        if (!isIdentifier(name)) continue;
+        var p = colon + 1;
+        while (p < part.len and (part[p] == ' ' or part[p] == '\t')) p += 1;
+        const tstart = p;
+        while (p < part.len and (std.ascii.isAlphanumeric(part[p]) or part[p] == '_')) p += 1;
+        if (!std.mem.eql(u8, part[tstart..p], "string")) continue;
+        try reps.append(.{
+            .start = cursor + tstart,
+            .end = cursor + p,
+            .name = name,
+        });
+    }
+    if (reps.items.len == 0) return null;
+
+    var out = std.array_list.Managed(u8).init(allocator);
+    var pos: usize = 0;
+    for (reps.items) |r| {
+        try out.appendSlice(line[pos..r.start]);
+        try out.appendSlice("ptr");
+        pos = r.end;
+    }
+    try out.appendSlice(line[pos..]);
+    if (ctx.string_scopes.items.len > 0) {
+        const scope = &ctx.string_scopes.items[0];
+        for (reps.items) |r| {
+            var exists = false;
+            for (scope.bindings.items) |b| {
+                if (std.mem.eql(u8, b.name, r.name)) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) try scope.bindings.append(allocator, .{ .name = r.name, .const_name = "" });
+        }
+    }
+    return try out.toOwnedSlice();
 }
 
 // ---- Segment 27: Vec declarations and method sugar -----------------------
@@ -2923,6 +3017,19 @@ fn parseBlock(
             return fail(ctx, line_no, "let is only allowed as a declaration at line start (SA2-DESIGN.md §53)", error.LetNotDecl);
         }
 
+        // Segment 29: a top-level function header starts a fresh
+        // function-local receiver scope. `: string` parameter annotations are
+        // erased to `: ptr` here, so the emitted SA is byte-identical to the
+        // hand-written signature, and the names become provable receivers in
+        // that function only.
+        if (!in_block and isFunctionHeader(trim(effective_line))) {
+            if (ctx.string_scopes.items.len > 0)
+                ctx.string_scopes.items[0].bindings.clearRetainingCapacity();
+            if (try rewriteStringParams(allocator, effective_line, ctx)) |rewritten|
+                effective_line = rewritten;
+            t = trim(effective_line);
+        }
+
         // Segment 21: consume a declaration-position const. The line emits
         // nothing; the literal is registered for whole-word substitution at
         // use sites, which happens before any expression parsing below.
@@ -3073,6 +3180,10 @@ fn parseBlock(
             if (std.mem.indexOfScalar(u8, lhs, '.') != null) {
                 const acc = structFieldAccessParts(lhs) orelse
                     return fail(ctx, line_no, structErrorMessage(error.StructFieldBadContext), error.StructFieldBadContext);
+                // Segment 29: a string receiver is a value, not a struct; no
+                // field write is defined for it, known or unknown.
+                if (lookupString(ctx, acc.recv) != null)
+                    return fail(ctx, line_no, stringErrorMessage(error.StringFieldUnknown), error.StringFieldUnknown);
                 if (acc.chain)
                     return fail(ctx, line_no, structErrorMessage(error.StructFieldChainUnsupported), error.StructFieldChainUnsupported);
                 var snippet = std.array_list.Managed(u8).init(allocator);
@@ -3102,11 +3213,18 @@ fn parseBlock(
         if (assignmentLiteralRhs(t_field)) |asn| {
             if (structFieldAccessParts(asn.rhs)) |acc| {
                 const is_struct = lookupStructValue(ctx, acc.recv) != null;
+                if (!is_struct and lookupString(ctx, acc.recv) != null and
+                    !std.mem.eql(u8, acc.field, "len") and
+                    !std.mem.eql(u8, acc.field, "ptr"))
+                {
+                    // Segment 29: a provable string has exactly two fields.
+                    return fail(ctx, line_no, stringErrorMessage(error.StringFieldUnknown), error.StringFieldUnknown);
+                }
                 if (!is_struct and
                     (std.mem.eql(u8, acc.field, "len") or std.mem.eql(u8, acc.field, "ptr")) and
                     !acc.chain)
                 {
-                    // Defer to segment 25 (string receiver, including its
+                    // Defer to segment 25/29 (string receiver, including its
                     // unbound-receiver negative case).
                 } else {
                     if (acc.chain)
@@ -3157,6 +3275,15 @@ fn parseBlock(
                     if (gl.len == 0) continue;
                     try nodes.append(.{ .generated = gl });
                 }
+                idx.* += 1;
+                continue;
+            }
+            // Segment 29: a whole-RHS copy of a provable receiver keeps the
+            // LHS provable. The line itself is ordinary SA and stays raw, so
+            // phase-2 decl/auto-! handling is exactly the hand-written one.
+            if (isIdentifier(asn.rhs) and lookupString(ctx, asn.rhs) != null) {
+                try nodes.append(.{ .raw = effective_line });
+                try registerStringBinding(ctx, allocator, asn.name);
                 idx.* += 1;
                 continue;
             }
@@ -3520,7 +3647,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v8";
+pub const expander_version = "sa2-expand-v9";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -5685,6 +5812,241 @@ test "segment28: lowering is deterministic across repeated expansions" {
         "    p = P { x: 1 + 2, y: 4 }\n" ++
         "    a = p.y\n" ++
         "    p.x = a\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "segment29: parameter annotation erases to ptr and lowers the loads" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const hand = try expandForTest(arena.allocator(),
+        "@take(sl: ptr) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = load sl+Slice_len as u64\n" ++
+            "    p = load sl+Slice_ptr as ptr\n" ++
+            "    r0 = n as i64\n" ++
+            "    r = r0 + 1\n" ++
+            "    !sl\n" ++
+            "    return r\n");
+    const sugar = try expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = sl.len\n" ++
+            "    p = sl.ptr\n" ++
+            "    r0 = n as i64\n" ++
+            "    r = r0 + 1\n" ++
+            "    !sl\n" ++
+            "    return r\n");
+    try std.testing.expectEqualStrings(hand, sugar);
+    try std.testing.expect(std.mem.indexOf(u8, sugar, "@take(sl: ptr) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, sugar, "@take(sl: string)") == null);
+}
+
+test "segment29: user block two equals the hand-written equivalent byte-for-byte" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // The hand-written oracle has the exact bytes of the committed c07
+    // expansion (the generated `__sa2_` names cannot appear in .sa2 input).
+    const hand =
+        "@import \"sa_std/core/slice/slice.sa\"\n" ++
+        "\n" ++
+        "@take(sl: ptr) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    n = load sl+Slice_len as u64\n" ++
+        "    p = load sl+Slice_ptr as ptr\n" ++
+        "    r0 = n as i64\n" ++
+        "    __sa2_e_0 = add r0, 1\n" ++
+        "    r = __sa2_e_0\n" ++
+        "    !sl\n" ++
+        "    return r\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    @const __sa2_str_0 = utf8:\"abcd\"\n" ++
+        "    sl = stack_alloc Slice_SIZE\n" ++
+        "    __sa2_str_0_p = &__sa2_str_0\n" ++
+        "    store sl+Slice_ptr, __sa2_str_0_p as ptr\n" ++
+        "    store sl+Slice_len, 4 as u64\n" ++
+        "    n = load sl+Slice_len as u64\n" ++
+        "    ptr = load sl+Slice_ptr as ptr\n" ++
+        "    r = call @take(sl)\n" ++
+        "    return r\n" ++
+        "\n";
+    const sugar = try expandForTest(a,
+        "@import \"sa_std/core/slice/slice.sa\"\n" ++
+            "\n" ++
+            "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = sl.len\n" ++
+            "    p = sl.ptr\n" ++
+            "    r0 = n as i64\n" ++
+            "    r = r0 + 1\n" ++
+            "    !sl\n" ++
+            "    return r\n" ++
+            "\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    sl = \"abcd\"\n" ++
+            "    n = sl.len\n" ++
+            "    ptr = sl.ptr\n" ++
+            "    r = call @take(sl)\n" ++
+            "    return r\n");
+    try std.testing.expectEqualStrings(hand, sugar);
+    try std.testing.expect(std.mem.indexOf(u8, sugar, "@const __sa2_str_0 = utf8:\"abcd\"\n") != null);
+}
+
+test "segment29: a whole-RHS copy stays provable, let and bare match" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const bare = try expandForTest(a,
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    t = sl\n" ++
+            "    n = t.len\n" ++
+            "    return n\n");
+    const let_form = try expandForTest(a,
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    let t = sl\n" ++
+            "    n = t.len\n" ++
+            "    return n\n");
+    try std.testing.expectEqualStrings(bare, let_form);
+    try std.testing.expect(std.mem.indexOf(u8, bare, "    t = sl\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, bare, "    n = load t+Slice_len as u64\n") != null);
+}
+
+test "segment29: chained copies and nested-block copies keep provability" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    t = sl\n" ++
+            "    u = t\n" ++
+            "    if c {\n" ++
+            "        v = u\n" ++
+            "        n = v.len\n" ++
+            "    }\n" ++
+            "    m = u.ptr\n" ++
+            "    return m\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "n = load v+Slice_len as u64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "m = load u+Slice_ptr as ptr") != null);
+}
+
+test "segment29: multiple annotations erase in place; & prefix binds" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@take(sl: string, x: ptr, &other: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    t = sl\n" ++
+            "    n = t.len\n" ++
+            "    p = other.ptr\n" ++
+            "    return n\n");
+    try std.testing.expect(std.mem.indexOf(u8, got,
+        "@take(sl: ptr, x: ptr, &other: ptr) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "n = load t+Slice_len as u64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "p = load other+Slice_ptr as ptr") != null);
+}
+
+test "segment29: unannotated ptr parameter .len stays loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringNotLiteralBound, expandForTest(arena.allocator(),
+        "@take(sl: ptr) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = sl.len\n" ++
+            "    return n\n"));
+}
+
+test "segment29: unprovable binding .ptr stays loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringNotLiteralBound, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = call @f()\n" ++
+            "    p = x.ptr\n" ++
+            "    return 0\n"));
+}
+
+test "segment29: unknown string dot member is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringFieldUnknown, expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = sl.bytes\n" ++
+            "    return n\n"));
+}
+
+test "segment29: writing a string dot member is loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringFieldUnknown, expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    sl.bytes = 3\n" ++
+            "    return 0\n"));
+}
+
+test "segment29: parameter bindings never leak into the next function" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringNotLiteralBound, expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = sl.len\n" ++
+            "    return n\n" ++
+            "\n" ++
+            "@other(sl: ptr) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    n = sl.len\n" ++
+            "    return n\n"));
+}
+
+test "segment29: literal bindings keep their segment-25 behavior" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    sl = \"abcd\"\n" ++
+            "    n = sl.len\n" ++
+            "    p = sl.ptr\n" ++
+            "    r = call @take(sl)\n" ++
+            "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "store sl+Slice_len, 4 as u64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "n = load sl+Slice_len as u64") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "p = load sl+Slice_ptr as ptr") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "r = call @take(sl)") != null);
+}
+
+test "segment29: bad contexts on propagated receivers stay loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.StringLiteralBadContext, expandForTest(arena.allocator(),
+        "@take(sl: string) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    t = sl\n" ++
+            "    r = call @f(t.len)\n" ++
+            "    return r\n"));
+}
+
+test "segment29: lowering is deterministic across repeated expansions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "@take(sl: string) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    t = sl\n" ++
+        "    n = t.len\n" ++
+        "    p = t.ptr\n" ++
+        "    return n\n";
     const one = try expandForTest(a, src);
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);

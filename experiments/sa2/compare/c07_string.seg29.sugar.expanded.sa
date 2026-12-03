@@ -1,0 +1,27 @@
+// C07-SA2 (segment 25): the same string literal + len/ptr + pass-to-function
+// semantics, written with the new literal sugar. len=4 -> result 5.
+// Expected exit code: 5.
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: ptr) -> i64:
+L_ENTRY:
+    n = load sl+Slice_len as u64
+    p = load sl+Slice_ptr as ptr
+    r0 = n as i64
+    __sa2_e_0 = add r0, 1
+    r = __sa2_e_0
+    !sl
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    @const __sa2_str_0 = utf8:"abcd"
+    sl = stack_alloc Slice_SIZE
+    __sa2_str_0_p = &__sa2_str_0
+    store sl+Slice_ptr, __sa2_str_0_p as ptr
+    store sl+Slice_len, 4 as u64
+    n = load sl+Slice_len as u64
+    ptr = load sl+Slice_ptr as ptr
+    r = call @take(sl)
+    return r
+
