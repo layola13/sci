@@ -1,0 +1,10 @@
+// SA2 segment 31: a bare call statement is legal only when the callee's
+// source signature returns void/unit. `emit(x)` lowers to `call @emit(x)`.
+// Expected exit code: 7.
+@emit(x: i64) -> void:
+    return
+
+main() -> i32:
+    x = 7
+    emit(x)
+    return x

@@ -1,0 +1,18 @@
+// SA2 segment 31: expression-position call sugar (`r = take(sl)`) plus a
+// definition written without `@`. Expands byte-for-byte as the hand-written
+// `r = call @take(sl)` / `@main() -> i32:` form.
+// Expected exit code: 6 (len("abcde") + 1).
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: string) -> i64:
+    n = sl.len
+    p = sl.ptr
+    r0 = n as i64
+    r = r0 + 1
+    !sl
+    return r
+
+main() -> i32:
+    sl = "abcde"
+    r = take(sl)
+    return r
