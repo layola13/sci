@@ -25,8 +25,7 @@ L_ENTRY:
 L_ENTRY:
     worker_vt = &WORKER_VT
     worker_fn = load worker_vt+0 as ptr
-    worker_raw = *worker_fn
-    worker_safe = assume_safe worker_raw
+    worker_safe = assume_safe worker_fn
     handle = call @pthread_spawn(*worker_safe, *slot)
     !slot
     return handle
