@@ -1,0 +1,31 @@
+// C06-SA2: Vec protocol written as raw SA calls; new + 3 pushes + indexed
+// read-back sum (2+3+4 = 9). Only released sugar is used around the protocol.
+// Expected exit code: 9.
+@import "sa_std/vec.sa"
+@main() -> i32:
+L_ENTRY:
+    v = call @sa_vec_new()
+    a = 2
+    v = call @sa_vec_push(^v, a, 4)
+    b = 3
+    v = call @sa_vec_push(^v, b, 4)
+    c = 4
+    v = call @sa_vec_push(^v, c, 4)
+    base = load v+Vec_ptr as ptr
+    p0 = ptr_add base, 0
+    x0 = load p0+0 as i32
+    !p0
+    p1 = ptr_add base, 4
+    x1 = load p1+0 as i32
+    !p1
+    p2 = ptr_add base, 8
+    x2 = load p2+0 as i32
+    !p2
+    !base
+    __sa2_e_0 = add x0, x1
+    __sa2_e_1 = add __sa2_e_0, x2
+    t = __sa2_e_1
+    s = t
+    !v
+    return s
+

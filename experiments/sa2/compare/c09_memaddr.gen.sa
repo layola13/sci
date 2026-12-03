@@ -1,0 +1,78 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    data = alloc 4
+    tmp_0 = 1
+    tmp_1 = tmp_0 as u8
+    store data+0, tmp_1 as u8
+    tmp_2 = 2
+    store data+1, tmp_2 as u8
+    !tmp_2
+    tmp_3 = 3
+    store data+2, tmp_3 as u8
+    !tmp_3
+    tmp_4 = 4
+    store data+3, tmp_4 as u8
+    !tmp_4
+    tmp_5 = 0
+    s = add tmp_5, 0
+    !tmp_5
+    tmp_6 = 0
+    tmp_7 = 4
+    store i_slot+0, tmp_6 as i64
+    !tmp_6
+    jmp L_LOOP_HEAD_0
+
+L_LOOP_HEAD_0:
+    tmp_8 = load i_slot+0 as i64
+    tmp_9 = slt tmp_8, tmp_7
+    br tmp_9 -> L_LOOP_BODY_1, L_LOOP_COND_FALSE_4
+
+L_LOOP_BODY_1:
+    !tmp_9
+    i = add tmp_8, 0
+    tmp_11 = mul i, 1
+    tmp_12 = ptr_add data, tmp_11
+    !tmp_11
+    tmp_13 = load tmp_12+0 as u8
+    !tmp_12
+    tmp_10 = tmp_13
+    tmp_14 = 255
+    tmp_15 = and tmp_10, tmp_14
+    !tmp_10
+    !tmp_14
+    tmp_16 = tmp_15 as i32
+    tmp_17 = add s, tmp_16
+    !tmp_16
+    !s
+    s = add tmp_17, 0
+    !tmp_17
+L_LOOP_CONTINUE_2:
+    tmp_18 = add tmp_8, 1
+    store i_slot+0, tmp_18 as i64
+    !tmp_18
+    !tmp_8
+    !i
+    jmp L_LOOP_HEAD_0
+
+L_LOOP_COND_FALSE_4:
+    !tmp_9
+    !tmp_8
+    jmp L_LOOP_EXIT_6
+
+L_LOOP_EXIT_6:
+    !tmp_7
+    tmp_19 = 32
+    tmp_20 = shl s, tmp_19
+    tmp_21 = ashr tmp_20, tmp_19
+    !tmp_20
+    !tmp_19
+    !data
+    !s
+    return tmp_21
+

@@ -1,0 +1,34 @@
+// C12-SA2: two-function cooperation + manual Result-style tag branch.
+// Expected exit code: 21.
+@make(slot: ptr, ok: i64) -> i64:
+L_ENTRY:
+    if ok == 1 {
+        store slot+0, 0 as i64
+        store slot+8, 21 as i64
+        !slot
+        return 1
+    }
+    store slot+0, 1 as i64
+    neg = 0 - 1
+    store slot+8, neg as i64
+    !slot
+    return 0
+
+@unwrap(slot: ptr) -> i64:
+L_ENTRY:
+    tag = load slot+0 as i64
+    if tag == 0 {
+        val = load slot+8 as i64
+        !slot
+        return val
+    }
+    neg2 = 0 - 2
+    !slot
+    return neg2
+
+@main() -> i32:
+L_ENTRY:
+    r = stack_alloc 16
+    x = call @make(r, 1)
+    y = call @unwrap(r)
+    return y

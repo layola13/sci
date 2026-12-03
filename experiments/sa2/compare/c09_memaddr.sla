@@ -1,0 +1,10 @@
+// C09-SLA: buffer pointer arithmetic, element-by-element sum (1+2+3+4 = 10).
+// Expected exit code: 10.
+fn main() -> i32 {
+    let data = [1u8, 2, 3, 4];
+    let s = 0;
+    for i in 0..4 {
+        s = s + unsafe { *data.as_ptr().add(i) } as i32;
+    }
+    return s;
+}

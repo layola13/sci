@@ -1,0 +1,93 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_gcd = vtable { call = @sla__gcd }
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@sla__gcd(a0: i32, b0: i32) -> i32:
+L_ENTRY:
+    tmp_0 = 32
+    tmp_1 = shl a0, tmp_0
+    a = ashr tmp_1, tmp_0
+    !tmp_1
+    !tmp_0
+    tmp_2 = 32
+    tmp_3 = shl b0, tmp_2
+    b = ashr tmp_3, tmp_2
+    !tmp_3
+    !tmp_2
+    jmp L_WHILE_HEAD_0
+
+L_WHILE_HEAD_0:
+    tmp_4 = 0
+    tmp_5 = ne b, tmp_4
+    !tmp_4
+    br tmp_5 -> L_WHILE_BODY_1, L_WHILE_COND_FALSE_2
+
+L_WHILE_BODY_1:
+    !tmp_5
+    tmp_6 = 32
+    tmp_7 = shl b, tmp_6
+    t = ashr tmp_7, tmp_6
+    !tmp_7
+    !tmp_6
+    tmp_8 = srem a, b
+    !b
+    tmp_9 = 32
+    tmp_10 = shl tmp_8, tmp_9
+    b = ashr tmp_10, tmp_9
+    !tmp_10
+    !tmp_9
+    !tmp_8
+    !a
+    tmp_11 = 32
+    tmp_12 = shl t, tmp_11
+    a = ashr tmp_12, tmp_11
+    !tmp_12
+    !tmp_11
+    !t
+    jmp L_WHILE_HEAD_0
+
+L_WHILE_COND_FALSE_2:
+    !tmp_5
+    jmp L_WHILE_EXIT_3
+
+L_WHILE_EXIT_3:
+    tmp_13 = 32
+    tmp_14 = shl a, tmp_13
+    tmp_15 = ashr tmp_14, tmp_13
+    !tmp_14
+    !tmp_13
+    !b
+    !a0
+    !b0
+    !a
+    return tmp_15
+
+@main() -> i32:
+L_ENTRY:
+    tmp_16 = 48
+    tmp_17 = 32
+    tmp_18 = shl tmp_16, tmp_17
+    tmp_19 = ashr tmp_18, tmp_17
+    !tmp_16
+    !tmp_18
+    !tmp_17
+    tmp_20 = 18
+    tmp_21 = 32
+    tmp_22 = shl tmp_20, tmp_21
+    tmp_23 = ashr tmp_22, tmp_21
+    !tmp_20
+    !tmp_22
+    !tmp_21
+    tmp_24 = call @sla__gcd(tmp_19, tmp_23)
+    !tmp_19
+    !tmp_23
+    tmp_25 = 32
+    tmp_26 = shl tmp_24, tmp_25
+    tmp_27 = ashr tmp_26, tmp_25
+    !tmp_24
+    !tmp_26
+    !tmp_25
+    return tmp_27
+

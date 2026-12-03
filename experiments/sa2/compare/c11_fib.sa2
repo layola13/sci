@@ -1,0 +1,18 @@
+// C11-SA2: recursive fib(10) = 55.
+// Expected exit code: 55.
+@fib(n: i64) -> i64:
+L_ENTRY:
+    if n < 2 {
+        return n
+    }
+    n1 = n - 1
+    n2 = n - 2
+    a = call @fib(n1)
+    b = call @fib(n2)
+    r = a + b
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    x = call @fib(10)
+    return x

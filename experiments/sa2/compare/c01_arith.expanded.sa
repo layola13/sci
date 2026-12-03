@@ -1,0 +1,20 @@
+// C01-SA2: const + let + multi-arg call, returned value reused.
+// Expected exit code: 13 (scale(2,3)=7, x=11, scale(11,2)-10=13).
+
+@scale(a: i64, b: i64) -> i64:
+L_ENTRY:
+    __sa2_e_0 = mul a, b
+    __sa2_e_1 = add __sa2_e_0, 1
+    r = __sa2_e_1
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    __sa2_e_2 = call @scale(2, 3)
+    __sa2_e_3 = add __sa2_e_2, 4
+    x = __sa2_e_3
+    __sa2_e_4 = call @scale(x, 2)
+    __sa2_e_5 = sub __sa2_e_4, 10
+    y = __sa2_e_5
+    return y
+

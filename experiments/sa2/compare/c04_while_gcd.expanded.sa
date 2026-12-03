@@ -1,0 +1,24 @@
+// C04-SA2: while-loop gcd(48, 18) = 6.
+// Expected exit code: 6.
+@gcd(a: i64, b: i64) -> i64:
+L_ENTRY:
+    __sa2_e_0 = ne b, 0
+    more = __sa2_e_0
+L_SA2_loop_0_cond:
+    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end
+L_SA2_loop_0_body:
+        t = b
+        __sa2_e_1 = srem a, b
+        b = __sa2_e_1
+        a = t
+        __sa2_e_2 = ne b, 0
+        more = __sa2_e_2
+    jmp L_SA2_loop_0_cond
+L_SA2_loop_0_end:
+    return a
+
+@main() -> i32:
+L_ENTRY:
+    g = call @gcd(48, 18)
+    return g
+

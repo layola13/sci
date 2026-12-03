@@ -1,0 +1,20 @@
+// C09-SA2: buffer pointer arithmetic, element-by-element sum (1+2+3+4 = 10).
+// Expected exit code: 10.
+@main() -> i32:
+L_ENTRY:
+    data = stack_alloc 4
+    store data+0, 1 as u8
+    store data+1, 2 as u8
+    store data+2, 3 as u8
+    store data+3, 4 as u8
+    s = 0
+    i = 0
+    more = i < 4
+    while more {
+        addr = ptr_add data, i
+        v = load addr+0 as u8
+        s = s + v
+        i = i + 1
+        more = i < 4
+    }
+    return s

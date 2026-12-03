@@ -1,0 +1,31 @@
+// C02-SA2: if/else branch plus a ternary expression.
+// Expected exit code: 15.
+@main() -> i32:
+L_ENTRY:
+    a = 7
+    __sa2_e_0 = sgt a, 5
+    br __sa2_e_0 -> L_SA2_then_0, L_SA2_else_0
+L_SA2_then_0:
+        __sa2_e_1 = mul a, 2
+        b = __sa2_e_1
+    jmp L_SA2_end_0
+L_SA2_else_0:
+        __sa2_e_2 = sub a, 1
+        b = __sa2_e_2
+    jmp L_SA2_end_0
+L_SA2_end_0:
+    __sa2_e_3 = slt a, 10
+    __sa2_s_4 = stack_alloc 8
+    br __sa2_e_3 -> L_SA2_tern_then_0, L_SA2_tern_else_0
+L_SA2_tern_then_0:
+    store __sa2_s_4+0, 1 as i64
+    jmp L_SA2_tern_end_0
+L_SA2_tern_else_0:
+    store __sa2_s_4+0, 0 as i64
+L_SA2_tern_end_0:
+    __sa2_t_5 = load __sa2_s_4+0 as i64
+    c = __sa2_t_5
+    __sa2_e_6 = add b, c
+    r = __sa2_e_6
+    return r
+

@@ -1,0 +1,76 @@
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@main() -> i32:
+L_ENTRY:
+    tmp_0 = 7
+    a = add tmp_0, 0
+    !tmp_0
+    tmp_1 = 5
+    tmp_2 = sgt a, tmp_1
+    !tmp_1
+    tmp_3 = alloc 8
+    br tmp_2 -> L_THEN_0, L_ELSE_1
+
+L_THEN_0:
+    !tmp_2
+    tmp_4 = 2
+    tmp_5 = mul a, tmp_4
+    !tmp_4
+    store tmp_3+0, tmp_5 as i64
+    !tmp_5
+    jmp L_MERGE_2
+
+L_ELSE_1:
+    !tmp_2
+    tmp_6 = 1
+    tmp_7 = sub a, tmp_6
+    !tmp_6
+    store tmp_3+0, tmp_7 as i64
+    !tmp_7
+    jmp L_MERGE_2
+
+L_MERGE_2:
+    tmp_8 = load tmp_3+0 as i64
+    !tmp_3
+    b = add tmp_8, 0
+    !tmp_8
+    tmp_9 = 10
+    tmp_10 = slt a, tmp_9
+    !tmp_9
+    tmp_11 = alloc 8
+    br tmp_10 -> L_THEN_3, L_ELSE_4
+
+L_THEN_3:
+    !tmp_10
+    tmp_12 = 1
+    store tmp_11+0, tmp_12 as i64
+    !tmp_12
+    jmp L_MERGE_5
+
+L_ELSE_4:
+    !tmp_10
+    tmp_13 = 0
+    store tmp_11+0, tmp_13 as i64
+    !tmp_13
+    jmp L_MERGE_5
+
+L_MERGE_5:
+    tmp_14 = load tmp_11+0 as i64
+    !tmp_11
+    c = add tmp_14, 0
+    !tmp_14
+    tmp_15 = add b, c
+    tmp_16 = 32
+    tmp_17 = shl tmp_15, tmp_16
+    tmp_18 = ashr tmp_17, tmp_16
+    !tmp_15
+    !tmp_17
+    !tmp_16
+    !a
+    !b
+    !c
+    return tmp_18
+

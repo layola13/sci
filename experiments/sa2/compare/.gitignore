@@ -1,0 +1,4 @@
+# one-click compare workspace: isolated plugin HOME + scratch build dirs
+.home/
+.work/
+__pycache__/

@@ -1,0 +1,8 @@
+// C02-SLA: if/else branch plus a conditional (ternary-shaped) value.
+// Expected exit code: 15.
+fn main() -> i32 {
+    let a = 7;
+    let b = if a > 5 { a * 2 } else { a - 1 };
+    let c = if a < 10 { 1 } else { 0 };
+    return b + c;
+}

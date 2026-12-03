@@ -1,0 +1,7 @@
+// C10-SLA: bitwise and shift combination: ((11<<2)&255)>>1 | 1 = 23.
+// Expected exit code: 23.
+fn main() -> i32 {
+    let a = 11;
+    let b = (a << 2) & 255;
+    return (b >> 1) | 1;
+}

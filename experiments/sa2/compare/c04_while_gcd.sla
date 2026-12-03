@@ -1,0 +1,16 @@
+// C04-SLA: while-loop gcd(48, 18) = 6.
+// Expected exit code: 6.
+fn gcd(a0: i32, b0: i32) -> i32 {
+    let a = a0;
+    let b = b0;
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    return a;
+}
+
+fn main() -> i32 {
+    return gcd(48, 18);
+}

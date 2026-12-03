@@ -1,0 +1,18 @@
+// C08-SLA: nested control flow with early returns (multi-exit function).
+// Expected exit code: 3.
+fn classify(x: i32) -> i32 {
+    if x < 0 {
+        return 1;
+    };
+    if x <= 10 {
+        if x == 0 {
+            return 2;
+        };
+        return 4;
+    };
+    return 3;
+}
+
+fn main() -> i32 {
+    return classify(20);
+}
