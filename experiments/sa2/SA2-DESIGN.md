@@ -1281,3 +1281,43 @@ R2185 放行 `const` 的理由与 `let` 同源：`const` 是**零新语义的字
 注意：`const NAME = <字面量>` 的 RHS 若是浮点，声明本身合法，但把它用进
 表达式仍会撞既有 float 边界（`error.FloatOutOfScope`）；这是保守透传，
 不是新增 float 语义。
+
+# 第 22 段：string / Vec 形态普查口径（纯测量，不改语法面）
+
+## 60. 先量后做：R2185 复议前置的实测口径
+
+R2185 上轮否掉 string / Vec，理由之一是「覆盖收益未实测」。第 22 段是纯测量段：
+只产出实测数字供主会话带数重新提票，**不导出任何 SA2 语法形式、不改展开器、
+不实现任何新糖**。普查脚本 `experiments/sa2/survey_str_vec.py`，口径如下（完整
+D0–D6 在脚本 docstring，数字见 `RESULT-SA2-SEG22.md`）：
+
+- **D0 分母**：`baseline_split.split` 的 `own` 合计 41,998 行（含 320 行自有
+  vtable 常量）；链走查范围 `own_regions` 的 41,678 行函数/@test 区，比例一律用
+  41,998。脚本只读盒上文件，归属规则与第 16 段逐字一致。
+- **D1 一条链**：从一个构造点出发、同一函数/@test 区内沿行序向后紧邻的协议
+  链接序列；吸收引用链内已产生值（含同函数 `x = y` 别名传递）的协议行；遇
+  控制流标签、非协议行或区尾即停。`!x` 释放行与空行跳过，不计链长、不计命中。
+  链长 = 链内协议行数（含构造点）。
+- **D2 命中行**：全部协议行的并集，按 (文件, 行号) 去重；一行只归给最近的
+  上游构造点一次。
+- **D3 string 构造点**：`LIT`（`@const SLA_STR_n = utf8:"..."`）、`SLICE_NEW_LIT`
+  （`EXPAND SLICE_NEW dst, &SLA_STR_n, len`）、`SLICE_NEW_OTHER`、`BUF_FROM_UTF8`
+  （`EXPAND STRING_BUF_FROM_UTF8_UNCHECKED`）、`BUF_AS_BYTES`、`BUF_AS_STR`、
+  `FORMAT_BEGIN`。链接：`STR_PTR` / `STR_LEN` / `STRING_LEN` / `SLICE_GET*` /
+  `PASS_CALL`（实参里传入链内值的 call 行）。
+- **D4 Vec 构造点**：`VEC_NEW`、`VEC_CLONE`（dst 为新值）。操作链：`VEC_PUSH` /
+  `VEC_AS_SLICE` / `VEC_LEN_CALL`（`call @sa_vec_len(&recv)`）/ `VEC_FIELD_LEN|PTR|CAP`
+  （`load|store recv+Vec_len|Vec_ptr|Vec_cap`）/ `VEC_INDEX_CHAIN`
+  （`br ... -> L_VEC_INDEX_OK*`）。泛化 `L_INDEX_OK*` 单列、不进严格上限。
+- **D5 接收者可判性**：接收者 ∈ 同函数 Vec 值集合 `V`（本区 `VEC_NEW`/
+  `VEC_CLONE` 的 dst + `x = y` 整行赋值不动点传播）则词法可判；否则需跨函数
+  类型追踪，不可判。
+- **D6 上限**：命中行 / 41,998 即「若放行且全部转化的可覆盖行」占比；另给
+  每链压成 1 行的节省行数 = 命中行 − 链数。释放行、通用 `EXPAND` 池
+  （1,526）、`memory_addr` 池（4,979）一律不叠加；`Vec_len/ptr/cap` 与
+  `memory_addr` 重叠的 801 行单列供去重。
+
+实测结论：string 981 行（2.336 pt）、Vec 严格 1,244 行（2.962 pt）、合计
+2,225 行（5.298 pt）；接收者核心读写 620/965 = 64.25% 可判、35.75% 不可判，
+含 `VEC_CLONE` 源则 56.01% / 43.99%。**本节只登记计数口径，不构成任何语法
+放行决定**；string / Vec 是否成糖仍待 R2185 复议裁决。
