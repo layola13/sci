@@ -1,0 +1,24 @@
+// STRUCT-2 (SA2): nested literal; fields are written out of declaration
+// order to pin evaluation order (h before n). Expected exit code: 11.
+
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    o = stack_alloc 16
+    __sa2_sr_0 = stack_alloc 8
+    __sa2_e_1 = add 2, 3
+    store __sa2_sr_0+0, __sa2_e_1 as i64
+    store o+0, __sa2_sr_0 as ptr
+    __sa2_e_2 = call @f()
+    __sa2_e_3 = add __sa2_e_2, 1
+    store o+8, __sa2_e_3 as i64
+    x = load o+0 as ptr
+    a = load x+0 as i64
+    n = load o+8 as i64
+    __sa2_e_4 = add a, n
+    r = __sa2_e_4
+    return r
+

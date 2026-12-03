@@ -7,9 +7,9 @@
 #   Loud-rejection negatives: non-literal RHS (expression / call), cycle,
 #   undeclared chain reference, chain use-before-declaration, redefinition,
 #   use-before-declaration, typed annotation, non-declaration position.
-#   Finally, the full no-const corpus is compared byte-for-byte against the
-#   previous expander (v3 at git HEAD): every file that v3 expands must come
-#   out identical under v4, with no change of success/failure status.
+#   Finally, the full no-struct corpus is compared byte-for-byte against the
+#   immediate predecessor (v4 at segment 23): every file that v4 expands must
+#   come out identical under v5, with no change of success/failure status.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,16 +17,16 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 SA="$ROOT/zig-out/bin/sa"
 OUT="$HERE/out"
 EXP="$OUT/sa2expand"
-OLD="$OUT/sa2expand_v3"
-OLD_SRC="$OUT/expand_v3.zig"
+OLD="$OUT/sa2expand_v4"
+OLD_SRC="$OUT/expand_v4.zig"
 
 mkdir -p "$OUT"
 # Always rebuild: the expander is the component under test.
 zig build-exe "$ROOT/src/sa2/expand.zig" -femit-bin="$EXP"
-# The previous expander (segment 20, v3) is the byte-for-byte compatibility
-# oracle. Pin its commit so the check stays valid after this segment is
-# committed locally.
-BASE_COMMIT=bb4e0baa
+# The immediate pre-struct expander (segment 23, v4) is the byte-for-byte
+# compatibility oracle. Pin its commit so the check stays valid after this
+# segment is committed locally.
+BASE_COMMIT=b7c8af2d
 git -C "$ROOT" show "$BASE_COMMIT:src/sa2/expand.zig" > "$OLD_SRC"
 zig build-exe "$OLD_SRC" -femit-bin="$OLD"
 
@@ -104,11 +104,14 @@ for entry in "${negatives[@]}"; do
     fi
 done
 
-echo "=== full no-const corpus: v3 vs v4 byte-for-byte ==="
+echo "=== full no-struct corpus: v4 vs v5 byte-for-byte ==="
 mapfile -t corpus < <(
     {
         find "$HERE" -type f -name '*.sa2' \
-            -not -path "$HERE/examples/const/*" -not -path "$HERE/out/*"
+            -not -path "$HERE/examples/const/*" \
+            -not -path "$HERE/examples/struct/*" \
+            -not -path "$HERE/compare/c05_struct_field.sugar.sa2" \
+            -not -path "$HERE/out/*"
         if [[ -d /home/ctyun/sa2-probe ]]; then
             find /home/ctyun/sa2-probe -maxdepth 1 -type f -name '*.sa2'
         fi
@@ -117,29 +120,29 @@ mapfile -t corpus < <(
 compared=0
 skipped=0
 for src in "${corpus[@]}"; do
-    old_out="$OUT/e21-v3.sa"
-    new_out="$OUT/e21-v4.sa"
+    old_out="$OUT/e21-v4.sa"
+    new_out="$OUT/e21-v5.sa"
     set +e
-    "$OLD" "$src" "$old_out" >"$OUT/e21-v3.log" 2>&1; orc=$?
-    "$EXP" "$src" "$new_out" >"$OUT/e21-v4.log" 2>&1; nrc=$?
+    "$OLD" "$src" "$old_out" >"$OUT/e21-v4.log" 2>&1; orc=$?
+    "$EXP" "$src" "$new_out" >"$OUT/e21-v5.log" 2>&1; nrc=$?
     set -e
     if [[ "$orc" -ne 0 ]]; then
-        # v3 rejected this file (boundary fixture); v4 must still reject it.
+        # v4 rejected this file (boundary fixture); v5 must still reject it.
         skipped=$((skipped+1))
         if [[ "$nrc" -eq 0 ]]; then
-            echo "FAIL corpus: v3 rejected but v4 accepted: $src"
+            echo "FAIL corpus: v4 rejected but v5 accepted: $src"
             fail=$((fail+1))
         fi
         continue
     fi
     compared=$((compared+1))
     if [[ "$nrc" -ne 0 ]] || ! cmp -s "$old_out" "$new_out"; then
-        echo "FAIL corpus: v3/v4 differ: $src (v3 rc=$orc, v4 rc=$nrc)"
+        echo "FAIL corpus: v4/v5 differ: $src (v4 rc=$orc, v5 rc=$nrc)"
         diff -u "$old_out" "$new_out" || true
         fail=$((fail+1))
     fi
 done
-echo "  corpus: compared=$compared, v3-rejected=$skipped"
+echo "  corpus: compared=$compared, v4-rejected=$skipped"
 pass=$((pass+compared+skipped))
 
 echo "TOTAL: pass=$pass fail=$fail"

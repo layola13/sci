@@ -1,0 +1,12 @@
+// C05-SA2: stack-record construction plus field read and write-back.
+// Expected exit code: 7.
+struct P { x: i64, y: i64 }
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 3, y: 4 }
+    x = load p+0 as i64
+    y = load p+8 as i64
+    x2 = x + y
+    store p+0, x2 as i64
+    r = load p+0 as i64
+    return r
