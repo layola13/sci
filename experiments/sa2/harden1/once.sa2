@@ -5,6 +5,7 @@
 @import "../../time.sai"
 
 @__once_wait_ready(&once: ptr) -> void:
+L_ENTRY:
     state = atomic_load once+Once_state as u32 acquire
     ready = eq state, Once_STATE_READY
     not_ready = eq ready, 0

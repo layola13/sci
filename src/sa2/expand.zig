@@ -43,6 +43,14 @@
 //! dot members stay loud; no type inference crosses function boundaries.
 //! See SA2-DESIGN.md §82-86.
 //!
+//! Phase 9 (segment 30) supplies a function's entry label when the author
+//! omitted one: after a top-level `@name(...) -> type:` header, if the first
+//! body line (skipping blanks/comments) is not an `L_<ident>:` label, a bare
+//! `L_ENTRY:` is emitted before it. An explicit label of any `L_*` name is
+//! preserved verbatim, so already-labelled sources expand byte-for-byte as
+//! before. This is the same pure-insertion rule llvm2sa already applies in
+//! `src/llvm2sa/translate.zig`; no new semantics. See SA2-DESIGN.md §87-91.
+//!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
 //! every exit path from that scope (block end, break, continue, return), in
@@ -2359,6 +2367,26 @@ fn isFunctionHeader(t: []const u8) bool {
     return std.mem.indexOfScalar(u8, t, '(') != null;
 }
 
+/// Segment 30: the exact label surface the SA flattener accepts
+/// (`src/flattener/line_classifier.zig`): `L_` + at least one identifier
+/// character + `:`. `L_ENTRY` is not privileged here — any `L_*` name counts
+/// as an explicit entry label and must be preserved without duplication.
+fn isEntryLabelLine(t: []const u8) bool {
+    if (t.len < 4 or t[0] != 'L' or t[1] != '_' or t[t.len - 1] != ':') return false;
+    for (t[2 .. t.len - 1]) |c| {
+        if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
+    }
+    return true;
+}
+
+/// Segment 30: blanks and comment lines between a function header and its
+/// first real body line are not a body line for the entry-label decision.
+fn isEntryLabelSkippable(t: []const u8) bool {
+    return t.len == 0 or std.mem.startsWith(u8, t, "//") or
+        std.mem.startsWith(u8, t, "/*") or std.mem.startsWith(u8, t, "*") or
+        std.mem.startsWith(u8, t, "*/");
+}
+
 /// Erase every `: string` parameter annotation in a function header, emitting
 /// the exact bytes a hand-written `: ptr` signature would have. The parameter
 /// names are registered in scope 0, which the caller resets at the header.
@@ -2996,6 +3024,11 @@ fn parseBlock(
     }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
+    // Segment 30: pending entry-label insertion for a top-level function
+    // body. Only the top-level `parseBlock` call ever sets/reads this flag
+    // (function headers are recognised only when `in_block` is false).
+    var need_entry_label = false;
+
     while (idx.* < lines.len) {
         const line_no = idx.* + 1;
         const line = lines[idx.*];
@@ -3003,6 +3036,20 @@ fn parseBlock(
 
         // End of the current block; caller decides what the closer means.
         if (std.mem.startsWith(u8, t, "}")) return nodes.toOwnedSlice();
+
+        // Segment 30: a function header was the previous line. Skip leading
+        // blanks/comments; an explicit `L_*` label satisfies the body start,
+        // otherwise emit a bare `L_ENTRY:` before the first real body line.
+        // The emitted bytes are exactly what an author-written `L_ENTRY:`
+        // line produces, so no other expansion rule is touched.
+        if (need_entry_label) {
+            if (isEntryLabelLine(t)) {
+                need_entry_label = false;
+            } else if (!isEntryLabelSkippable(t)) {
+                try nodes.append(.{ .generated = "L_ENTRY:" });
+                need_entry_label = false;
+            }
+        }
 
         // Segment 20: consume a declaration-position `let` marker. The marker
         // is erased and the exact "remove `let`" bytes go through the existing
@@ -3028,6 +3075,9 @@ fn parseBlock(
             if (try rewriteStringParams(allocator, effective_line, ctx)) |rewritten|
                 effective_line = rewritten;
             t = trim(effective_line);
+            // Segment 30: the next real body line decides whether an entry
+            // label must be supplied.
+            need_entry_label = true;
         }
 
         // Segment 21: consume a declaration-position const. The line emits
@@ -3417,6 +3467,11 @@ fn parseBlock(
     if (in_block) {
         return fail(ctx, lines.len, "unclosed block (missing '}')", error.UnclosedBlock);
     }
+    // Segment 30: a header with no body lines still gets the entry label
+    // (the "empty body" boundary — pure insertion, never a new error).
+    if (need_entry_label) {
+        try nodes.append(.{ .generated = "L_ENTRY:" });
+    }
     return nodes.toOwnedSlice();
 }
 
@@ -3647,7 +3702,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v9";
+pub const expander_version = "sa2-expand-v10";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -6050,4 +6105,218 @@ test "segment29: lowering is deterministic across repeated expansions" {
     const one = try expandForTest(a, src);
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);
+}
+
+// ---- Segment 30: function entry label default ----------------------------
+
+test "segment30: missing entry label is inserted" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "    r = 5\n" ++
+        "    return r\n");
+    try std.testing.expectEqualStrings(
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    r = 5\n" ++
+        "    return r\n" ++
+        "\n", got);
+}
+
+test "segment30: no-label expansion equals hand-written L_ENTRY byte-for-byte" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const hand = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1 + 2\n" ++
+        "    return x\n");
+    const auto = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "    x = 1 + 2\n" ++
+        "    return x\n");
+    try std.testing.expectEqualStrings(hand, auto);
+}
+
+test "segment30: explicit L_ENTRY is not duplicated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    r = 1\n" ++
+        "    return r\n");
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| if (std.mem.eql(u8, line, "L_ENTRY:")) { count += 1; };
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "segment30: explicit other-name label is preserved, not duplicated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_START:\n" ++
+        "    r = 1\n" ++
+        "    return r\n");
+    try std.testing.expectEqualStrings(
+        "@main() -> i32:\n" ++
+        "L_START:\n" ++
+        "    r = 1\n" ++
+        "    return r\n" ++
+        "\n", got);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_ENTRY") == null);
+}
+
+test "segment30: explicit label survives structured control flow" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_BODY:\n" ++
+        "    c = 1\n" ++
+        "    if c {\n" ++
+        "        return 1\n" ++
+        "    }\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_BODY:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_ENTRY") == null);
+}
+
+test "segment30: each function is decided independently" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@a() -> i32:\n" ++
+        "    x = 1\n" ++
+        "    return x\n" ++
+        "\n" ++
+        "@b() -> i32:\n" ++
+        "L_B:\n" ++
+        "    y = 2\n" ++
+        "    return y\n" ++
+        "\n" ++
+        "@c() -> i32:\n" ++
+        "    z = 3\n" ++
+        "    return z\n");
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| if (std.mem.eql(u8, line, "L_ENTRY:")) { count += 1; };
+    try std.testing.expectEqual(@as(usize, 2), count);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_B:") != null);
+}
+
+test "segment30: blanks and comments before an explicit label do not duplicate" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "\n" ++
+        "// the entry\n" ++
+        "L_ENTRY:\n" ++
+        "    r = 1\n" ++
+        "    return r\n");
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| if (std.mem.eql(u8, line, "L_ENTRY:")) { count += 1; };
+    try std.testing.expectEqual(@as(usize, 1), count);
+}
+
+test "segment30: label is placed before the first real body line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "// leading note\n" ++
+        "    r = 1\n" ++
+        "    return r\n");
+    const p_note = std.mem.indexOf(u8, got, "// leading note").?;
+    const p_label = std.mem.indexOf(u8, got, "L_ENTRY:").?;
+    const p_instr = std.mem.indexOf(u8, got, "r = 1").?;
+    try std.testing.expect(p_note < p_label and p_label < p_instr);
+}
+
+test "segment30: empty body at EOF gets the entry label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), "@main() -> i32:\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_ENTRY:") != null);
+}
+
+test "segment30: empty body before another header is labelled too" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@a() -> i32:\n" ++
+        "@b() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    r = 2\n" ++
+        "    return r\n");
+    var count: usize = 0;
+    var it = std.mem.splitScalar(u8, got, '\n');
+    while (it.next()) |line| if (std.mem.eql(u8, line, "L_ENTRY:")) { count += 1; };
+    try std.testing.expectEqual(@as(usize, 2), count);
+}
+
+test "segment30: P-example shape without label matches hand-written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const common =
+        "struct P { x: i64, y: i64 }\n" ++
+        "@main() -> i32:\n";
+    const body =
+        "    let p = P { x: 3, y: 4 }\n" ++
+        "    x = p.x\n" ++
+        "    p.x = x\n" ++
+        "    return x\n";
+    const hand = try expandForTest(a, common ++ "L_ENTRY:\n" ++ body);
+    const auto = try expandForTest(a, common ++ body);
+    try std.testing.expectEqualStrings(hand, auto);
+}
+
+test "segment30: string-parameter shape without label matches hand-written" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const head =
+        "@take(sl: string) -> i64:\n";
+    const body =
+        "    n = sl.len\n" ++
+        "    p = sl.ptr\n" ++
+        "    r0 = n as i64\n" ++
+        "    r = r0 + 1\n" ++
+        "    !sl\n" ++
+        "    return r\n";
+    const hand = try expandForTest(a, head ++ "L_ENTRY:\n" ++ body);
+    const auto = try expandForTest(a, head ++ body);
+    try std.testing.expectEqualStrings(hand, auto);
+    try std.testing.expect(std.mem.indexOf(u8, auto, "@take(sl: ptr) -> i64:") != null);
+}
+
+test "segment30: expansion remains deterministic without a label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "@main() -> i32:\n" ++
+        "    t = 1 + 2 * 3\n" ++
+        "    return t\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "segment30: reserved-prefix boundary is unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.ReservedPrefix, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    y = __sa2_e_0\n" ++
+        "    return x\n"));
 }
