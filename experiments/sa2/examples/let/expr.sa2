@@ -1,0 +1,6 @@
+// LET-1 (SA2): `let` with an infix expression RHS.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    let x = (1 + 2) * 3
+    return x

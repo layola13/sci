@@ -1166,6 +1166,89 @@ fn expandCondition(
     return .{ .prelude = try buf.toOwnedSlice(), .reg = reg };
 }
 
+// ---- Segment 20: `let` declaration marker (pure erasure) -----------------
+//
+// `let` is a declaration-position marker only: `let name = <existing RHS>`.
+// It is consumed and discarded; the de-let'd line is fed through the exact
+// same paths as the bare `x = ...` form, so expansion output is byte-for-byte
+// identical. No type inference, no mutability modifier, no scope change.
+// See SA2-DESIGN.md §53 for the form table and the loud-rejection registry.
+
+fn isLetKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "let")) return false;
+    return t.len == 3 or t[3] == ' ' or t[3] == '\t';
+}
+
+/// `let` as a standalone word outside declaration position. Quote- and
+/// comment-aware so prose/strings never trigger a false boundary.
+fn containsLetToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and c == 'l' and i + 3 <= s.len and
+            std.mem.eql(u8, s[i .. i + 3], "let"))
+        {
+            const before_ok = i == 0 or !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_');
+            const after_ok = i + 3 == s.len or
+                !(std.ascii.isAlphanumeric(s[i + 3]) or s[i + 3] == '_');
+            if (before_ok and after_ok) return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Validate a declaration-position `let` line and return the line with the
+/// keyword (and only the keyword plus its trailing whitespace) deleted. The
+/// original bytes -- including trailing whitespace and indentation -- are
+/// preserved so the result is exactly the "remove `let`" form.
+fn deLetLine(allocator: std.mem.Allocator, line: []const u8) ![]const u8 {
+    const indent = leadingWhitespace(line);
+    var p = indent.len;
+    if (!std.mem.startsWith(u8, line[p..], "let")) return error.NotLetLine;
+    p += 3;
+    if (p < line.len and line[p] != ' ' and line[p] != '\t') return error.NotLetLine;
+    while (p < line.len and (line[p] == ' ' or line[p] == '\t')) p += 1;
+    const rest = line[p..]; // exact suffix, trailing whitespace included
+    const core = std.mem.trimEnd(u8, rest, " \t");
+
+    var n: usize = 0;
+    while (n < core.len and (std.ascii.isAlphanumeric(core[n]) or core[n] == '_')) n += 1;
+    if (n == 0) return error.LetMissingName;
+    const name = core[0..n];
+    if (!isIdentifier(name)) return error.LetMissingName;
+    if (std.mem.eql(u8, name, "mut")) return error.LetMutNotReleased;
+
+    var q = n;
+    while (q < core.len and (core[q] == ' ' or core[q] == '\t')) q += 1;
+    if (q >= core.len) return error.LetMissingEq;
+    if (core[q] == ':') return error.LetTypedAnnotation;
+    if (core[q] != '=' or (q + 1 < core.len and core[q + 1] == '=')) return error.LetMissingEq;
+    q += 1;
+    while (q < core.len and (core[q] == ' ' or core[q] == '\t')) q += 1;
+    if (q >= core.len) return error.LetMissingValue;
+
+    return try std.fmt.allocPrint(allocator, "{s}{s}", .{ indent, rest });
+}
+
+fn letErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.LetMissingName => "let declaration missing name (expected `let name = value`)",
+        error.LetTypedAnnotation => "let type annotation is not released (SA2-DESIGN.md §53)",
+        error.LetMutNotReleased => "let mut / mutability modifier is not released (SA2-DESIGN.md §53)",
+        error.LetMissingEq => "let declaration missing '=' (expected `let name = value`)",
+        error.LetMissingValue => "let declaration missing value (expected `let name = value`)",
+        else => "malformed let declaration (SA2-DESIGN.md §53)",
+    };
+}
+
 /// Expand an assignment line that carries an infix expression. Compound
 /// assignments (`+=`, `-=`, `*=`) are first rewritten to `x = x op e`.
 /// Returns null for lines that are not expressions owned by the expander.
@@ -1300,6 +1383,19 @@ fn parseBlock(
         // End of the current block; caller decides what the closer means.
         if (std.mem.startsWith(u8, t, "}")) return nodes.toOwnedSlice();
 
+        // Segment 20: consume a declaration-position `let` marker. The marker
+        // is erased and the exact "remove `let`" bytes go through the existing
+        // assignment/RHS path, so output is byte-identical to the bare form.
+        // Any other use of the `let` keyword is a loud boundary (§53).
+        var effective_line = line;
+        if (isLetKeywordAt(t)) {
+            effective_line = deLetLine(allocator, line) catch |err| {
+                return fail(ctx, line_no, letErrorMessage(err), err);
+            };
+        } else if (containsLetToken(t)) {
+            return fail(ctx, line_no, "let is only allowed as a declaration at line start (SA2-DESIGN.md §53)", error.LetNotDecl);
+        }
+
         if (loopKeywordPrefix(t)) |prefix_len| {
             try nodes.append(try parseLoop(allocator, lines, idx, ctx, prefix_len));
             continue;
@@ -1398,7 +1494,7 @@ fn parseBlock(
         // Phase 3: lower an infix expression on an assignment RHS (including
         // `+=` / `-=` / `*=`) into plain SA lines. Non-expression lines are
         // still passed through verbatim.
-        const expanded = expandAssignment(allocator, line, ctx) catch |err| {
+        const expanded = expandAssignment(allocator, effective_line, ctx) catch |err| {
             if (err == error.BadTernary) return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
             if (err == error.BadMemoryForm) return fail(ctx, line_no, "memory_addr boundary: form not in the empirical shape list (SA2-DESIGN.md §50-52)", err);
             return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
@@ -1410,7 +1506,7 @@ fn parseBlock(
                 try nodes.append(.{ .generated = gl });
             }
         } else {
-            try nodes.append(.{ .raw = line });
+            try nodes.append(.{ .raw = effective_line });
         }
         idx.* += 1;
     }
@@ -1648,7 +1744,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v2";
+pub const expander_version = "sa2-expand-v3";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -2858,4 +2954,103 @@ test "segment19: out-of-census memory forms are loud boundaries" {
         defer arena.deinit();
         try std.testing.expectError(error.BadMemoryForm, expandForTest(arena.allocator(), src));
     }
+}
+
+// ---- Segment 20: `let` declaration marker -------------------------------
+
+test "segment20: let erases to byte-identical output for all RHS forms" {
+    const cases = [_][2][]const u8{
+        .{ "L_ENTRY:\n    x = 1 + 2 * 3\n    return x\n", "L_ENTRY:\n    let x = 1 + 2 * 3\n    return x\n" },
+        .{ "L_ENTRY:\n    x = call @f(1)\n    return x\n", "L_ENTRY:\n    let x = call @f(1)\n    return x\n" },
+        .{ "L_ENTRY:\n    x = load p+0 as i64\n    return x\n", "L_ENTRY:\n    let x = load p+0 as i64\n    return x\n" },
+        .{ "L_ENTRY:\n    x = ptr_add p, o\n    return x\n", "L_ENTRY:\n    let x = ptr_add p, o\n    return x\n" },
+        .{ "L_ENTRY:\n    x = stack_alloc 8\n    return x\n", "L_ENTRY:\n    let x = stack_alloc 8\n    return x\n" },
+        .{ "L_ENTRY:\n    x = 1 // let in prose\n    return x\n", "L_ENTRY:\n    let x = 1 // let in prose\n    return x\n" },
+    };
+    for (cases) |pair| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const bare = try expandForTest(arena.allocator(), pair[0]);
+        const with_let = try expandForTest(arena.allocator(), pair[1]);
+        try std.testing.expectEqualStrings(bare, with_let);
+    }
+}
+
+test "segment20: let in a block keeps phase-2 auto-! unchanged" {
+    const bare =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    if c {
+        \\        x = alloc 8
+        \\        y = alloc 8
+        \\        return 0
+        \\    }
+        \\    return 1
+        \\
+    ;
+    const with_let =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    if c {
+        \\        let x = alloc 8
+        \\        let y = alloc 8
+        \\        return 0
+        \\    }
+        \\    return 1
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got_a = try expandForTest(a, bare);
+    const got_b = try expandForTest(a, with_let);
+    try std.testing.expectEqualStrings(got_a, got_b);
+    try std.testing.expect(std.mem.indexOf(u8, got_b, "    !y\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got_b, "    !x\n") != null);
+}
+
+test "segment20: let outside declaration position is a loud boundary" {
+    const bad = [_][]const u8{
+        "L_ENTRY:\n    x = let y = 1\n    return x\n",
+        "L_ENTRY:\n    if let c {\n        return 1\n    }\n    return 0\n",
+        "L_ENTRY:\n    while let c {\n        break\n    }\n    return 0\n",
+    };
+    for (bad) |src| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(error.LetNotDecl, expandForTest(arena.allocator(), src));
+    }
+}
+
+test "segment20: malformed let declarations are loud boundaries" {
+    const cases = [_]struct { src: []const u8, err: anyerror }{
+        .{ .src = "L_ENTRY:\n    let\n", .err = error.LetMissingName },
+        .{ .src = "L_ENTRY:\n    let = 1\n", .err = error.LetMissingName },
+        .{ .src = "L_ENTRY:\n    let x 1\n", .err = error.LetMissingEq },
+        .{ .src = "L_ENTRY:\n    let x == 1\n", .err = error.LetMissingEq },
+        .{ .src = "L_ENTRY:\n    let x =\n", .err = error.LetMissingValue },
+        .{ .src = "L_ENTRY:\n    let x: i64 = 1\n", .err = error.LetTypedAnnotation },
+        .{ .src = "L_ENTRY:\n    let mut x = 1\n", .err = error.LetMutNotReleased },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(c.err, expandForTest(arena.allocator(), c.src));
+    }
+}
+
+test "segment20: let in comments and string literals is not a boundary" {
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    // let is a pure erasure marker
+        \\    x = 1 // let in trailing comment
+        \\    @const S = utf8:"let"
+        \\    return x
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "utf8:\"let\"") != null);
 }

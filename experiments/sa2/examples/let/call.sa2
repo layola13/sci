@@ -1,0 +1,10 @@
+// LET-2 (SA2): `let` with a call RHS nested in an expression.
+// Expected exit code: 12.
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    let x = (call @f() + 1) * 2
+    return x
