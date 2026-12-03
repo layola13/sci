@@ -1,0 +1,9 @@
+// MEMADDR-3 (SA2): a load primary nested in an infix expression lowers to the
+// same single load instruction plus the existing add opcode.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 7 as i64
+    v = load slot+0 as i64 + 2
+    return v

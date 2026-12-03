@@ -1,0 +1,11 @@
+// MEMADDR-6 (handwritten): nonzero literal offsets 8 and 16.
+// Expected exit code: 6.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 24
+    store slot+8, 2 as i64
+    store slot+16, 4 as i64
+    a = load slot+8 as i64
+    b = load slot+16 as i64
+    v = add a, b
+    return v
