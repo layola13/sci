@@ -1,0 +1,11 @@
+// Negative (seg-34): a condition form the `if` header rejects must be
+// rejected just as loudly in a `while` header, with a named error and the
+// source line number. The SA instruction form `sle i, 5` is not an SA2
+// expression (SA2 writes `i <= 5`); see SA2-DESIGN.md §102-106.
+@main() -> i32:
+L_ENTRY:
+    i = 1
+    while sle i, 5 {
+        return 1
+    }
+    return 0

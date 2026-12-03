@@ -1,0 +1,17 @@
+// C04-SA2 (seg-34 inline condition): while-loop gcd(48, 18) = 6.
+// The condition is written once in the `while` header; the expander lowers it
+// at the loop entry and re-evaluates it on every back-edge.
+// Expected exit code: 6.
+@gcd(a: i64, b: i64) -> i64:
+L_ENTRY:
+    while b != 0 {
+        t = b
+        b = a % b
+        a = t
+    }
+    return a
+
+@main() -> i32:
+L_ENTRY:
+    g = call @gcd(48, 18)
+    return g

@@ -1,0 +1,30 @@
+// C03-SA2 (seg-34 inline condition): for-loop array sum 1..5 = 15.
+// The condition is written once in the `for` header; the expander lowers it
+// at the loop entry and re-evaluates it on every back-edge.
+// Expected exit code: 15.
+@main() -> i32:
+L_ENTRY:
+    data = stack_alloc 40
+    store data+0, 1 as i64
+    store data+8, 2 as i64
+    store data+16, 3 as i64
+    store data+24, 4 as i64
+    store data+32, 5 as i64
+    sum = 0
+    i = 0
+L_SA2_loop_0_cond:
+    __sa2_e_0 = slt i, 5
+    br __sa2_e_0 -> L_SA2_loop_0_body, L_SA2_loop_0_end
+L_SA2_loop_0_body:
+        __sa2_e_1 = mul i, 8
+        off = __sa2_e_1
+        addr = ptr_add data, off
+        v = load addr+0 as i64
+        __sa2_e_2 = add sum, v
+        sum = __sa2_e_2
+        __sa2_e_3 = add i, 1
+        i = __sa2_e_3
+    jmp L_SA2_loop_0_cond
+L_SA2_loop_0_end:
+    return sum
+
