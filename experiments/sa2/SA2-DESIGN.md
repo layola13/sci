@@ -2451,6 +2451,100 @@ v15 拒绝；八负例逐名拒绝；151 份无新形态语料 v15/v16 逐字节
 9 份同形拒绝。`zig test src/sa2/expand.zig` 248/248（237 基线 + 11 新增
 `segment39`）。覆盖率按 §44 纪律不因作者输入形态变化调整探底语料。
 
+## 127. 第 40 段：内置 Result 与 `?` 糖（2026-12-04）
+
+落点仅 `src/sa2/expand.zig`（版本 v16 → v17）、本文件 §127–131、
+`accept_result.sh` / 三份正例与手写 oracle、14 份旧 accept 的新形态排除项。
+本段完全建立在第 38 段（enum 声明/构造）与第 39 段（match 分派）之上：
+Result 没有另起一套布局或 lowering，Ok/Err 走的是与
+`Shape.Circle(...)` 完全相同的 `lowerEnumConstruction`，`?` 走的是与手写
+match 完全相同的 `parseMatch`。没有泛型、没有类型推导、没有新 SA 指令。
+
+**注解拼写（本段自定并在此定案）**：函数头写
+`@name(...) -> Result(<ty>):`，其中 `<ty>` 只能是 `i64` 或 `ptr`。它是单个
+词法 token（无空白/逗号），所以第 31 段的 `parseFuncHeader` 原样识别该函数头。
+`Result(i64)` 与 `Result(ptr)` 两种拼写放行，其余 `Result(...)` 写法
+（`Result(i32)`、`Result`、`Result()` 等）一律具名拒绝
+`ResultAnnotationMalformed` / `ResultPayloadTypeUnsupported`。注解**只在
+声明处提供 payload 类型**，展开器不从构造参数、主体绑定或调用点推断任何
+类型。显式 `enum Result { ... }` 被 `ResultReserved` 拒绝——Result 是内置的。
+
+**SA 边界上的类型**：Result 记录本身是第 38 段布局的一个两槽记录
+（`stack_alloc 16`；槽 0 `i64` tag，Ok=0 / Err=1；槽 1 payload）。但 SA
+检查器禁止返回 `stack_alloc` 指针（StackEscape），所以注解在发出的 SA 中被
+擦除为所声明的 **payload 类型**（`Result(i64)` → `-> i64:`，
+`Result(ptr)` → `-> ptr:`）：函数返回的是 payload 寄存器，Result 记录只用于
+`?` 内部的 tag 分派。这是本段的一个显式设计选择，目的是让正例能在
+`sa check` / `sa build-exe` 下真实运行，同时不改动第 38 段的构造 lowering。
+
+## 128. 内置枚举布局与 Ok/Err 构造
+
+每个函数头遇到 Result 注解时，按注解的 payload 类型现场构造一张内置
+`EnumDecl`（`Ok` 序号 0、`Err` 序号 1，各一个名为 `payload` 的槽，类型为
+`<ty>`，宽度 2 槽）和一张 `StructDecl` 合成记录（`tag: i64 @0`、
+`payload: <ty> @8`，`is_enum_record = true`）。两者存在 `Ctx` 上、被
+`lookupEnum` / `lookupStruct` 对名字 `Result` 特判返回，因此嵌套的
+`parseBlock`（`match` 分支体、`?` 合成体）压入的空作用域不会让其不可见。
+
+构造放行两种写法，二者走同一条 `lowerEnumConstruction`：
+
+```
+r = Result.Ok(7)     // 限定形式：与任何 enum 变体构造同路径
+r = Ok(7)            // 裸形式：先改写为 Result.Ok(7)，再走同一路径
+r = Err(e)
+```
+
+裸形式只在 Result 函数内生效；非 Result 函数里 `Ok(` 不被改写。每个函数头
+会清掉上一个函数遗留的 Result 绑定，避免跨函数的主体被误判为可证。
+
+## 129. `?` 的下降：复用 match
+
+`x = r?` 只在语句位置的整条赋值 RHS 上触发（`r` 是单个标识符，允许尾随
+`//` 注释）。它合成下面这段手写的 match 并交给第 39 段 `parseMatch`：
+
+```
+match r {
+    Ok(x) {
+    }
+    Err(sa2_rq_0_err) {
+        return sa2_rq_0_err
+    }
+}
+```
+
+Ok 臂把 payload 直接绑到赋值目标 `x`，分支空体在发射时按既有 phase-1 规则
+补 `jmp`，继续 match 之后的代码；Err 臂在入口把 payload 绑到确定性临时名
+`sa2_rq_N_err`（普通标识符，不含保留前缀 `__sa2_`，因此手写 `.sa2` 可以
+逐字复现），并 `return` 它——即「带着同一个 payload 立刻返回」。覆盖两个
+变体且无通配，链尾按第 39 段规则是不可达的 `panic(32)`。因此 `?` 的展开
+与手写 match 的展开**逐字节相同**；`accept_result.sh` 同时比对 oracle 与
+两份 `.sa2` 的展开输出。临时名若与源文件里的声明名冲突则
+`ResultTempCollision` 具名拒绝。
+
+## 130. 主体可证性与三条响亮拒绝
+
+| 负例 | 错误名 / 名字 | 触发规则 |
+|---|---|---|
+| 非 Result 函数里写 `x = r?` | `QuestionOutsideResultFn` / `x` | 当前函数头无 Result 注解 |
+| Result 函数里 `x = n?`，`n` 是普通整数 | `QuestionSubjectNotResult` / `n` | 主体不是内置 Result 构造绑定 |
+| `Ok(5 as ptr)` 与 `-> Result(i64):` 不符 | `ResultPayloadTypeMismatch` / `Ok` | 显式 `as` 类型与注解声明的槽类型不同 |
+
+三条都 rc=1、具名错误 + 名字 + 源行号。另覆盖：注解拼写错误
+`ResultAnnotationMalformed` / `Result(i32)`、不支持的 payload 类型
+`ResultPayloadTypeUnsupported`、重复声明 `ResultReserved` / `Result`。
+`?` 的主体证明复用第 39 段的 `matchSubjectEnum` 思路：必须由本函数的
+`Result.Ok(...)` / `Ok(...)` / `Result.Err(...)` / `Err(...)` 构造绑定，
+普通整数、未声明名、别的 enum 值、上一個函数的遗留绑定均不可证。
+
+## 131. 验收与版本
+
+`expander_version` 升到 `sa2-expand-v17`。`accept_result.sh`：三正例与手写
+SA oracle 逐字节相同、`sa check` ok、`build-exe` 退出码 7 / 36 / 7；`?`
+展开与手写 match 展开逐字节相同；三正例被 v16 拒绝；三负例逐名拒绝；
+无新形态语料 v16/v17 逐字节一致、同形拒绝同样一致。
+`zig test src/sa2/expand.zig` 256/256（248 基线 + 8 新增 `segment40`）。
+覆盖率按 §44 纪律不因作者输入形态变化调整探底语料。
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）

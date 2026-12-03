@@ -136,6 +136,7 @@ mapfile -t corpus < <(
         find "$HERE" -type f -name '*.sa2' \
             -not -path "$HERE/examples/enum/*" \
             -not -path "$HERE/examples/match/*" \
+            -not -path "$HERE/examples/result/*" \
             -not -path "$HERE/out/*"
         if [[ -d /home/ctyun/sa2-probe ]]; then
             find /home/ctyun/sa2-probe -maxdepth 1 -type f -name '*.sa2'
