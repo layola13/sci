@@ -1,0 +1,8 @@
+// CONST-4 (SA2): block-scope const, visible only up to the block end.
+// Expected exit code: 11.
+@main() -> i32:
+L_ENTRY:
+    if 1 == 1 {
+        return 11
+    }
+    return 0

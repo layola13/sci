@@ -1,0 +1,8 @@
+// CONST-3 (SA2): file-scope const substitutes into a structured condition.
+// Expected exit code: 7.
+@main() -> i32:
+L_ENTRY:
+    if 1 == 1 {
+        return 7
+    }
+    return 0

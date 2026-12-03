@@ -1,0 +1,6 @@
+// CONST-6 (SA2): chain reference to an already-declared const.
+// Expected exit code: 12.
+@main() -> i32:
+L_ENTRY:
+    x = 5 + 7
+    return x

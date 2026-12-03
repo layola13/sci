@@ -97,6 +97,29 @@ const Ctx = struct {
     loop_depth: usize = 0,
     expr_counter: usize = 0, // deterministic temp-name allocator for phase 3
     tern_counter: usize = 0, // deterministic label allocator for phase 4
+    // Segment 21: one const scope per parseBlock (index 0 = file scope).
+    const_scopes: std.ArrayListUnmanaged(ConstScope) = .empty,
+};
+
+// ---- Segment 21: `const` literal constants -------------------------------
+//
+// `const NAME = <literal>` is a declaration-position alias for a literal
+// token. It has no storage, no type and no value: expansion replaces each
+// whole-word use with the literal text *before* any expression parsing, then
+// feeds the result through the exact existing paths. A const declaration
+// line is consumed and emits nothing. See SA2-DESIGN.md §57-59.
+
+const ConstEntry = struct {
+    name: []const u8,
+    literal: []const u8, // verbatim literal token, e.g. "8", "-3", "3.14"
+};
+
+const ConstScope = struct {
+    entries: std.ArrayListUnmanaged(ConstEntry) = .empty,
+    // Names declared later in this same block (filled by a pre-scan at block
+    // entry). A use of one of these before its declaration is a loud
+    // boundary instead of silently passing through as a register name.
+    future: std.ArrayListUnmanaged([]const u8) = .empty,
 };
 
 // ---- Phase 2: scope-exit auto-! state ------------------------------------
@@ -1249,6 +1272,273 @@ fn letErrorMessage(err: anyerror) []const u8 {
     };
 }
 
+// ---- Segment 21: const helpers -------------------------------------------
+
+fn isConstKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "const")) return false;
+    return t.len == 5 or t[5] == ' ' or t[5] == '\t';
+}
+
+/// Whole-word `const` outside declaration position (quote/comment aware).
+/// `@const` is SA's existing native constant and is deliberately not our
+/// token; strings and `//` comments never create a false boundary.
+fn containsConstToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and c == 'c' and i + 5 <= s.len and
+            std.mem.eql(u8, s[i .. i + 5], "const"))
+        {
+            const before_ok = i == 0 or
+                !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '@');
+            const after_ok = i + 5 == s.len or
+                !(std.ascii.isAlphanumeric(s[i + 5]) or s[i + 5] == '_');
+            if (before_ok and after_ok) return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Split `const NAME = RHS` into its name and literal/chain RHS. Indentation
+/// and trailing whitespace are ignored, but nothing inside the RHS is
+/// rewritten here -- the literal token is carried through verbatim.
+fn constDeclParts(line: []const u8) !struct { name: []const u8, rhs: []const u8 } {
+    const indent = leadingWhitespace(line);
+    var p = indent.len;
+    if (!std.mem.startsWith(u8, line[p..], "const")) return error.NotConstLine;
+    p += 5;
+    while (p < line.len and (line[p] == ' ' or line[p] == '\t')) p += 1;
+    const core = std.mem.trimEnd(u8, line[p..], " \t");
+
+    var n: usize = 0;
+    while (n < core.len and (std.ascii.isAlphanumeric(core[n]) or core[n] == '_')) n += 1;
+    if (n == 0) return error.ConstMissingName;
+    const name = core[0..n];
+    if (!isIdentifier(name)) return error.ConstMissingName;
+    if (std.mem.eql(u8, name, "mut")) return error.ConstMutNotReleased;
+
+    var q = n;
+    while (q < core.len and (core[q] == ' ' or core[q] == '\t')) q += 1;
+    if (q >= core.len) return error.ConstMissingEq;
+    if (core[q] == ':') return error.ConstTypedAnnotation;
+    if (core[q] != '=' or (q + 1 < core.len and core[q + 1] == '=')) return error.ConstMissingEq;
+    q += 1;
+    while (q < core.len and (core[q] == ' ' or core[q] == '\t')) q += 1;
+    if (q >= core.len) return error.ConstMissingValue;
+    return .{ .name = name, .rhs = core[q..] };
+}
+
+/// Integer `-?[0-9]+` or float `-?[0-9]+\.[0-9]+`. No hex, no expressions,
+/// no strings -- those are non-literal RHS and are rejected loudly.
+fn isLiteralToken(s: []const u8) bool {
+    var i: usize = 0;
+    if (i < s.len and s[i] == '-') i += 1;
+    if (i >= s.len) return false;
+    var digits: usize = 0;
+    while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) digits += 1;
+    if (digits == 0) return false;
+    if (i < s.len and s[i] == '.') {
+        i += 1;
+        var frac: usize = 0;
+        while (i < s.len and s[i] >= '0' and s[i] <= '9') : (i += 1) frac += 1;
+        if (frac == 0) return false;
+    }
+    return i == s.len;
+}
+
+/// Innermost-scope-first lookup; cross-scope same names shadow (§8.5).
+fn lookupConst(ctx: *const Ctx, name: []const u8) ?[]const u8 {
+    var si = ctx.const_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const es = ctx.const_scopes.items[si].entries.items;
+        var ei = es.len;
+        while (ei > 0) {
+            ei -= 1;
+            if (std.mem.eql(u8, es[ei].name, name)) return es[ei].literal;
+        }
+    }
+    return null;
+}
+
+fn isFutureConst(ctx: *const Ctx, name: []const u8) bool {
+    for (ctx.const_scopes.items) |scope| {
+        for (scope.future.items) |n| {
+            if (std.mem.eql(u8, n, name)) return true;
+        }
+    }
+    return false;
+}
+
+fn isConstInCurrentScope(ctx: *const Ctx, name: []const u8) bool {
+    if (ctx.const_scopes.items.len == 0) return false;
+    const es = ctx.const_scopes.items[ctx.const_scopes.items.len - 1].entries.items;
+    for (es) |e| if (std.mem.eql(u8, e.name, name)) return true;
+    return false;
+}
+
+fn hasAnyConst(ctx: *const Ctx) bool {
+    for (ctx.const_scopes.items) |scope| {
+        if (scope.entries.items.len != 0 or scope.future.items.len != 0) return true;
+    }
+    return false;
+}
+
+fn resolveConstRhs(
+    allocator: std.mem.Allocator,
+    ctx: *const Ctx,
+    self_name: []const u8,
+    rhs: []const u8,
+) ![]const u8 {
+    if (isLiteralToken(rhs)) return try allocator.dupe(u8, rhs);
+    if (isIdentifier(rhs)) {
+        if (std.mem.eql(u8, rhs, self_name)) return error.ConstCycle;
+        // Chain references may only name constants declared earlier. The
+        // visited list is a defensive cycle guard for the general case.
+        var cur = rhs;
+        var seen = std.array_list.Managed([]const u8).init(allocator);
+        while (true) {
+            for (seen.items) |s| if (std.mem.eql(u8, s, cur)) return error.ConstCycle;
+            try seen.append(cur);
+            const lit = lookupConst(ctx, cur) orelse {
+                if (isFutureConst(ctx, cur)) return error.ConstUseBeforeDecl;
+                return error.ConstUndeclaredRef;
+            };
+            // Stored literals are always literal tokens today; the loop keeps
+            // the chain/cycle rule correct if that ever changes.
+            if (isIdentifier(lit)) {
+                cur = lit;
+                continue;
+            }
+            return lit;
+        }
+    }
+    return error.ConstNonLiteralRhs;
+}
+
+fn constErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.ConstMissingName => "const declaration missing name (expected `const NAME = <literal>`)",
+        error.ConstMutNotReleased => "const mut / mutability modifier is not released (SA2-DESIGN.md §59)",
+        error.ConstTypedAnnotation => "const type annotation is not released (SA2-DESIGN.md §59)",
+        error.ConstMissingEq => "const declaration missing '=' (expected `const NAME = <literal>`)",
+        error.ConstMissingValue => "const declaration missing value (expected `const NAME = <literal>`)",
+        error.ConstNonLiteralRhs => "const RHS must be an integer/float literal or an already-declared const name (no folding, SA2-DESIGN.md §59)",
+        error.ConstUndeclaredRef => "const chain references an undeclared name (SA2-DESIGN.md §59)",
+        error.ConstCycle => "const reference cycle / self-reference is not allowed (SA2-DESIGN.md §59)",
+        error.ConstRedefinition => "const redefined in the same scope (SA2-DESIGN.md §58/§59)",
+        error.ConstUseBeforeDecl => "const used before its declaration (SA2-DESIGN.md §59)",
+        error.ConstNotDecl => "const is only allowed as a declaration at line start (SA2-DESIGN.md §57)",
+        else => "malformed const declaration (SA2-DESIGN.md §57)",
+    };
+}
+
+/// Count `{` / `}` outside strings and `//` comments, for the future-decl
+/// pre-scan only. This is a lexical guard, not a parser: nested blocks are
+/// skipped so a block-local const never enters the enclosing scope's table.
+fn braceDelta(s: []const u8) isize {
+    var delta: isize = 0;
+    var in_string = false;
+    var i: usize = 0;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string) {
+            if (c == '{') delta += 1 else if (c == '}') delta -= 1;
+        }
+        i += 1;
+    }
+    return delta;
+}
+
+fn prescanFutureConsts(
+    allocator: std.mem.Allocator,
+    ctx: *Ctx,
+    lines: []const []const u8,
+    start: usize,
+) !void {
+    var depth: isize = 0;
+    var i = start;
+    while (i < lines.len) : (i += 1) {
+        const t = trim(lines[i]);
+        if (depth == 0 and std.mem.startsWith(u8, t, "}")) break;
+        if (depth == 0 and isConstKeywordAt(t)) {
+            if (constDeclParts(lines[i]) catch null) |parts| {
+                const scope = &ctx.const_scopes.items[ctx.const_scopes.items.len - 1];
+                var known = false;
+                for (scope.future.items) |n| {
+                    if (std.mem.eql(u8, n, parts.name)) {
+                        known = true;
+                        break;
+                    }
+                }
+                if (!known) try scope.future.append(allocator, parts.name);
+            }
+        }
+        depth += braceDelta(t);
+        if (depth < 0) break;
+    }
+}
+
+/// Whole-word replacement of known const names. Strings, trailing comments
+/// and `@`-sigilled identifiers are left byte-for-byte untouched. When no
+/// const is in scope the caller skips this entirely, so files without const
+/// cannot change by even one byte.
+fn substituteConsts(
+    allocator: std.mem.Allocator,
+    ctx: *const Ctx,
+    line: []const u8,
+) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var i: usize = 0;
+    var in_string = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            try out.append(c);
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') {
+            try out.appendSlice(line[i..]);
+            break;
+        }
+        if (!in_string and (std.ascii.isAlphanumeric(c) or c == '_')) {
+            const start = i;
+            i += 1;
+            while (i < line.len and (std.ascii.isAlphanumeric(line[i]) or line[i] == '_')) i += 1;
+            const word = line[start..i];
+            if (start > 0 and line[start - 1] == '@') {
+                try out.appendSlice(word); // @main, @f, @const, ...
+            } else if (lookupConst(ctx, word)) |lit| {
+                try out.appendSlice(lit);
+            } else if (isFutureConst(ctx, word)) {
+                return error.ConstUseBeforeDecl;
+            } else {
+                try out.appendSlice(word);
+            }
+            continue;
+        }
+        try out.append(c);
+        i += 1;
+    }
+    return try out.toOwnedSlice();
+}
+
 /// Expand an assignment line that carries an infix expression. Compound
 /// assignments (`+=`, `-=`, `*=`) are first rewritten to `x = x op e`.
 /// Returns null for lines that are not expressions owned by the expander.
@@ -1328,9 +1618,12 @@ fn parseLoop(
     idx: *usize,
     ctx: *Ctx,
     prefix_len: usize,
+    effective_line: []const u8,
 ) anyerror!Node {
     const line_no = idx.* + 1;
-    const t = trim(lines[idx.*]);
+    // Use the const-substituted line so loop conditions take the same path
+    // as if conditions; the source line is only used for its indentation.
+    const t = trim(effective_line);
     if (prefix_len == 0) {
         return fail(ctx, line_no, "malformed loop (expected 'while <cond> {' or 'for <cond> {')", error.BadLoopLine);
     }
@@ -1375,10 +1668,20 @@ fn parseBlock(
     in_block: bool,
 ) ![]Node {
     var nodes = std.array_list.Managed(Node).init(allocator);
+    // Segment 21: file scope is the first scope; every nested block gets its
+    // own const table, popped on every exit path (including error returns).
+    // The pre-scan records names declared later in this block so a
+    // use-before-declaration can be rejected instead of silently passing.
+    try ctx.const_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.const_scopes.pop();
+    }
+    try prescanFutureConsts(allocator, ctx, lines, idx.*);
+
     while (idx.* < lines.len) {
         const line_no = idx.* + 1;
         const line = lines[idx.*];
-        const t = trim(line);
+        var t = trim(line);
 
         // End of the current block; caller decides what the closer means.
         if (std.mem.startsWith(u8, t, "}")) return nodes.toOwnedSlice();
@@ -1396,8 +1699,37 @@ fn parseBlock(
             return fail(ctx, line_no, "let is only allowed as a declaration at line start (SA2-DESIGN.md §53)", error.LetNotDecl);
         }
 
+        // Segment 21: consume a declaration-position const. The line emits
+        // nothing; the literal is registered for whole-word substitution at
+        // use sites, which happens before any expression parsing below.
+        const t_eff = trim(effective_line);
+        if (isConstKeywordAt(t_eff)) {
+            const parts = constDeclParts(effective_line) catch |err| {
+                return fail(ctx, line_no, constErrorMessage(err), err);
+            };
+            const literal = resolveConstRhs(allocator, ctx, parts.name, parts.rhs) catch |err| {
+                return fail(ctx, line_no, constErrorMessage(err), err);
+            };
+            if (isConstInCurrentScope(ctx, parts.name)) {
+                return fail(ctx, line_no, constErrorMessage(error.ConstRedefinition), error.ConstRedefinition);
+            }
+            const scope = &ctx.const_scopes.items[ctx.const_scopes.items.len - 1];
+            try scope.entries.append(allocator, .{ .name = parts.name, .literal = literal });
+            idx.* += 1;
+            continue;
+        } else if (containsConstToken(t_eff)) {
+            return fail(ctx, line_no, "const is only allowed as a declaration at line start (SA2-DESIGN.md §57)", error.ConstNotDecl);
+        }
+
+        if (hasAnyConst(ctx) and !std.mem.startsWith(u8, t_eff, "@const")) {
+            effective_line = substituteConsts(allocator, ctx, effective_line) catch |err| {
+                return fail(ctx, line_no, constErrorMessage(err), err);
+            };
+            t = trim(effective_line);
+        }
+
         if (loopKeywordPrefix(t)) |prefix_len| {
-            try nodes.append(try parseLoop(allocator, lines, idx, ctx, prefix_len));
+            try nodes.append(try parseLoop(allocator, lines, idx, ctx, prefix_len, effective_line));
             continue;
         }
 
@@ -1483,7 +1815,7 @@ fn parseBlock(
         // malformed `store` is a loud boundary, never a silent pass-through.
         if (std.mem.startsWith(u8, t, "store ")) {
             if (parseMemTail(t, "store", 6, true)) |_| {
-                try nodes.append(.{ .raw = line });
+                try nodes.append(.{ .raw = effective_line });
             } else {
                 return fail(ctx, line_no, "memory_addr boundary: malformed store (expected `store <base>+<off>, <val> as <ty>`)", error.BadMemoryForm);
             }
@@ -1744,7 +2076,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v3";
+pub const expander_version = "sa2-expand-v4";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -3053,4 +3385,121 @@ test "segment20: let in comments and string literals is not a boundary" {
     defer arena.deinit();
     const got = try expandForTest(arena.allocator(), src);
     try std.testing.expect(std.mem.indexOf(u8, got, "utf8:\"let\"") != null);
+}
+
+test "segment21: const whole-word replacement matches the literal spelling" {
+    // plain form / const form. Expansion must be byte-identical for each pair.
+    const pairs = [_][2][]const u8{
+        .{
+            "L_ENTRY:\n    x = 8 + 2\n    return x\n",
+            "L_ENTRY:\n    const N = 8\n    x = N + 2\n    return x\n",
+        },
+        .{
+            "L_ENTRY:\n    slot = stack_alloc 16\n    store slot+8, 3 as i64\n    v = load slot+8 as i64\n    return v\n",
+            "L_ENTRY:\n    const OFF = 8\n    slot = stack_alloc 16\n    store slot+OFF, 3 as i64\n    v = load slot+OFF as i64\n    return v\n",
+        },
+        .{
+            "L_ENTRY:\n    if 1 == 1 {\n        return 7\n    }\n    return 0\n",
+            "L_ENTRY:\n    const ONE = 1\n    if ONE == ONE {\n        return 7\n    }\n    return 0\n",
+        },
+        .{
+            "L_ENTRY:\n    x = 5 + 1\n    return x\n",
+            "L_ENTRY:\n    const A = 5\n    const B = A\n    x = B + 1\n    return x\n",
+        },
+        .{
+            "L_ENTRY:\n    x = -3 + 1\n    return x\n",
+            "L_ENTRY:\n    const N = -3\n    x = N + 1\n    return x\n",
+        },
+        .{
+            "L_ENTRY:\n    x = 1 + 4\n    if x {\n        x = 9 + 1\n        return x\n    }\n    y = 1 + 2\n    return y\n",
+            "L_ENTRY:\n    const N = 1\n    x = N + 4\n    if x {\n        const N = 9\n        x = N + 1\n        return x\n    }\n    y = N + 2\n    return y\n",
+        },
+    };
+    for (pairs) |pair| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const plain = try expandForTest(arena.allocator(), pair[0]);
+        const with_const = try expandForTest(arena.allocator(), pair[1]);
+        try std.testing.expectEqualStrings(plain, with_const);
+    }
+}
+
+test "segment21: const declaration emits nothing and phase-2 is unchanged" {
+    const plain =
+        \\L_ENTRY:
+        \\    p = alloc 8
+        \\    store p+0, 7 as i64
+        \\    v = load p+0 as i64
+        \\    !p
+        \\    return v
+        \\
+    ;
+    const with_const =
+        \\L_ENTRY:
+        \\    const OFF = 0
+        \\    p = alloc 8
+        \\    store p+OFF, 7 as i64
+        \\    v = load p+OFF as i64
+        \\    !p
+        \\    return v
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectEqualStrings(
+        try expandForTest(arena.allocator(), plain),
+        try expandForTest(arena.allocator(), with_const),
+    );
+}
+
+test "segment21: const in comments, strings and @const lines is untouched" {
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    // const N = 99 is prose
+        \\    @const S = utf8:"const N = 7"
+        \\    const N = 3
+        \\    x = N + 1 // const N = 99 again
+        \\    return x
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expect(std.mem.indexOf(u8, got, "const N = 99 is prose") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "@const S = utf8:\"const N = 7\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "x = 3 + 1") != null);
+}
+
+test "segment21: const boundaries are loud" {
+    const cases = [_]struct { src: []const u8, err: anyerror }{
+        // non-literal RHS: expression, call result, string
+        .{ .src = "L_ENTRY:\n    const A = 1 + 2\n", .err = error.ConstNonLiteralRhs },
+        .{ .src = "L_ENTRY:\n    const A = call @f()\n", .err = error.ConstNonLiteralRhs },
+        .{ .src = "L_ENTRY:\n    const A = \"x\"\n", .err = error.ConstNonLiteralRhs },
+        // chain to undeclared / self / future declaration
+        .{ .src = "L_ENTRY:\n    const A = B\n", .err = error.ConstUndeclaredRef },
+        .{ .src = "L_ENTRY:\n    const A = A\n", .err = error.ConstCycle },
+        .{ .src = "L_ENTRY:\n    const A = B\n    const B = 2\n", .err = error.ConstUseBeforeDecl },
+        // declaration syntax not released
+        .{ .src = "L_ENTRY:\n    const A: i64 = 1\n", .err = error.ConstTypedAnnotation },
+        .{ .src = "L_ENTRY:\n    const mut A = 1\n", .err = error.ConstMutNotReleased },
+        .{ .src = "L_ENTRY:\n    const = 1\n", .err = error.ConstMissingName },
+        .{ .src = "L_ENTRY:\n    const A 1\n", .err = error.ConstMissingEq },
+        .{ .src = "L_ENTRY:\n    const A =\n", .err = error.ConstMissingValue },
+        // same-scope redefinition and use before declaration
+        .{ .src = "L_ENTRY:\n    const A = 1\n    const A = 2\n", .err = error.ConstRedefinition },
+        .{ .src = "L_ENTRY:\n    x = A + 1\n    const A = 2\n", .err = error.ConstUseBeforeDecl },
+        // non-declaration position
+        .{ .src = "L_ENTRY:\n    x = const A = 1\n", .err = error.ConstNotDecl },
+        .{ .src = "L_ENTRY:\n    if const A {\n        return 1\n    }\n    return 0\n", .err = error.ConstNotDecl },
+        // a float literal RHS is accepted as a declaration, but using it in
+        // an expression keeps the existing float boundary (no new semantics)
+        .{ .src = "L_ENTRY:\n    const F = 3.14\n    x = F + 1\n", .err = error.FloatOutOfScope },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(c.err, expandForTest(arena.allocator(), c.src));
+    }
 }
