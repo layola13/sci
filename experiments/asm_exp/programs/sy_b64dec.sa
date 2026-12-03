@@ -1,0 +1,105 @@
+// 宿主符号 sa_b64dec 行为验收（段 41e-asm-simd）。只走 asm 路。
+// Node Buffer base64 语义固定向量（编码逐字节写入 in，再核对 out 逐字节）：
+//   "TWFu"    -> 3 字节 77 97 110
+//   "TWE="    -> 2 字节 77 97          （'=' 填充终止）
+//   "TQ=="    -> 1 字节 77             （双 '=' 填充）
+//   "BB!BBBB" -> 4 字节 4 16 65 4      （非法字符跳过）
+//   "!!!!!!!!"-> 0 字节                （短输出保护）
+// 输出：每例先打印长度，再逐字节打印每个解码值（十进制，一行一个）。
+
+@extern sa_b64dec(in_ptr: ptr, in_len: u64, out_ptr: ptr) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const NL = utf8:"\n"
+
+@print_u64(v: u64) -> void:
+L_ENTRY:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    !st
+    !n
+    !p
+    !buf
+    !v
+    return
+
+@dec_case(in_ptr: ptr, in_len: u64, out_ptr: ptr) -> void:
+L_ENTRY:
+    n = call @sa_b64dec(in_ptr, in_len, out_ptr)
+    call @print_u64(n)
+    k = stack_alloc 8
+    store k+0, 0 as u64
+L_LOOP:
+    i = load k+0 as u64
+    more = ult i, n
+    br more -> L_BODY, L_DONE
+L_BODY:
+    p = ptr_add out_ptr, i
+    b = load p+0 as u8
+    bv = b as u64
+    call @print_u64(bv)
+    i2 = add i, 1
+    store k+0, i2 as u64
+    !i2
+    !b
+    !p
+    !more
+    !i
+    jmp L_LOOP
+L_DONE:
+    !n
+    !in_ptr
+    !in_len
+    !out_ptr
+    return
+
+@main() -> i32:
+L_ENTRY:
+    in = alloc 16
+    out = alloc 32
+    // "TWFu"
+    store in+0, 84 as u8
+    store in+1, 87 as u8
+    store in+2, 70 as u8
+    store in+3, 117 as u8
+    call @dec_case(in, 4, out)
+    // "TWE="
+    store in+0, 84 as u8
+    store in+1, 87 as u8
+    store in+2, 69 as u8
+    store in+3, 61 as u8
+    call @dec_case(in, 4, out)
+    // "TQ=="
+    store in+0, 84 as u8
+    store in+1, 81 as u8
+    store in+2, 61 as u8
+    store in+3, 61 as u8
+    call @dec_case(in, 4, out)
+    // "BB!BBBB"
+    store in+0, 66 as u8
+    store in+1, 66 as u8
+    store in+2, 33 as u8
+    store in+3, 66 as u8
+    store in+4, 66 as u8
+    store in+5, 66 as u8
+    store in+6, 66 as u8
+    call @dec_case(in, 7, out)
+    // "!!!!!!!!"
+    store in+0, 33 as u8
+    store in+1, 33 as u8
+    store in+2, 33 as u8
+    store in+3, 33 as u8
+    store in+4, 33 as u8
+    store in+5, 33 as u8
+    store in+6, 33 as u8
+    store in+7, 33 as u8
+    call @dec_case(in, 8, out)
+    return 0

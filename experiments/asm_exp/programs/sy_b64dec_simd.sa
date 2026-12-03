@@ -1,0 +1,110 @@
+// 宿主符号 sa_b64dec_simd 行为验收（段 41e-asm-simd）。只走 asm 路。
+// Zig b64_simd 严格 4 字符组、遇首个非法字符即停的语义：
+//   "BBBB"              -> 3 字节 4 16 65
+//   "BBBB!!!!"          -> 3 字节 4 16 65       （向量外非法字符处停）
+//   "BB!BBBB"           -> 0 字节               （首组未凑满即遇非法）
+//   "TWE="              -> 0 字节               （'=' 对 simd 为非法）
+//   "ABCDabcd01236789"  -> 12 字节，与 sa_std/tests_codec.zig 固定向量一致
+// 输出：每例先打印长度，再逐字节打印每个解码值（十进制，一行一个）。
+
+@extern sa_b64dec_simd(in_ptr: ptr, in_len: u64, out_ptr: ptr) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const NL = utf8:"\n"
+
+@print_u64(v: u64) -> void:
+L_ENTRY:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    !st
+    !n
+    !p
+    !buf
+    !v
+    return
+
+@dec_case(in_ptr: ptr, in_len: u64, out_ptr: ptr) -> void:
+L_ENTRY:
+    n = call @sa_b64dec_simd(in_ptr, in_len, out_ptr)
+    call @print_u64(n)
+    k = stack_alloc 8
+    store k+0, 0 as u64
+L_LOOP:
+    i = load k+0 as u64
+    more = ult i, n
+    br more -> L_BODY, L_DONE
+L_BODY:
+    p = ptr_add out_ptr, i
+    b = load p+0 as u8
+    bv = b as u64
+    call @print_u64(bv)
+    i2 = add i, 1
+    store k+0, i2 as u64
+    !i2
+    !b
+    !p
+    !more
+    !i
+    jmp L_LOOP
+L_DONE:
+    !n
+    !in_ptr
+    !in_len
+    !out_ptr
+    return
+
+@main() -> i32:
+L_ENTRY:
+    in = alloc 32
+    out = alloc 32
+    // "BBBB"
+    store in+0, 66 as u8
+    store in+1, 66 as u8
+    store in+2, 66 as u8
+    store in+3, 66 as u8
+    call @dec_case(in, 4, out)
+    // "BBBB!!!!"
+    store in+4, 33 as u8
+    store in+5, 33 as u8
+    store in+6, 33 as u8
+    store in+7, 33 as u8
+    call @dec_case(in, 8, out)
+    // "BB!BBBB"
+    store in+2, 33 as u8
+    store in+4, 66 as u8
+    store in+5, 66 as u8
+    store in+6, 66 as u8
+    call @dec_case(in, 7, out)
+    // "TWE="
+    store in+0, 84 as u8
+    store in+1, 87 as u8
+    store in+2, 69 as u8
+    store in+3, 61 as u8
+    call @dec_case(in, 4, out)
+    // "ABCDabcd01236789"
+    store in+0, 65 as u8
+    store in+1, 66 as u8
+    store in+2, 67 as u8
+    store in+3, 68 as u8
+    store in+4, 97 as u8
+    store in+5, 98 as u8
+    store in+6, 99 as u8
+    store in+7, 100 as u8
+    store in+8, 48 as u8
+    store in+9, 49 as u8
+    store in+10, 50 as u8
+    store in+11, 51 as u8
+    store in+12, 54 as u8
+    store in+13, 55 as u8
+    store in+14, 56 as u8
+    store in+15, 57 as u8
+    call @dec_case(in, 16, out)
+    return 0

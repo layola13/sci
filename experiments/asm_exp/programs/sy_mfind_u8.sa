@@ -1,0 +1,105 @@
+// 宿主符号 sa_mfind_u8 行为验收（段 41e-asm-simd）。只走 asm 路。
+// 固定向量（首个匹配下标 / 未命中返回 hay_len）：
+//   hay "abcdefghij", ndl "def"       -> 3
+//   hay "abcdefghij", ndl "xyz"       -> 10（无匹配）
+//   hay "abcdefghij", ndl 空          -> 0
+//   hay "abcdefghij", ndl 11 字节     -> 10（needle 过长）
+//   hay [0,1,2,3,4,3,2,1,0], ndl [3,2,1] -> 5（重复模式取首个）
+//   hay "ababab", ndl "ab"            -> 0
+// 输出：每行一个位置值。
+
+@extern sa_mfind_u8(hay_ptr: ptr, hay_len: u64, ndl_ptr: ptr, ndl_len: u64) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const NL = utf8:"\n"
+
+@print_u64(v: u64) -> void:
+L_ENTRY:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    !st
+    !n
+    !p
+    !buf
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    hay = alloc 16
+    ndl = alloc 16
+    // "abcdefghij"
+    store hay+0, 97 as u8
+    store hay+1, 98 as u8
+    store hay+2, 99 as u8
+    store hay+3, 100 as u8
+    store hay+4, 101 as u8
+    store hay+5, 102 as u8
+    store hay+6, 103 as u8
+    store hay+7, 104 as u8
+    store hay+8, 105 as u8
+    store hay+9, 106 as u8
+    // "def" -> 3
+    store ndl+0, 100 as u8
+    store ndl+1, 101 as u8
+    store ndl+2, 102 as u8
+    f = call @sa_mfind_u8(hay, 10, ndl, 3)
+    call @print_u64(f)
+    // "xyz" -> 10 (miss)
+    store ndl+0, 120 as u8
+    store ndl+1, 121 as u8
+    store ndl+2, 122 as u8
+    f = call @sa_mfind_u8(hay, 10, ndl, 3)
+    call @print_u64(f)
+    // empty needle -> 0
+    f = call @sa_mfind_u8(hay, 10, ndl, 0)
+    call @print_u64(f)
+    // 11-byte needle -> 10 (needle longer than hay)
+    store ndl+0, 65 as u8
+    store ndl+1, 65 as u8
+    store ndl+2, 65 as u8
+    store ndl+3, 65 as u8
+    store ndl+4, 65 as u8
+    store ndl+5, 65 as u8
+    store ndl+6, 65 as u8
+    store ndl+7, 65 as u8
+    store ndl+8, 65 as u8
+    store ndl+9, 65 as u8
+    store ndl+10, 65 as u8
+    f = call @sa_mfind_u8(hay, 10, ndl, 11)
+    call @print_u64(f)
+    // [0,1,2,3,4,3,2,1,0], needle [3,2,1] -> 4
+    store hay+0, 0 as u8
+    store hay+1, 1 as u8
+    store hay+2, 2 as u8
+    store hay+3, 3 as u8
+    store hay+4, 4 as u8
+    store hay+5, 3 as u8
+    store hay+6, 2 as u8
+    store hay+7, 1 as u8
+    store hay+8, 0 as u8
+    store ndl+0, 3 as u8
+    store ndl+1, 2 as u8
+    store ndl+2, 1 as u8
+    f = call @sa_mfind_u8(hay, 9, ndl, 3)
+    call @print_u64(f)
+    // "ababab", needle "ab" -> 0
+    store hay+0, 97 as u8
+    store hay+1, 98 as u8
+    store hay+2, 97 as u8
+    store hay+3, 98 as u8
+    store hay+4, 97 as u8
+    store hay+5, 98 as u8
+    store ndl+0, 97 as u8
+    store ndl+1, 98 as u8
+    f = call @sa_mfind_u8(hay, 6, ndl, 2)
+    call @print_u64(f)
+    return 0

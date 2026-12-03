@@ -390,10 +390,15 @@ sa_sync_waitgroup_wait:
     xorl %eax, %eax
     ret
 
-# ---- SIMD/检索加速族（宿主符号簇 simd，段 37） ----
-# 与 Zig 原生 text_util/b64_simd 同语义的标量实现：hexdec/b64dec 解码到
-# out_ptr 并返回输出字节数；mfind_u8/u32 返回 needle 首次下标（未找到为
-# hay_len）。*_simd 变体共用同一入口（标量实现，语义等价）。
+# ---- SIMD/检索加速族（宿主符号簇 simd，段 37/41e） ----
+# 与 Zig 原生 text_util/b64_simd 与 JS 宿主 shim 同语义的标量实现：
+#   sa_hexdec(_simd) — 十六进制解码，返回 in_len/2
+#   sa_b64dec        — Node Buffer base64：跳过非法字符、'=' 填充终止、
+#                      末尾残 sextet 组产出 1/2 字节；短输出返回 0
+#                      （对齐 JS shim 的 "base64 decode short output" trap）
+#   sa_b64dec_simd   — Zig b64_simd：严格 4 字符组，遇首个非法字符即停，
+#                      返回已写字节数（'=' 亦为非法，故遇到即停）
+#   sa_mfind_u8/u32  — 首次匹配下标；未命中返回 hay_len/len（一过末端哨兵）
 .global sa_hexdec
 .global sa_hexdec_simd
 sa_hexdec:
@@ -427,6 +432,257 @@ sa_hexdec_simd:
     incq %rcx
     jmp 1b
 2:  ret
+
+# ---- base64 sextet 转换与 3 字节打包宏 ----
+# %al: 输入字符 -> 0..63；非法字符置 255（不可能为合法 sextet，作哨兵）。
+# 宏内数值标签 1f..6f 每次展开各自绑定，不与外层 .L* 标签冲突。
+.macro B64SEXT_AL
+    cmpb $'A', %al
+    jb 1f
+    cmpb $'Z', %al
+    ja 1f
+    subb $'A', %al
+    jmp 5f
+1:  cmpb $'a', %al
+    jb 2f
+    cmpb $'z', %al
+    ja 2f
+    subb $'a', %al
+    addb $26, %al
+    jmp 5f
+2:  cmpb $'0', %al
+    jb 3f
+    cmpb $'9', %al
+    ja 3f
+    subb $'0', %al
+    addb $52, %al
+    jmp 5f
+3:  cmpb $'+', %al
+    jne 4f
+    movb $62, %al
+    jmp 5f
+4:  cmpb $'/', %al
+    jne 6f
+    movb $63, %al
+    jmp 5f
+6:  movb $255, %al
+5:
+.endm
+
+# 以下宏读 (%rsp) 起 4 个 sextet，写 (%rdx,%r9) 起的输出字节；
+# %r11d 仅作临时，rdx=out / r9=已写字节数在其他地方保持不变。
+.macro B64_EMIT1
+    movzbl (%rsp), %eax
+    movzbl 1(%rsp), %ecx
+    shll $2, %eax
+    movl %ecx, %r11d
+    shrl $4, %r11d
+    orl %r11d, %eax
+    movb %al, (%rdx,%r9)
+.endm
+.macro B64_EMIT2
+    B64_EMIT1
+    movzbl 1(%rsp), %eax
+    andl $15, %eax
+    shll $4, %eax
+    movzbl 2(%rsp), %ecx
+    shrl $2, %ecx
+    orl %ecx, %eax
+    movb %al, 1(%rdx,%r9)
+.endm
+.macro B64_EMIT3
+    B64_EMIT2
+    movzbl 2(%rsp), %eax
+    andl $3, %eax
+    shll $6, %eax
+    movzbl 3(%rsp), %ecx
+    orl %ecx, %eax
+    movb %al, 2(%rdx,%r9)
+.endm
+
+# rdi=in, rsi=len, rdx=out；返回写入字节数。
+# 严格 4 字符一组；第一个非法字符（含 '='）处停止，返回此前写入的字节数。
+# 与 src/runtime/sa_std/b64_simd.zig::sa_b64dec_simd 的标量路径一致。
+.global sa_b64dec_simd
+sa_b64dec_simd:
+    testq %rdi, %rdi
+    jz .Lb64s_zero
+    testq %rdx, %rdx
+    jz .Lb64s_zero
+    testq %rsi, %rsi
+    jz .Lb64s_zero
+    subq $16, %rsp
+    xorl %r8d, %r8d                 # i
+    xorl %r9d, %r9d                 # w
+.Lb64s_loop:
+    leaq 4(%r8), %r10
+    cmpq %rsi, %r10
+    ja .Lb64s_done
+    movb (%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, (%rsp)
+    movb 1(%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, 1(%rsp)
+    movb 2(%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, 2(%rsp)
+    movb 3(%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, 3(%rsp)
+    B64_EMIT3
+    addq $4, %r8
+    addq $3, %r9
+    jmp .Lb64s_loop
+.Lb64s_done:
+    movq %r9, %rax
+    addq $16, %rsp
+    ret
+.Lb64s_zero:
+    xorl %eax, %eax
+    ret
+
+# rdi=in, rsi=len, rdx=out；返回写入字节数。
+# Node Buffer base64 语义（对齐 src/emit_js/shims_misc_chan_mem_globals.zig）：
+# 跳过非法字符（含空白），'=' 起为填充并终止，末尾 2/3 个 sextet 产出
+# 1/2 字节；若 len>4 且输出不足 (len-4)/4 则返回 0（宿主 shim 的短输出 trap）。
+.global sa_b64dec
+sa_b64dec:
+    testq %rdi, %rdi
+    jz .Lb64_zero
+    testq %rdx, %rdx
+    jz .Lb64_zero
+    testq %rsi, %rsi
+    jz .Lb64_zero
+    subq $16, %rsp
+    xorl %r8d, %r8d                 # i
+    xorl %r9d, %r9d                 # w
+    xorl %r10d, %r10d               # sextet count 0..3
+.Lb64_loop:
+    cmpq %rsi, %r8
+    jae .Lb64_tail
+    movb (%rdi,%r8), %al
+    cmpb $'=', %al
+    je .Lb64_tail
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64_next                   # skip invalid
+    movl %r10d, %ecx
+    movb %al, (%rsp,%rcx)
+    incq %r10
+    cmpq $4, %r10
+    jb .Lb64_next
+    B64_EMIT3
+    addq $3, %r9
+    xorl %r10d, %r10d
+.Lb64_next:
+    incq %r8
+    jmp .Lb64_loop
+.Lb64_tail:
+    cmpq $2, %r10
+    jb .Lb64_done
+    cmpq $3, %r10
+    jb .Lb64_tail2
+    B64_EMIT2                       # 3 sextets -> 2 bytes
+    addq $2, %r9
+    jmp .Lb64_done
+.Lb64_tail2:
+    B64_EMIT1                       # 2 sextets -> 1 byte
+    incq %r9
+.Lb64_done:
+    cmpq $4, %rsi
+    jbe .Lb64_ret
+    leaq 0(,%r9,4), %rax            # w * 4
+    leaq -4(%rsi), %rcx             # len - 4
+    cmpq %rcx, %rax
+    jae .Lb64_ret
+    xorl %r9d, %r9d                 # short output -> 0
+.Lb64_ret:
+    movq %r9, %rax
+    addq $16, %rsp
+    ret
+.Lb64_zero:
+    xorl %eax, %eax
+    ret
+
+# rdi=hay, rsi=hay_len, rdx=ndl, rcx=ndl_len；返回首个匹配下标。
+# 未命中 / 空指针 / needle 过长均返回 hay_len；空 needle 返回 0。
+# 对齐 src/runtime/sa_std/text_util.zig::sa_mfind_u8。
+.global sa_mfind_u8
+sa_mfind_u8:
+    testq %rcx, %rcx
+    jz .Lm8_zero
+    testq %rdi, %rdi
+    jz .Lm8_miss
+    testq %rdx, %rdx
+    jz .Lm8_miss
+    cmpq %rcx, %rsi
+    jb .Lm8_miss
+    movq %rsi, %r11
+    subq %rcx, %r11                 # last possible start
+    xorl %r8d, %r8d                 # i
+.Lm8_outer:
+    cmpq %r11, %r8
+    ja .Lm8_miss
+    movb (%rdi,%r8), %al
+    cmpb (%rdx), %al
+    jne .Lm8_next
+    leaq (%rdi,%r8), %r10           # hay + i（双索引寄存器不可直接寻址）
+    xorl %r9d, %r9d                 # j
+.Lm8_inner:
+    cmpq %rcx, %r9
+    jae .Lm8_hit
+    movb (%r10,%r9), %al
+    cmpb (%rdx,%r9), %al
+    jne .Lm8_next
+    incq %r9
+    jmp .Lm8_inner
+.Lm8_hit:
+    movq %r8, %rax
+    ret
+.Lm8_next:
+    incq %r8
+    jmp .Lm8_outer
+.Lm8_miss:
+    movq %rsi, %rax
+    ret
+.Lm8_zero:
+    xorl %eax, %eax
+    ret
+
+# rdi=u32 数组, rsi=元素个数, rdx=needle（只取低 32 位）；返回首个匹配下标。
+# 未命中返回 len。对齐 JS shim 的 Uint32Array.indexOf 语义。
+.global sa_mfind_u32
+sa_mfind_u32:
+    movl %edx, %ecx
+    testq %rsi, %rsi
+    jz .Lm32_miss
+    testq %rdi, %rdi
+    jz .Lm32_miss
+    xorl %r8d, %r8d
+.Lm32_loop:
+    cmpq %rsi, %r8
+    jae .Lm32_miss
+    movl (%rdi,%r8,4), %eax
+    cmpl %ecx, %eax
+    je .Lm32_hit
+    incq %r8
+    jmp .Lm32_loop
+.Lm32_hit:
+    movq %r8, %rax
+    ret
+.Lm32_miss:
+    movq %rsi, %rax
+    ret
+
     .section .note.GNU-stack,"",@progbits
 """
 
