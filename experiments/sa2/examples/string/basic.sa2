@@ -1,0 +1,20 @@
+// Segment 25 basic: string literal sugar + len/ptr use + pass to function.
+// Expected exit code: 5.
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: ptr) -> i64:
+L_ENTRY:
+    n = load sl+Slice_len as u64
+    p = load sl+Slice_ptr as ptr
+    r0 = n as i64
+    r = r0 + 1
+    !sl
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    sl = "abcd"
+    n = sl.len
+    ptr = sl.ptr
+    r = call @take(sl)
+    return r

@@ -1,0 +1,19 @@
+// Segment 25 escapes: the len comes from the decoded utf8 byte length.
+// "a\n\0\x41\\\"\t\r" decodes to 8 bytes -> exit 9 (len + 1).
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: ptr) -> i64:
+L_ENTRY:
+    n = load sl+Slice_len as u64
+    r0 = n as i64
+    r = r0 + 1
+    !sl
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    sl = "a\n\0\x41\\\"\t\r"
+    n = sl.len
+    p = sl.ptr
+    r = call @take(sl)
+    return r

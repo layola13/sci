@@ -1437,3 +1437,116 @@ o = O { n: call @f() + 1, h: I { a: 5 } } // 嵌套 + 表达式 + call
 - `expander_version` 由 `sa2-expand-v4` 升到 `sa2-expand-v5`（缓存键失效）。
 - 覆盖率梯子：struct 声明与字面量在 41,998 自有行的探底语料里为 0 行实据，
   **不得计入** §44 的分子；复跑数字应与第 23 段持平并如实报数。
+
+## 66. 第 25 段：定位、铁规与复议结论
+
+仍然是**纯文本语法糖**：`.sa2` 进、`.sa` 出，编译器零改动，只动展开器。
+准入检验与 `memory_addr` / `let` / `const` / struct 同一条：纯结构下降、
+展开回既有指令、零新语义。本段只加 string，展开产物全部交给既有
+`sa check` / `sa run`。
+
+R2219 复议票 **9-0 全票通过 `B_string_only`**（用户已要复议）；Vec 维持拒绝。
+拒绝理由用第 22 段实测量化：Vec 核心读写操作点中 **36–44%** 在同函数里没有
+接收者构造声明，必须做接收者类型追踪，与「零新语义 / 不静默猜」冲突。
+本段因此**不引入任何 Vec 形态**：`VEC_NEW` / `VEC_PUSH` / `Vec_len|ptr|cap`
+等一律原样透传，不进糖层。
+
+糖面只覆盖被量过的 c07 语义——**字面量构造 + len/ptr 取用 + 传函数**。
+第 22 段 string 命中 981 行 / 41,998 = **+2.34 pt 天花板**，这是上限不是承诺值；
+本段不靠它抬覆盖率数字（§70 如实报 0 增量）。
+
+`FORMAT_BEGIN` / `FORMAT_PUSH_BYTES` 属 SLA 库协议，不是语言语义：**不进糖层**。
+字面量本身可以照常喂给 `format(...)`，但那一行保持原样透传；展开器永不生成
+任何 `FORMAT_*` 指令。
+
+## 67. 选定语法与形态理由
+
+构造（赋值右值，`let` 与裸赋值同形）：
+
+```
+let s = "abcd"
+s = "abcd"          // 裸赋值同形；行尾 // 注释允许
+```
+
+len/ptr 取用（**整条赋值右值**，仅此一处）：
+
+```
+n = s.len           // -> n = load s+Slice_len as u64
+p = s.ptr           // -> p = load s+Slice_ptr as ptr
+```
+
+传函数**不引入新语法**：`s` 就是 Slice 记录指针，既有 `r = call @f(s)` 原样
+透传即完成 c07 的传参语义。这样糖面只做「构造 + 取字段」，没有调用协议、
+没有参数传递规则，零新语义。
+
+**为什么 `.len` / `.ptr` 要绑定检查**：接收者必须是**此前在本块或外层块由
+字面量构造绑定过的名字**；否则响亮拒绝。这样不需要类型推导就能判断接收者
+是 Slice 记录——正是 Vec 被拒的「同函数接收者声明」条件。函数参数（如 c07
+的 `@take(sl: ptr)`）没有这个声明，保持手写 `load sl+Slice_len`，不偷做参数
+类型追踪。
+
+**为什么只许整条赋值右值**：`.len` / `.ptr` 降低后是 `load` **语句**，不是
+表达式操作数；塞进 `n = s.len + 1` 或 `call @f(s.len)` 会要求凭空定义表达式
+求值顺序，故一律响亮拒绝（§69），不静默降级为手工协议。
+
+**不在糖面**：`utf8:"..."`（SA 原生常量）与 `@import "..."` 原样透传；普查时的
+120 份既有 `.sa2` 语料在排除这两类后**裸引号为 0 行、`.len`/`.ptr` 为 0 行**，
+所以坏上下文扫描不会误伤既有文件。
+
+## 68. 下降规则与转义口径
+
+`s = "..."`（设第 N 个字面量、缩进 `I`）固定下降为五行，全部是既有 SA 指令：
+
+```
+I@const __sa2_str_N = utf8:"..."          // 逐字保留源码字面量文本
+Is = stack_alloc Slice_SIZE
+I__sa2_str_N_p = &__sa2_str_N
+Istore s+Slice_ptr, __sa2_str_N_p as ptr
+Istore s+Slice_len, <byte_len> as u64
+```
+
+- 字段偏移与宽度**只**取现行 `sa_std/core/slice/slice.sal`：`Slice_SIZE=16`、
+  `Slice_ptr=+0`、`Slice_len=+8`。不另立布局、不猜宽度。
+- `@const` 就发在构造点（函数体内合法，实证见 `c07.gen.sa`）；名字 `__sa2_str_N`
+  由全文件确定性计数器产生，与用户标识符隔离。输入含 `__sa2_` 仍被原有的
+  `ReservedPrefix` 挡住，不会撞名。
+- 五行都是 `.generated`，不进 phase-2 的 `decls` / `eligible`；`s` 的释放仍由
+  既有规则决定（c07 里由 callee 的 `!sl` 消费），不自动加 `!`。
+
+**转义口径**：`<byte_len>` 是 `utf8:` 常量**解码后的字节数**，不是源码字符数。
+解码逐字复刻 `src/common/const_decl.zig:decodeQuotedBytes`，转义集合精确为
+`\\`、`\"`、`\n`、`\r`、`\t`、`\0`、`\xHH` 七种；例如 `"a\n\0\x41\\\"\t\r"`
+为 8 字节。集合外的转义（`\q`、裸反斜杠结尾等）→ `StringEscapeUnsupported`；
+解码结果非合法 UTF-8（如 `\xFF`）→ `StringLiteralInvalidUtf8`。两者都带源行号
+响亮拒绝，与 `sa check` 对 `utf8:` 的 `InvalidLiteral` / `InvalidUtf8` 口径一致。
+空字符串 `""` 合法，发 `Slice_len = 0`。
+
+## 69. 响亮拒绝台账（均带 `.sa2` 源行号）
+
+| 形态 | 错误名 |
+|---|---|
+| `\q` 等集合外转义 / 截断 `\x` | `StringEscapeUnsupported` |
+| 解码后非 UTF-8（`\xFF`） | `StringLiteralInvalidUtf8` |
+| 未闭合引号 / 非 bare 字面量 RHS | `StringLiteralBadContext` |
+| `s = "a" + "b"`、拼接、运行时构造 | `StringLiteralBadContext` |
+| `call @f("x")` / `call @format("x")` 实参里的字面量 | `StringLiteralBadContext` |
+| `if "x" == y {`、`return "x"`、`store ..., "x"` | `StringLiteralBadContext` |
+| `.len` / `.ptr` 出现在混合表达式、call 实参 | `StringLiteralBadContext` |
+| `.len` / `.ptr` 接收者未由字面量绑定（含函数参数） | `StringNotLiteralBound` |
+
+拒绝一律 rc=1 + 错误名 + 行号，绝不静默透传成「看起来能跑的手工协议」。
+`utf8:"..."` 与 `@import "..."` 作为 SA 原生文本跳过扫描，不产生误判。
+
+## 70. 边界与验收口径
+
+- `expander_version` 由 `sa2-expand-v5` 升到 `sa2-expand-v6`（缓存键失效）。
+- 无新糖的既有 `.sa2` 必须与展开前**逐字节相同**：紧邻前驱 `c9023dee`（v5）
+  与 v6 全语料对照（114 份可展开 + 6 份边界件）。
+- 配对例 `compare/c07_string.sugar.sa2`：作者行 **SA2 手写 19 → 新糖 16**
+  （SLA 11）。构造段由 5 行（`@const` + `stack_alloc` + `&` + 2 `store`）降到
+  1 行；整文件只降 3 行（配对例额外保留一行 `n = s.len` 以展示 len 取用），
+  **未达到「明显向 11 靠拢」**，按 §65 同样的诚实口径登记为缺口，不偷加别的糖凑数。
+- 新正例覆盖转义、空串、多次取用同一字面量；各例 `sa check` 通过、`sa run`
+  退出码与设计值一致；配对糖化例与手写 c07 退出码同为 5。
+- Vec 一律不做；覆盖率梯子复跑应与第 23/24 段持平（13,406 / 41,998 = 31.92%，
+  增量 0 行 / 0 pt），不把 +2.34 pt 天花板当承诺值。
