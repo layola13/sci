@@ -7126,3 +7126,80 @@ test "segment32: expansion is deterministic" {
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);
 }
+
+// ---- Segment 34: inline condition expressions in while / for headers -----
+//
+// The condition class is shared with `if` through expandCondition. A loop
+// evaluates the expression at the entry (the cond label) and the back-edge
+// jumps back to that same label, so the expression is re-evaluated once per
+// iteration exactly where the old hand-written `more = <expr>` recomputation
+// sat. The legacy single-identifier header takes the zero-prelude path and is
+// byte-for-byte unchanged.
+
+test "segment34: for header accepts the same inline expression class as if" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "L_ENTRY:\n" ++
+        "    for a > 5 {\n" ++
+        "        return 1\n" ++
+        "    }\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = sgt a, 5\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_loop_0_body, L_SA2_loop_0_end") != null);
+}
+
+test "segment34: inline loop condition is lowered at entry and re-evaluated at the back-edge" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "L_ENTRY:\n" ++
+        "    while i < 5 {\n" ++
+        "        i = i + 1\n" ++
+        "    }\n" ++
+        "    return 0\n");
+    const cmp_line = "    __sa2_e_0 = slt i, 5\n";
+    const p_label = std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n").?;
+    const p_cmp = std.mem.indexOf(u8, got, cmp_line).?;
+    const p_br = std.mem.indexOf(u8, got, "    br __sa2_e_0 -> L_SA2_loop_0_body, L_SA2_loop_0_end\n").?;
+    const p_jmp = std.mem.indexOf(u8, got, "    jmp L_SA2_loop_0_cond\n").?;
+    try std.testing.expect(p_label < p_cmp and p_cmp < p_br and p_br < p_jmp);
+    // The expression instruction is emitted once; each back-edge reaches it
+    // through the jump to the cond label (matching the manual `more` pattern).
+    try std.testing.expect(std.mem.indexOf(u8, got[p_cmp + cmp_line.len ..], cmp_line) == null);
+}
+
+test "segment34: a form the if header rejects is rejected by while and for too" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const forms = [_][]const u8{
+        "L_ENTRY:\n    if sle i, 5 {\n        return 1\n    }\n",
+        "L_ENTRY:\n    while sle i, 5 {\n        return 1\n    }\n",
+        "L_ENTRY:\n    for sle i, 5 {\n        return 1\n    }\n",
+    };
+    for (forms) |src| {
+        var lines_list = std.array_list.Managed([]const u8).init(a);
+        var split = std.mem.splitScalar(u8, src, '\n');
+        while (split.next()) |line| try lines_list.append(line);
+        var ctx = Ctx{};
+        var idx: usize = 0;
+        try std.testing.expectError(error.BadCondition, parseBlock(a, lines_list.items, &idx, &ctx, false));
+    }
+}
+
+test "segment34: legacy single-identifier loop condition keeps its exact expansion" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "L_ENTRY:\n" ++
+        "    while more {\n" ++
+        "        return 1\n" ++
+        "    }\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_loop_0_cond:\n    br more -> L_SA2_loop_0_body, L_SA2_loop_0_end\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_e_") == null);
+}

@@ -1,0 +1,21 @@
+// Example 5 (seg-34 inline condition): for-style sum of 1..5 = 15.
+// The condition is written once in the `for` header; no manual `more`
+// recomputation at the body tail is needed.
+// Expected exit code: 15.
+@main() -> i32:
+L_ENTRY:
+    i_slot = stack_alloc 8
+    sum_slot = stack_alloc 8
+    store i_slot+0, 1 as i64
+    store sum_slot+0, 0 as i64
+    i = load i_slot+0 as i64
+    for i <= 5 {
+        sum = load sum_slot+0 as i64
+        sum_next = add sum, i
+        store sum_slot+0, sum_next as i64
+        i_next = add i, 1
+        store i_slot+0, i_next as i64
+        i = load i_slot+0 as i64
+    }
+    sum = load sum_slot+0 as i64
+    return sum

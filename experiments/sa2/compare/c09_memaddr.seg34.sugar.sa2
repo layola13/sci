@@ -1,0 +1,20 @@
+// C09-SA2 (seg-34 inline condition): buffer pointer arithmetic, 1+2+3+4 = 10.
+// The condition is written once in the `while` header; the expander lowers it
+// at the loop entry and re-evaluates it on every back-edge.
+// Expected exit code: 10.
+@main() -> i32:
+L_ENTRY:
+    data = stack_alloc 4
+    store data+0, 1 as u8
+    store data+1, 2 as u8
+    store data+2, 3 as u8
+    store data+3, 4 as u8
+    s = 0
+    i = 0
+    while i < 4 {
+        addr = ptr_add data, i
+        v = load addr+0 as u8
+        s = s + v
+        i = i + 1
+    }
+    return s
