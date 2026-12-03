@@ -1,0 +1,12 @@
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: ptr) -> i64:
+L_ENTRY:
+    n = load sl+Slice_len as u64
+    p = load sl+Slice_ptr as ptr
+    r0 = n as i64
+    tmp = add r0, 1
+    r = tmp
+    !sl
+    return r
+

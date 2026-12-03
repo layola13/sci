@@ -133,6 +133,10 @@ const LoopNode = struct {
 const Node = union(enum) {
     raw: []const u8, // original SA line, subject to phase-2 scope tracking
     generated: []const u8, // expander-generated SA line, emitted verbatim
+    // Segment 32: verbatim embedded SA. The content is dedented by the `@sa:`
+    // header indent but never parsed, substituted or scope-tracked; the
+    // emitter writes the bytes straight through.
+    sa_block: []const u8,
     if_node: IfNode,
     loop_node: LoopNode,
     break_node: []const u8, // indent of the `break` line
@@ -2576,6 +2580,65 @@ fn isEntryLabelSkippable(t: []const u8) bool {
         std.mem.startsWith(u8, t, "*/");
 }
 
+// ---- Segment 32: embedded SA escape hatch --------------------------------
+//
+// A standalone `@sa:` line at statement position starts a verbatim block:
+// every following line whose leading whitespace is strictly deeper than the
+// header's is SA text, not SA2 source. The expander never parses, substitutes
+// or macro-expands those lines — the downstream SA checker validates them
+// exactly as if they had been written in a .sa file.
+
+/// `@sa:` appearing anywhere except as a standalone statement-line header is
+/// a loud boundary. Quote- and comment-aware so prose/strings never trigger.
+fn containsSaToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and c == '@' and i + 3 < s.len and
+            std.mem.eql(u8, s[i .. i + 3], "@sa") and s[i + 3] == ':')
+        {
+            if (i == 0 or !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_')) return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Collect a `@sa:` block's verbatim content. Each line is dedented by exactly
+/// the header's leading-whitespace width, so an author who indents the body
+/// one level deeper than `@sa:` gets SA text at the enclosing statement indent.
+/// SA itself tolerates any amount of leading whitespace (核证见 RESULT §2);
+/// this normalization exists only so the expansion is byte-comparable to
+/// hand-written SA, never to give indentation any semantics. Returns null for
+/// an empty block (no strictly-deeper line follows the header).
+fn collectSaBlock(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    start: usize,
+    header_indent: []const u8,
+    consumed: *usize,
+) !?[]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var i = start;
+    while (i < lines.len) : (i += 1) {
+        const line = lines[i];
+        const indent = leadingWhitespace(line);
+        if (indent.len <= header_indent.len or !std.mem.startsWith(u8, indent, header_indent)) break;
+        try out.appendSlice(line[header_indent.len..]);
+        try out.append('\n');
+    }
+    consumed.* = i - start;
+    if (out.items.len == 0) return null;
+    return try out.toOwnedSlice();
+}
+
 /// Erase every `: string` parameter annotation in a function header, emitting
 /// the exact bytes a hand-written `: ptr` signature would have. The parameter
 /// names are registered in scope 0, which the caller resets at the header.
@@ -3240,6 +3303,26 @@ fn parseBlock(
             }
         }
 
+        // Segment 32: embedded SA escape hatch. A standalone `@sa:` line at
+        // statement position consumes every following strictly-deeper-indented
+        // line as verbatim SA text. The block is emitted through `.sa_block`
+        // (no phase-2 tracking, no parsing); a `@sa:` written anywhere else is
+        // a loud boundary. Content lines are never fed back through parseBlock,
+        // so a `@sa:` token inside a block is just ordinary SA text — nesting
+        // is excluded by construction (SA2-DESIGN.md §97).
+        if (std.mem.eql(u8, t, "@sa:")) {
+            const header_indent = leadingWhitespace(line);
+            var sa_consumed: usize = 0;
+            const content = (try collectSaBlock(allocator, lines, idx.* + 1, header_indent, &sa_consumed)) orelse
+                return fail(ctx, line_no, "empty @sa: block: no deeper-indented SA line follows the header (SA2-DESIGN.md §97)", error.EmptySaBlock);
+            try nodes.append(.{ .sa_block = content });
+            idx.* += 1 + sa_consumed; // header + verbatim content lines
+            continue;
+        }
+        if (containsSaToken(t)) {
+            return fail(ctx, line_no, "@sa: is only allowed as a standalone statement-line block header (SA2-DESIGN.md §97)", error.SaBlockNotStatement);
+        }
+
         // Segment 20: consume a declaration-position `let` marker. The marker
         // is erased and the exact "remove `let`" bytes go through the existing
         // assignment/RHS path, so output is byte-identical to the bare form.
@@ -3744,6 +3827,11 @@ fn emitNodes(
                 try out.appendSlice(line);
                 try out.append('\n');
             },
+            .sa_block => |content| {
+                // Segment 32: verbatim embedded SA — no scope tracking, no
+                // generated-name guardrails, no rewriting of any kind.
+                try out.appendSlice(content);
+            },
             .raw => |line| {
                 const t = trim(line);
                 const indent = leadingWhitespace(line);
@@ -3914,7 +4002,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v11";
+pub const expander_version = "sa2-expand-v12";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -6831,6 +6919,206 @@ test "segment31: expansion is deterministic" {
         "\n" ++
         "main() -> i32:\n" ++
         "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = f(x)\n" ++
+        "    return r\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+// ---- segment 32 tests: embedded SA escape hatch --------------------------
+
+test "segment32: @sa: body expands byte-for-byte to hand-written SA" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "@take(sl: string) -> i64:\n" ++
+        "    @sa:\n" ++
+        "        n = load sl+Slice_len as u64\n" ++
+        "        p = load sl+Slice_ptr as ptr\n" ++
+        "        r0 = n as i64\n" ++
+        "        tmp = add r0, 1\n" ++
+        "        r = tmp\n" ++
+        "        !sl\n" ++
+        "        return r\n";
+    const expected =
+        "@take(sl: ptr) -> i64:\n" ++
+        "L_ENTRY:\n" ++
+        "    n = load sl+Slice_len as u64\n" ++
+        "    p = load sl+Slice_ptr as ptr\n" ++
+        "    r0 = n as i64\n" ++
+        "    tmp = add r0, 1\n" ++
+        "    r = tmp\n" ++
+        "    !sl\n" ++
+        "    return r\n" ++
+        "\n";
+    try std.testing.expectEqualStrings(expected, try expandForTest(a, src));
+}
+
+test "segment32: block content is not parsed, substituted or lowered" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "const K = 7\n" ++
+        "\n" ++
+        "@f(x: i64) -> i64:\n" ++
+        "    @sa:\n" ++
+        "        r = x + K\n" ++
+        "        return r\n");
+    // infix `+` and the const name survive verbatim; phase-3 lowering and
+    // const substitution never see these lines.
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = x + K\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, " = add ") == null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = x + 7\n") == null);
+}
+
+test "segment32: dedent preserves relative indentation inside the block" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@f(x: i64) -> i64:\n" ++
+        "    @sa:\n" ++
+        "        L_BODY:\n" ++
+        "            r = x\n" ++
+        "            return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_ENTRY:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    L_BODY:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "        r = x\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "        r = x\n        return r\n") != null);
+}
+
+test "segment32: a @sa: token inside a block is ordinary SA text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@f(x: i64) -> i64:\n" ++
+        "    @sa:\n" ++
+        "        @sa:\n" ++
+        "        return x\n");
+    // Nesting is excluded by construction: the inner line is never parsed as
+    // a second header, it is emitted verbatim for the SA checker to judge.
+    try std.testing.expect(std.mem.indexOf(u8, got, "    @sa:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    return x\n") != null);
+}
+
+test "segment32: empty @sa: block is rejected loudly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.EmptySaBlock, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    @sa:\n" ++
+        "    return x\n"));
+}
+
+test "segment32: @sa: in expression position is rejected loudly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(error.SaBlockNotStatement, expandForTest(arena.allocator(),
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = @sa:\n" ++
+        "        n = 2\n" ++
+        "    return x\n"));
+}
+
+test "segment32: @sa: in a comment or string is not a boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    // @sa: mentioned in prose\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    // @sa: mentioned in prose\n") != null);
+}
+
+test "segment32: block at statement position inside an if arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    c = 1\n" ++
+        "    if c {\n" ++
+        "        @sa:\n" ++
+        "            n = 1\n" ++
+        "            return n\n" ++
+        "    }\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    n = 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    return n\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "        n = 1\n") == null);
+}
+
+test "segment32: block content gets no phase-2 auto-! tracking" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "    @sa:\n" ++
+        "        x = alloc 8\n" ++
+        "        return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = alloc 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "!x") == null);
+}
+
+test "segment32: mixed file lowers sugar while the block stays verbatim" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@take(sl: string) -> i64:\n" ++
+        "    @sa:\n" ++
+        "        n = load sl+Slice_len as u64\n" ++
+        "        r0 = n as i64\n" ++
+        "        tmp = add r0, 1\n" ++
+        "        r = tmp\n" ++
+        "        !sl\n" ++
+        "        return r\n" ++
+        "\n" ++
+        "main() -> i32:\n" ++
+        "    sl = \"abcd\"\n" ++
+        "    n = sl.len\n" ++
+        "    r = take(sl)\n" ++
+        "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@take(sl: ptr) -> i64:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    tmp = add r0, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "@main() -> i32:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @take(sl)\n") != null);
+}
+
+test "segment32: header at column zero needs no dedent" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@take(x: i64) -> i64:\n" ++
+        "@sa:\n" ++
+        "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@take(x: i64) -> i64:\nL_ENTRY:\n    return x\n") != null);
+}
+
+test "segment32: expansion is deterministic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "@f(x: i64) -> i64:\n" ++
+        "    @sa:\n" ++
+        "        return x\n" ++
+        "\n" ++
+        "main() -> i32:\n" ++
         "    x = 1\n" ++
         "    r = f(x)\n" ++
         "    return r\n";

@@ -1,0 +1,20 @@
+// SA2 segment 32: mixed end-to-end. The @take body is the user's hand-written
+// SA, moved verbatim into an @sa: block; @main stays fully in SA2 sugar and
+// calls it through the segment-31 call sugar. Expected exit code: 5.
+@import "sa_std/core/slice/slice.sa"
+
+@take(sl: string) -> i64:
+    @sa:
+        n = load sl+Slice_len as u64
+        p = load sl+Slice_ptr as ptr
+        r0 = n as i64
+        tmp = add r0, 1
+        r = tmp
+        !sl
+        return r
+
+main() -> i32:
+    sl = "abcd"
+    n = sl.len
+    r = take(sl)
+    return r
