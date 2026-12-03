@@ -81,6 +81,17 @@
 //! surface is a loud, named, line-numbered boundary. No inference, no new
 //! semantics. See SA2-DESIGN.md §117-121.
 //!
+//! Phase 14 (segment 39) adds `match` dispatch over a binding provably built
+//! from a declared enum: `match v { Variant(bind, ...): { ... } ... }`. The
+//! subject must be a segment-38 enum binding; an ordinary integer or any
+//! unprovable receiver is a loud, named boundary. Each arm is an independent
+//! lexical scope whose auto-! follows phase 2, and the whole match lowers to
+//! a tag-comparison if/else chain plus payload loads, byte-identical to the
+//! hand-written SA. An arm naming an unknown/duplicate variant, a wrong
+//! binding count, or a non-exhaustive match (no wildcard and missing variants)
+//! is refused loudly — never a silent fall-through. No inference, no new SA
+//! instruction. See SA2-DESIGN.md §122-126.
+//!
 //! Phase 11 (segment 33) adds fixed-length buffer declarations and index
 //! access: `buf NAME TYPE LEN` binds a source-declared buffer and lowers to
 //! `stack_alloc` plus deterministic per-slot zero stores; the explicit `raw`
@@ -255,6 +266,8 @@ const Ctx = struct {
     // whose enum is declared but not visible here is refused as unprovable.
     enum_scopes: std.ArrayListUnmanaged(EnumScope) = .empty,
     enum_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    // Segment 39: deterministic temp-name allocator for match tag/eq temps.
+    match_counter: usize = 0,
     // Set by failNamed so a diagnostic can carry the offending callee name.
     msg_name: []const u8 = "",
 };
@@ -2676,6 +2689,279 @@ fn hasBadEnumConstructionSurface(line: []const u8, ctx: *const Ctx) bool {
     return false;
 }
 
+// ---- Segment 39: match dispatch over declared enums ----------------------
+//
+// `match v { Variant(bind, ...) { ... } ... _ { ... } }` is a statement that
+// lowers to a tag-comparison if/else chain plus one load per payload binding.
+// The subject must be a segment-38 enum binding; everything else is a loud,
+// named boundary. Each arm body is an independent parseBlock (so phase 2
+// auto-! follows the usual block rule). Exhaustiveness is checked statically:
+// every declared variant must have an arm, or a wildcard arm must exist. There
+// is no silent fall-through — the final else is either the wildcard or panic.
+
+const MatchArm = struct {
+    variant: []const u8, // "_" marks the wildcard fallback
+    bindings: [][]const u8,
+    nodes: []Node,
+    indent: []const u8, // the arm header's indentation
+};
+
+/// A `.generated` node must not carry a trailing newline: emitNodes appends
+/// one itself, so a raw `appendLine` buffer would produce a blank line.
+fn matchGenerated(buf: []const u8) Node {
+    return .{ .generated = std.mem.trimEnd(u8, buf, "\n") };
+}
+
+fn isOwnMatchError(err: anyerror) bool {
+    return switch (err) {
+        error.MatchMalformed, error.MatchSubjectNotEnum,
+        error.MatchVariantUnknown, error.MatchDuplicateVariant,
+        error.MatchBindingArity, error.MatchIncomplete,
+        error.MatchWildcardNotLast, error.MatchDuplicateWildcard => true,
+        else => false,
+    };
+}
+
+fn matchErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.MatchMalformed => "malformed match (expected `match <enum-binding> { Variant(bind, ...) { ... } ... _ { ... } }`)",
+        error.MatchSubjectNotEnum => "match subject is not provably a binding from a declared enum",
+        error.MatchVariantUnknown => "match arm names a variant the enum does not have",
+        error.MatchDuplicateVariant => "match has two arms for the same variant",
+        error.MatchBindingArity => "match arm binding count does not match the variant payload",
+        error.MatchIncomplete => "match is not exhaustive and has no wildcard arm (missing variants named)",
+        error.MatchWildcardNotLast => "the wildcard match arm must be the last arm",
+        error.MatchDuplicateWildcard => "match has more than one wildcard arm",
+        else => "match boundary (SA2-DESIGN.md §122-126)",
+    };
+}
+
+/// `match <ident> {` at statement position.
+fn parseMatchHead(t: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, t, "match ")) return null;
+    if (!std.mem.endsWith(u8, t, "{")) return null;
+    const subject = trim(t[6 .. t.len - 1]);
+    if (!isIdentifier(subject)) return null;
+    return subject;
+}
+
+const MatchArmHead = struct {
+    variant: []const u8,
+    bindings: [][]const u8,
+};
+
+/// `Variant(bind, ...): {` / `Variant: {` / `_: {` arm header.
+fn parseMatchArmHead(allocator: std.mem.Allocator, t_in: []const u8) !?MatchArmHead {
+    const t = trim(t_in);
+    if (!std.mem.endsWith(u8, t, "{")) return null;
+    const inner = trim(t[0 .. t.len - 1]);
+    if (std.mem.eql(u8, inner, "_")) return .{ .variant = "_", .bindings = &.{} };
+    if (inner.len == 0) return null;
+    var variant = inner;
+    var args: []const u8 = "";
+    if (std.mem.indexOfScalar(u8, inner, '(')) |open| {
+        const close = std.mem.lastIndexOfScalar(u8, inner, ')') orelse return null;
+        if (close != inner.len - 1) return null;
+        variant = trim(inner[0..open]);
+        args = inner[open + 1 .. close];
+    }
+    if (!isIdentifier(variant)) return null;
+    var binds = std.array_list.Managed([]const u8).init(allocator);
+    var from: usize = 0;
+    while (true) {
+        const comma = nextStructComma(args, from);
+        const end = comma orelse args.len;
+        const part = trim(args[from..end]);
+        if (part.len != 0) {
+            if (!isIdentifier(part)) return null;
+            try binds.append(part);
+        } else if (comma != null) {
+            return null; // dangling / doubled comma
+        }
+        if (comma == null) break;
+        from = comma.? + 1;
+    }
+    return .{ .variant = variant, .bindings = try binds.toOwnedSlice() };
+}
+
+/// A subject is provably an enum only when it is bound by a segment-38 enum
+/// construction in this or an enclosing block: a StructValue whose type is a
+/// synthetic enum record with a matching EnumDecl. Anything else (an ordinary
+/// integer binding, a `: string` parameter, an undeclared name, ...) is loud.
+fn matchSubjectEnum(ctx: *const Ctx, subject: []const u8) ?*const EnumDecl {
+    const value = lookupStructValue(ctx, subject) orelse return null;
+    const record = lookupStruct(ctx, value.type_name) orelse return null;
+    if (!record.is_enum_record) return null;
+    return lookupEnum(ctx, value.type_name);
+}
+
+/// Consume a whole `match ... { ... }` statement and return the nodes that
+/// implement it: a tag load followed by a nested if/else chain. `idx` finishes
+/// on the line after the match's closing `}`.
+fn parseMatch(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    idx: *usize,
+    ctx: *Ctx,
+) anyerror![]Node {
+    const line_no = idx.* + 1;
+    const mline = lines[idx.*];
+    const subject = parseMatchHead(trim(mline)) orelse
+        return fail(ctx, line_no, matchErrorMessage(error.MatchMalformed), error.MatchMalformed);
+    const indent = leadingWhitespace(mline);
+    const decl = matchSubjectEnum(ctx, subject) orelse
+        return failNamed(ctx, line_no, matchErrorMessage(error.MatchSubjectNotEnum), subject, error.MatchSubjectNotEnum);
+
+    idx.* += 1; // consume `match <subject> {`
+    var arms = std.array_list.Managed(MatchArm).init(allocator);
+    var saw_wildcard = false;
+
+    while (idx.* < lines.len) {
+        const at = trim(lines[idx.*]);
+        if (std.mem.eql(u8, at, "}")) break; // match close
+        const arm_line_no = idx.* + 1;
+        const arm_indent = leadingWhitespace(lines[idx.*]);
+        const head = (try parseMatchArmHead(allocator, at)) orelse
+            return fail(ctx, arm_line_no, matchErrorMessage(error.MatchMalformed), error.MatchMalformed);
+        if (std.mem.eql(u8, head.variant, "_")) {
+            if (saw_wildcard)
+                return failNamed(ctx, arm_line_no, matchErrorMessage(error.MatchDuplicateWildcard), "_", error.MatchDuplicateWildcard);
+            saw_wildcard = true;
+        } else if (saw_wildcard) {
+            return failNamed(ctx, arm_line_no, matchErrorMessage(error.MatchWildcardNotLast), head.variant, error.MatchWildcardNotLast);
+        } else {
+            var variant: ?*const EnumVariant = null;
+            for (decl.variants) |*v| {
+                if (std.mem.eql(u8, v.name, head.variant)) {
+                    variant = v;
+                    break;
+                }
+            }
+            if (variant == null)
+                return failNamed(ctx, arm_line_no, matchErrorMessage(error.MatchVariantUnknown), head.variant, error.MatchVariantUnknown);
+            for (arms.items) |old| {
+                if (std.mem.eql(u8, old.variant, head.variant))
+                    return failNamed(ctx, arm_line_no, matchErrorMessage(error.MatchDuplicateVariant), head.variant, error.MatchDuplicateVariant);
+            }
+            if (head.bindings.len != variant.?.payload.len)
+                return failNamed(ctx, arm_line_no, matchErrorMessage(error.MatchBindingArity), head.variant, error.MatchBindingArity);
+        }
+
+        idx.* += 1; // consume the arm header
+        const body = try parseBlock(allocator, lines, idx, ctx, true);
+        if (idx.* >= lines.len)
+            return fail(ctx, lines.len, "unclosed match arm (missing '}')", error.UnclosedBlock);
+        if (!std.mem.eql(u8, trim(lines[idx.*]), "}"))
+            return fail(ctx, idx.* + 1, "expected '}' to close match arm", error.MatchMalformed);
+        idx.* += 1; // consume the arm's closing '}'
+        try arms.append(.{
+            .variant = head.variant, .bindings = head.bindings, .nodes = body,
+            .indent = arm_indent,
+        });
+    }
+    if (idx.* >= lines.len)
+        return fail(ctx, lines.len, "unclosed match (missing '}')", error.UnclosedBlock);
+    idx.* += 1; // consume the match's closing '}'
+
+    // Exhaustiveness: all declared variants present, or a wildcard fallback.
+    if (!saw_wildcard) {
+        var missing = std.array_list.Managed(u8).init(allocator);
+        for (decl.variants) |v| {
+            var covered = false;
+            for (arms.items) |arm| {
+                if (std.mem.eql(u8, arm.variant, v.name)) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered) {
+                if (missing.items.len != 0) try missing.append(',');
+                try missing.appendSlice(v.name);
+            }
+        }
+        if (missing.items.len != 0)
+            return failNamed(ctx, line_no, matchErrorMessage(error.MatchIncomplete), missing.items, error.MatchIncomplete);
+    }
+
+    // ---- lower to tag-comparison if/else chain ----
+    const mn = ctx.match_counter;
+    ctx.match_counter += 1;
+    const tag = try std.fmt.allocPrint(allocator, "__sa2_m_{d}_tag", .{mn});
+    const body_indent = if (arms.items.len != 0)
+        try std.fmt.allocPrint(allocator, "{s}    ", .{arms.items[0].indent})
+    else
+        try std.fmt.allocPrint(allocator, "{s}    ", .{indent});
+
+    var final_else: ?[]Node = null;
+    if (saw_wildcard) {
+        for (arms.items) |arm| {
+            if (std.mem.eql(u8, arm.variant, "_")) {
+                final_else = arm.nodes;
+                break;
+            }
+        }
+    } else {
+        var panic_buf = std.array_list.Managed(u8).init(allocator);
+        try appendLine(&panic_buf, allocator, "{s}panic(32)", .{body_indent});
+        final_else = try allocator.dupe(Node, &.{matchGenerated(panic_buf.items)});
+    }
+
+    // Collect non-wildcard arms in source order; build the chain back-to-front
+    // so the last variant's else is the wildcard (or the unreachable panic).
+    var order = std.array_list.Managed(usize).init(allocator);
+    for (arms.items, 0..) |arm, i| {
+        if (!std.mem.eql(u8, arm.variant, "_")) try order.append(i);
+    }
+    var else_nodes = final_else;
+    var oi = order.items.len;
+    while (oi > 0) {
+        oi -= 1;
+        const arm = arms.items[order.items[oi]];
+        var variant: ?*const EnumVariant = null;
+        for (decl.variants) |*v| {
+            if (std.mem.eql(u8, v.name, arm.variant)) {
+                variant = v;
+                break;
+            }
+        }
+        const this_indent = try std.fmt.allocPrint(allocator, "{s}    ", .{arm.indent});
+        var then_nodes = std.array_list.Managed(Node).init(allocator);
+        for (arm.bindings, 0..) |bind, bi| {
+            const f = variant.?.payload[bi];
+            var buf = std.array_list.Managed(u8).init(allocator);
+            try appendLine(&buf, allocator, "{s}{s} = load {s}+{d} as {s}", .{
+                this_indent, bind, subject, f.slot * struct_slot_size, f.type_name,
+            });
+            try then_nodes.append(matchGenerated(buf.items));
+        }
+        try then_nodes.appendSlice(arm.nodes);
+        const eq_name = try std.fmt.allocPrint(allocator, "__sa2_m_{d}_c{d}", .{ mn, oi });
+        var pre = std.array_list.Managed(u8).init(allocator);
+        try appendLine(&pre, allocator, "{s}{s} = eq {s}, {d}", .{
+            indent, eq_name, tag, variant.?.index,
+        });
+        else_nodes = try allocator.dupe(Node, &.{.{ .if_node = .{
+            .cond = eq_name,
+            .cond_prelude = pre.items,
+            .indent = indent,
+            .then_nodes = try then_nodes.toOwnedSlice(),
+            .else_nodes = else_nodes,
+        } }});
+    }
+
+    var result = std.array_list.Managed(Node).init(allocator);
+    if (order.items.len != 0) {
+        var tag_buf = std.array_list.Managed(u8).init(allocator);
+        try appendLine(&tag_buf, allocator, "{s}{s} = load {s}+0 as i64", .{ indent, tag, subject });
+        try result.append(matchGenerated(tag_buf.items));
+        try result.appendSlice(else_nodes.?);
+    } else {
+        // A wildcard-only match needs no tag comparison.
+        try result.appendSlice(final_else.?);
+    }
+    return result.toOwnedSlice();
+}
+
 // ---- Segment 25: string literal sugar -----------------------------------
 //
 // `let s = "text"` (or bare `s = "text"`) lowers to the exact hand-written
@@ -4971,6 +5257,14 @@ fn parseBlock(
             return fail(ctx, line_no, "bare label inside block is not allowed", error.BareLabelInBlock);
         }
 
+        // Segment 39: `match <enum-binding> { ... }` lowers to a tag-comparison
+        // if/else chain. A `match ` statement line always goes through this
+        // path so a malformed match is loud, never raw-SA pass-through.
+        if (std.mem.startsWith(u8, t, "match ")) {
+            try nodes.appendSlice(try parseMatch(allocator, lines, idx, ctx));
+            continue;
+        }
+
         if (std.mem.startsWith(u8, t, "if ")) {
             if (!std.mem.endsWith(u8, t, "{")) {
                 return fail(ctx, line_no, "'if' line must end with '{'", error.BadIfLine);
@@ -5316,7 +5610,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v15";
+pub const expander_version = "sa2-expand-v16";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -9426,7 +9720,7 @@ test "segment38: ordinary struct ptr field read stays unreleased" {
         "struct P { p: ptr }\n@main() -> i32:\nL_ENTRY:\n    s = P { p: 0 }\n    q = s.p\n    return q\n"));
 }
 
-test "segment38: expansion is deterministic and version is v15" {
+test "segment38: expansion is deterministic and version is v16" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -9438,5 +9732,206 @@ test "segment38: expansion is deterministic and version is v15" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v15", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v16", expander_version);
+}
+
+// ---- Segment 39: match on declared enums ---------------------------------
+
+test "segment39: two-variant match lowers byte-identically to hand-written SA" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E { A(x: i64), B(y: i64) }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.B(6)\n" ++
+        "    match v {\n" ++
+        "        A(a) {\n" ++
+        "            return a\n" ++
+        "        }\n" ++
+        "        B(b) {\n" ++
+        "            return b\n" ++
+        "        }\n" ++
+        "    }\n");
+    try std.testing.expectEqualStrings(
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    v = stack_alloc 16\n" ++
+            "    store v+0, 1 as i64\n" ++
+            "    store v+8, 6 as i64\n" ++
+            "    __sa2_m_0_tag = load v+0 as i64\n" ++
+            "    __sa2_m_0_c0 = eq __sa2_m_0_tag, 0\n" ++
+            "    br __sa2_m_0_c0 -> L_SA2_then_0, L_SA2_else_0\n" ++
+            "L_SA2_then_0:\n" ++
+            "            a = load v+8 as i64\n" ++
+            "            return a\n" ++
+            "L_SA2_else_0:\n" ++
+            "    __sa2_m_0_c1 = eq __sa2_m_0_tag, 1\n" ++
+            "    br __sa2_m_0_c1 -> L_SA2_then_1, L_SA2_else_1\n" ++
+            "L_SA2_then_1:\n" ++
+            "            b = load v+8 as i64\n" ++
+            "            return b\n" ++
+            "L_SA2_else_1:\n" ++
+            "            panic(32)\n" ++ "\n",
+        got,
+    );
+}
+
+test "segment39: a wildcard arm replaces the unreachable panic else" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E { A(x: i64), B(y: i64) }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.A(1)\n" ++
+        "    match v {\n" ++
+        "        A(x) {\n" ++
+        "            return x\n" ++
+        "        }\n" ++
+        "        _ {\n" ++
+        "            return 42\n" ++
+        "        }\n" ++
+        "    }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_else_0:\n            return 42\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "panic") == null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "__sa2_m_0_c1") == null);
+}
+
+test "segment39: nested if and early return inside an arm" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E { A(x: i64), B(y: i64) }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.A(5)\n" ++
+        "    match v {\n" ++
+        "        A(x) {\n" ++
+        "            if x > 3 {\n" ++
+        "                return x\n" ++
+        "            }\n" ++
+        "            return 0\n" ++
+        "        }\n" ++
+        "        B(y) {\n" ++
+        "            return y\n" ++
+        "        }\n" ++
+        "    }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "br __sa2_e_0 -> L_SA2_then_1, L_SA2_end_1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "L_SA2_end_1:\n") != null);
+}
+
+test "segment39: a Vec binding in an arm is auto-! at scope exit" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "enum E { A(x: i64), B(y: i64) }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.A(1)\n" ++
+        "    vec V i64\n" ++
+        "    match v {\n" ++
+        "        A(x) {\n" ++
+        "            xs = V.new()\n" ++
+        "            return x\n" ++
+        "        }\n" ++
+        "        B(y) {\n" ++
+        "            return y\n" ++
+        "        }\n" ++
+        "    }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "            xs = call @sa_vec_new()\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "            !xs\n            return x\n") != null);
+}
+
+fn expectMatchErr(a: std.mem.Allocator, src: []const u8, err: anyerror, name: []const u8) !void {
+    var diag = Diag{};
+    _ = expandSource(a, src, &diag) catch |e| {
+        try std.testing.expectEqual(err, e);
+        try std.testing.expectEqualStrings(name, diag.name());
+        try std.testing.expect(diag.line_no > 0);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment39: unknown variant is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectMatchErr(arena.allocator(),
+        "enum E { A(x: i64), B(y: i64) }\n@main() -> i32:\nL_ENTRY:\n" ++
+        "    v = E.A(1)\n    match v {\n        C(c) {\n            return c\n        }\n    }\n",
+        error.MatchVariantUnknown, "C");
+}
+
+test "segment39: duplicate variant is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectMatchErr(arena.allocator(),
+        "enum E { A(x: i64), B(y: i64) }\n@main() -> i32:\nL_ENTRY:\n" ++
+        "    v = E.A(1)\n    match v {\n" ++
+        "        A(a) {\n            return a\n        }\n" ++
+        "        A(a2) {\n            return a2\n        }\n    }\n",
+        error.MatchDuplicateVariant, "A");
+}
+
+test "segment39: wrong binding count is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectMatchErr(arena.allocator(),
+        "enum E { A(x: i64), B(y: i64) }\n@main() -> i32:\nL_ENTRY:\n" ++
+        "    v = E.A(1)\n    match v {\n        A(a, b) {\n            return a\n        }\n    }\n",
+        error.MatchBindingArity, "A");
+}
+
+test "segment39: an ordinary integer subject is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectMatchErr(arena.allocator(),
+        "enum E { A(x: i64) }\n@main() -> i32:\nL_ENTRY:\n" ++
+        "    n = add 1, 2\n    match n {\n        A(a) {\n            return a\n        }\n    }\n",
+        error.MatchSubjectNotEnum, "n");
+}
+
+test "segment39: an undeclared subject is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectMatchErr(arena.allocator(),
+        "@main() -> i32:\nL_ENTRY:\n" ++
+        "    match q {\n        A(a) {\n            return a\n        }\n    }\n",
+        error.MatchSubjectNotEnum, "q");
+}
+
+test "segment39: a non-exhaustive match names every missing variant" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectMatchErr(arena.allocator(),
+        "enum E { A(x: i64), B(y: i64), C(z: i64) }\n@main() -> i32:\nL_ENTRY:\n" ++
+        "    v = E.A(1)\n    match v {\n        A(a) {\n            return a\n        }\n    }\n",
+        error.MatchIncomplete, "B,C");
+}
+
+test "segment39: expansion is deterministic and version is v16" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "enum E { A(x: i64), B(x: i64, p: ptr) }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    v = E.B(3, mem)\n" ++
+        "    match v {\n" ++
+        "        B(x, p) {\n" ++
+        "            !p\n" ++
+        "            return x\n" ++
+        "        }\n" ++
+        "        _ {\n" ++
+        "            return 0\n" ++
+        "        }\n" ++
+        "    }\n";
+    try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
+    try std.testing.expectEqualStrings("sa2-expand-v16", expander_version);
 }

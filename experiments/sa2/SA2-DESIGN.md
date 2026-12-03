@@ -2375,6 +2375,82 @@ v14 拒绝；四负例逐名拒绝；148 份无新形态语料 v14/v15 逐字节
 9 份同形拒绝。`zig test src/sa2/expand.zig` 237/237（225 基线 + 12 新增
 `segment38`）。覆盖率按 §44 纪律不因作者输入形态变化调整探底语料。
 
+## 122. 第 39 段：match 分派（声明枚举上的窄形态，2026-12-03）
+
+落点仅 `src/sa2/expand.zig`（版本 v15 → v16）、本文件 §122–126、
+`accept_match.sh` / 三份正例与手写 oracle、13 份旧 accept 的新形态排除项。
+本段以第 38 段的枚举声明与变体构造为基础，沿用其布局契约（槽 0 是 `i64`
+tag，值为变体声明序号；payload 紧随 +8、+16；宽度 `1 + 最宽 payload`），
+不另起炉灶，不改编译器与 SA 管线其他部分。
+
+放行语法是语句形态：
+
+```
+match v {
+    Circle(r) {
+        ...
+    }
+    Square(s, p) {
+        ...
+    }
+    _ {
+        ...
+    }
+}
+```
+
+分支头是「变体名 + 载荷绑定名」，绑定名逐 slot 对应声明顺序；无参变体可写
+`Variant {` 或 `Variant() {`。每个分支体是独立 `parseBlock`，其块内声明只
+在该分支可见。`match` 整体下降为 `__sa2_m_N_tag = load <subject>+0 as i64`
+加按 tag 比较的 if/else 链（`__sa2_m_N_cK = eq tag, <声明序号>` + `br`），
+每个分支入口再下降为逐 slot 的 `bind = load <subject>+<off> as <ty>`。
+没有新 SA 指令、没有类型推导、没有新语义；展开结果与手写 SA oracle
+逐字节相同。
+
+## 123. 匹配对象的可证性
+
+`match` 的主体只能是能证明来自已声明 enum 的绑定：当前或外层块中由
+`NAME.Variant(...)` 构造、且该类型是合成枚举记录（`is_enum_record`）并存在
+对应 `EnumDecl` 的名字。普通整数绑定（`n = add 1, 2`）、`: string` 参数、
+未声明名字、普通 struct 值等一律 `MatchSubjectNotEnum`，错误带主体名与源
+行号。没有任何「看起来像 tag 的整数就当 enum」的猜测。
+
+## 124. 分支作用域与释放
+
+每个分支体走完整 `parseBlock`（压入 const/struct/string/vec/buf/fnptr/enum
+七张表，退出即弹），分支内声明不泄漏到其他分支或 match 之后。分支内
+`vec V i64` + `xs = V.new()` 之类的资源生产绑定按既有 phase-2 规则在分支
+出口自动 `!xs`；提前 `return` 也按既有规则在返回前释放本分支作用域内的
+活跃绑定。正例「match 里套 if」「分支里提前 return」「分支里声明 Vec 绑定
+并在作用域出口释放」均纳入 `accept_match.sh` 逐字节对拍。
+
+## 125. 完备性：不穿透、不静默
+
+match 必须覆盖该 enum 的全部变体，或者提供通配分支 `_` 兜底，二者皆无则
+`MatchIncomplete`，错误名一次性列出所有缺的变体（逗号连接，如 `B,C`）。
+覆盖全部变体且无通配时，链尾 else 是 `panic(32)`（不可达分支），绝不允许
+穿透到 match 后的代码。通配分支必须是最后一臂；重复通配 `MatchDuplicateWildcard`，
+通配后出现具名臂 `MatchWildcardNotLast`。
+
+## 126. 负例、验收、版本
+
+四个必需负例逐名拒绝（均 rc=1、具名错误 + 名字 + 源行号）：
+
+| 负例 | 错误名 / 名字 |
+|---|---|
+| 分支写了不存在的变体 | `MatchVariantUnknown` / `C` |
+| 同一变体两个分支 | `MatchDuplicateVariant` / `A` |
+| 绑定名个数与 payload 不符 | `MatchBindingArity` / `A` |
+| 主体证明不了是 enum（普通整数 / 未声明名） | `MatchSubjectNotEnum` / `n` / `q` |
+
+另覆盖：非完备且缺多变体 `MatchIncomplete` / `B,C`、通配不在末位
+`MatchWildcardNotLast` / `A`、重复通配 `MatchDuplicateWildcard` / `_`。
+`expander_version` 升到 `sa2-expand-v16`。`accept_match.sh`：三正例与手写
+SA oracle 逐字节相同、`sa check` ok、`build-exe` 退出码 8/37/7；三正例被
+v15 拒绝；八负例逐名拒绝；151 份无新形态语料 v15/v16 逐字节一致、
+9 份同形拒绝。`zig test src/sa2/expand.zig` 248/248（237 基线 + 11 新增
+`segment39`）。覆盖率按 §44 纪律不因作者输入形态变化调整探底语料。
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）

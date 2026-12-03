@@ -1,0 +1,35 @@
+// Segment 39 positive 2: a Vec binding declared inside a match arm is
+// released by phase-2 auto-! at that arm's scope exit (no early return here).
+// Expected exit code: 37 (payload 36 + 1).
+@import "sa_std/vec.sa"
+@main() -> i32:
+L_ENTRY:
+    v = stack_alloc 16
+    store v+0, 0 as i64
+    store v+8, 36 as i64
+    out = 0
+    __sa2_m_0_tag = load v+0 as i64
+    __sa2_m_0_c0 = eq __sa2_m_0_tag, 0
+    br __sa2_m_0_c0 -> L_SA2_then_0, L_SA2_else_0
+L_SA2_then_0:
+            x = load v+8 as i64
+            xs = call @sa_vec_new()
+            __sa2_e_0 = add x, 1
+            out = __sa2_e_0
+    !xs
+    jmp L_SA2_end_0
+L_SA2_else_0:
+    __sa2_m_0_c1 = eq __sa2_m_0_tag, 1
+    br __sa2_m_0_c1 -> L_SA2_then_1, L_SA2_else_1
+L_SA2_then_1:
+            y = load v+8 as i64
+            __sa2_e_1 = add y, 2
+            out = __sa2_e_1
+    jmp L_SA2_end_1
+L_SA2_else_1:
+            panic(32)
+L_SA2_end_1:
+    jmp L_SA2_end_0
+L_SA2_end_0:
+    return out
+

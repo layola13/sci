@@ -1,0 +1,20 @@
+// Segment 39 positive 3: a wildcard fallback covers the remaining variant,
+// and a two-payload arm binds both slots (i64 + ptr) with a manual !p.
+// Expected exit code: 7 (payload 6 + 1).
+enum E {
+    A(x: i64),
+    B(x: i64, p: ptr),
+}
+@main() -> i32:
+L_ENTRY:
+    v = E.B(6, 0)
+    match v {
+        B(x, p) {
+            !p
+            r = x + 1
+            return r
+        }
+        _ {
+            return 42
+        }
+    }
