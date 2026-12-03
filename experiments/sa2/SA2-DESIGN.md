@@ -1193,3 +1193,91 @@ R2185 放行 `let` 的理由只有一条：它是**纯擦除型声明标记**—
 
 注意：注释与字符串里的 `let` 不是词元边界，不触发拒绝；这条是误报防护，
 不是放行新形态。
+
+---
+
+# 第 21 段：const 字面量常量（R2185 裁决放行，let 已在第 20 段先行）
+
+## 57. 放行边界、铁规与先量后做
+
+R2185 放行 `const` 的理由与 `let` 同源：`const` 是**零新语义的字面量别名**。
+展开期把 const 名替换为其字面量文本，发生在表达式解析之前，替换后走既有
+通路。铁规：
+
+1. 只做整词替换；不做类型推导、不做字符串/Vec 糖（复议要先有第 22 段的
+   普查数字）、不做作用域规则变化、不碰 R1/R5 与 `EXPAND`。
+2. RHS 只许整数 `-?[0-9]+`、浮点 `-?[0-9]+\.[0-9]+` 字面量（含负号），
+   或**已声明** const 名的链式引用。任何表达式、call 结果、字符串都属于
+   常量折叠＝新语义，**响亮拒绝并登记**，不许偷偷做。
+3. 声明位只许文件作用域与块作用域的行首声明；const 声明行被消费且**不输出
+   任何字节**，不进 phase-2 的 `decls`/`eligible`，因此 auto-! 完全不变。
+4. 引用点＝整词替换。字符串字面量、`//` 注释、`@`-前缀标识符（含 SA 原生
+   `@const`）一律豁免；替换后文本与原字面量写法逐字节相同。
+5. 不含 const 的既有 `.sa2` 必须逐字节不变：全量对照法（旧 v3 / 新 v4
+   逐份 `cmp`），全过才算。
+
+先量后做（普查口径：词元边界 `(^|[^A-Za-z0-9_@])const([^A-Za-z0-9_]|$)`，
+去 `//` 注释与字符串字面量）：
+
+| 项 | 实测 | 处置 |
+|---|---:|---|
+| `experiments/sa2` + `/home/ctyun/sa2-probe` 的 `.sa2` | 111 份 | 普查全集 |
+| `.sa2` 中裸 `const` 声明 | 0 行 | 新增可写形态，不是解锁既有行 |
+| `.sa2` 中 `const` 词元（去注释/字符串） | 0 行 | 同上；覆盖率涨幅应为 0 |
+| `.sa2` 中 SA 原生 `@const` | 1 行 | 既有语法，豁免、逐字透传、不纳入本形态 |
+| `.sla` 中带类型的 `const NAME: ty = ...` | 25 条（20 条数值 RHS） | SLA 语料，不是 SA2 实据；类型注记按 §59 拒绝 |
+
+结论：`const` 与 `let` 同属**可写性**，不解锁任何原先未覆盖的行；不得把它
+算进 §44 分子。非字面量 RHS、类型注记等均按"零实据即拒绝"登记。
+
+## 58. 形态表、作用域口径与展开映射
+
+| 形态 | 例 | 展开结果 | 语义 |
+|---|---|---|---|
+| 文件作用域 + 整数字面量 | `const N = 8` 后 `x = N + 2` | 与 `x = 8 + 2` 的现行展开逐字节相同 | 整词替换 |
+| 文件作用域 + 负数字面量 | `const N = -3` 后 `x = N + 1` | 与 `x = -3 + 1` 相同 | 整词替换 |
+| 文件作用域 + 浮点字面量 | `const F = 3.14` | 声明被消费；`F + 1` 进入既有 float 边界 | 整词替换，不新增 float 语义 |
+| memory_addr 偏移 | `const OFF = 8` 后 `store p+OFF, v as i64` / `load p+OFF as i64` | 与 `store p+8, ...` / `load p+8 as i64` 相同 | 整词替换 |
+| 条件 | `const ONE = 1` 后 `if ONE == ONE {` | 与 `if 1 == 1 {` 的 cmp+br 相同 | 替换先于条件解析 |
+| 块作用域 | `if c { const K = 11; return K }` | 与 `return 11` 相同；块尾失效 | 声明位到块尾 |
+| 链式引用 | `const A = 5` 后 `const B = A` 后 `x = B + 1` | 与 `x = 5 + 1` 相同 | 单层解析为字面量，无环 |
+| 跨作用域同名 | 外层 `const K = 9`，内层 `const K = 5` | 内层遮蔽外层；出块后外层恢复 | 按 SA 既有同名规则 |
+
+作用域口径（沿用 §6.1 / §8.4 / §8.5 的 SA 既有同名规则）：
+
+- 作用域栈：`scopes[0]` 是文件作用域；每个 `if` 臂（then/else）和每个循环体
+  各压入一个子 const 表，块尾（含 `break`/`continue`/`return` 出口）弹出。
+- **跨层同名按各层独立**：内层同名 const **遮蔽**外层，出块后恢复外层绑定；
+  内层赋值不视为外层 const 的重新声明（§8.5）。
+- **同层重复声明**＝重定义，响亮拒绝（与 §8.4 同作用域重赋值按边界处理的
+  口径一致），不静默覆盖。
+- 链引用与引用点都只认**已声明**：声明前引用由块入口的前扫（future 集）
+  识别为 `ConstUseBeforeDecl`，而不是静默当作普通寄存器。
+- 实现：`src/sa2/expand.zig` 的 `ConstScope`/`lookupConst`/
+  `substituteConsts` 在 `parseBlock` 声明位消费 const，`expander_version`
+  由 `sa2-expand-v3` 升到 `sa2-expand-v4`（缓存键失效）。
+  const 名与 SA 操作数共用命名空间；与 SA 操作码/关键字同名的 const 不在
+  放行形态内（整词替换会改写该操作码），按"零实据即拒绝"的同一纪律处理。
+
+## 59. 边界 / 响亮拒绝登记台账
+
+| 类别 | 形态 | 处置 |
+|---|---|---|
+| 非字面量 RHS | `const A = 1 + 2` / `A = call @f()` / `A = "x"` | `error.ConstNonLiteralRhs`，展开失败（常量折叠＝新语义） |
+| 链引用未声明 | `const A = B`（B 从未声明） | `error.ConstUndeclaredRef` |
+| 环 / 自引用 | `const A = A` | `error.ConstCycle`；链解析另带 visited 防御环 |
+| 链引用声明前 | `const A = B` 且 B 声明在本行之后 | `error.ConstUseBeforeDecl` |
+| 引用点声明前 | `x = A + 1` 且 A 声明在本行之后 | `error.ConstUseBeforeDecl` |
+| 重定义 | 同作用域内 `const A = 1` 后 `const A = 2` | `error.ConstRedefinition` |
+| 非声明位 | `x = const A = 1` / `if const A {` | `error.ConstNotDecl` |
+| 缺名 | `const = 1` | `error.ConstMissingName` |
+| 缺 `=` | `const A 1` / `const A == 1` | `error.ConstMissingEq` |
+| 缺值 | `const A =` | `error.ConstMissingValue` |
+| 未放行：类型注记 | `const A: i64 = 1`（SA2 零实据，见 §57） | `error.ConstTypedAnnotation` |
+| 未放行：可变性 | `const mut A = 1` | `error.ConstMutNotReleased` |
+| 既有边界不变 | 浮点参与表达式、体外内存形态、`^x` store、`EXPAND`、R1/R5 | 仍走既有拒绝/边界，不因 const 放宽 |
+| 误报防护 | 注释与字符串中的 `const`、`@const` | 非本形态词元，逐字透传，不触发拒绝 |
+
+注意：`const NAME = <字面量>` 的 RHS 若是浮点，声明本身合法，但把它用进
+表达式仍会撞既有 float 边界（`error.FloatOutOfScope`）；这是保守透传，
+不是新增 float 语义。

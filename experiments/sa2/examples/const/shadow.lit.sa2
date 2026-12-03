@@ -1,0 +1,8 @@
+// CONST-5 (SA2): an inner same-name const shadows the outer one (§58).
+// Expected exit code: 5.
+@main() -> i32:
+L_ENTRY:
+    if 1 == 1 {
+        return 5
+    }
+    return 9

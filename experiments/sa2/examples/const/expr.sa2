@@ -1,0 +1,8 @@
+// CONST-1 (SA2): file-scope const substitutes into an infix expression.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    const X = 3
+    const Y = 2
+    x = X * Y + 3
+    return x

@@ -1,0 +1,9 @@
+// CONST-2 (SA2): file-scope const substitutes into memory_addr offsets.
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 16
+    store slot+0, 5 as i64
+    store slot+8, 9 as i64
+    v = load slot+8 as i64
+    return v
