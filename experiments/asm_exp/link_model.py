@@ -98,10 +98,84 @@ sa_mem_set:
     decq %rdx
     jmp 1b
 2:  ret
-sa_mem_realloc:
-    movq %rdi, %rax
-    ret
 sa_mem_free:
+    ret
+
+# ---- 真实 sa_mem_realloc（队列 41c） ----
+# 原生 sa_mem_realloc(old, size) 直接绑定 libc realloc；asm 路虽有 -lc，但
+# 旧块来自发射器的 bump 堆，不能交给 libc realloc（非 malloc 块）。发射器的
+# bump 堆符号 __sa_heap/__sa_heap_off 是 .lcomm 本地符号，跨对象不可见，
+# 故在宿主层自建同纪律竞技场：8 字节对齐 bump 分配，每块前置 8 字节头
+# （高 32 位 magic 0x5a414c4c 校验归属，低 32 位记录可用长度），返回 base+8。
+# 旧块 magic 不匹配（发射器 alloc 出来的指针 / 外来指针）时不拷贝、不释放，
+# 与 JS 宿主 __sa_realloc 对 foreign 指针的纪律一致；free 在 bump 堆上仍是
+# no-op，旧块不回收但不会被复用，避免悬垂别名。
+# size==0 仍返回有效块（sa_std 包装层对 NULL 会 panic(1704)）。
+.lcomm __sa_realloc_arena, 65536
+.lcomm __sa_realloc_off, 8
+.text
+.global sa_mem_realloc
+sa_mem_realloc:
+    pushq %rbp
+    movq %rsp, %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rdi, %r12                # old ptr
+    movq %rsi, %r13                # requested size
+    testq %r13, %r13
+    jnz 1f
+    movq $1, %r13                  # never hand back NULL
+1:  leaq 7(%r13), %r14
+    andq $-8, %r14                 # aligned payload size
+    movq __sa_realloc_off(%rip), %rbx
+    leaq 7(%rbx), %rax
+    andq $-8, %rax
+    movq %rax, %rbx                # aligned base offset
+    leaq 8(%rbx,%r14), %r15        # new arena offset
+    cmpq $65536, %r15
+    ja 9f                          # oom -> NULL（native 包装层会 panic(1704)）
+    leaq __sa_realloc_arena(%rip), %rdx
+    movq $0x5a414c4c00000000, %rax
+    orq %r13, %rax
+    movq %rax, (%rdx,%rbx)         # header: magic<<32 | size
+    leaq 8(%rdx,%rbx), %r14        # new user pointer
+    testq %r12, %r12
+    jz 3f                          # realloc(NULL, n) == malloc(n)
+    # 只接受本竞技场内 magic 匹配的块，避免读发射器 bump 堆的越界头
+    leaq __sa_realloc_arena(%rip), %rax
+    cmpq %rax, %r12
+    jb 3f
+    leaq __sa_realloc_arena+65536(%rip), %rax
+    cmpq %rax, %r12
+    jae 3f
+    movq -8(%r12), %rax
+    shrq $32, %rax
+    cmpq $0x5a414c4c, %rax
+    jne 3f                         # foreign block: copy nothing
+    movl -8(%r12), %eax            # old size (low 32 bits, zero-extended)
+    cmpq %r13, %rax
+    jbe 2f
+    movq %r13, %rax                # copy min(old, new)
+2:  testq %rax, %rax
+    jz 3f
+    movq %r14, %rdi
+    movq %r12, %rsi
+    movq %rax, %rcx
+    cld
+    rep movsb
+3:  movq %r15, __sa_realloc_off(%rip)
+    movq %r14, %rax
+    jmp 8f
+9:  xorl %eax, %eax                # NULL（sa_std 原生包装层在此 panic(1704)）
+8:  popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    leave
     ret
 
 # ---- 格式化运行时（宿主符号簇 fmt，段 37） ----
