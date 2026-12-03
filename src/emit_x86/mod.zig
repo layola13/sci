@@ -138,6 +138,457 @@ fn splitOperandList(text: []const u8, allocator: std.mem.Allocator) !std.array_l
     return list;
 }
 
+/// Symbolic struct-field offsets from the sa_std `.sal` `#def`s
+/// (e.g. `Vec_ptr = +0`, `Vec_cap = +8`, `Vec_len = +16`). The `.sa`
+/// text keeps these names (`load v+Vec_len`); the numeric form is
+/// only used by record literals (`r+8`). Without this table every
+/// field resolved to offset 0 (the old `catch 0`), so `v+Vec_len`
+/// and `v+Vec_ptr` collided on the same frame slot and a Vec push
+/// overwrote its own data pointer with the length (t100k vec_0_2).
+/// Generated from sa_std `*.sal`; keep in sync when a layout changes.
+const field_offsets = [_]struct { name: []const u8, off: i64 }{
+    .{ .name = "AddrParseError_kind", .off = 0 },
+    .{ .name = "AllocLayout_align", .off = 8 },
+    .{ .name = "AllocLayout_size", .off = 0 },
+    .{ .name = "AnyRef_ptr", .off = 16 },
+    .{ .name = "AnyRef_type_hi", .off = 8 },
+    .{ .name = "AnyRef_type_lo", .off = 0 },
+    .{ .name = "ArcBox_data", .off = 16 },
+    .{ .name = "ArcBox_strong", .off = 0 },
+    .{ .name = "ArcBox_weak", .off = 8 },
+    .{ .name = "AsciiChar_value", .off = 0 },
+    .{ .name = "AssertUnwindSafeU64_value", .off = 0 },
+    .{ .name = "AtomicBool_value", .off = 0 },
+    .{ .name = "AtomicI16_value", .off = 0 },
+    .{ .name = "AtomicI32_value", .off = 0 },
+    .{ .name = "AtomicI64_value", .off = 0 },
+    .{ .name = "AtomicI8_value", .off = 0 },
+    .{ .name = "AtomicIsize_value", .off = 0 },
+    .{ .name = "AtomicOrdering_value", .off = 0 },
+    .{ .name = "AtomicPtr_value", .off = 0 },
+    .{ .name = "AtomicU16_value", .off = 0 },
+    .{ .name = "AtomicU32_value", .off = 0 },
+    .{ .name = "AtomicU64_value", .off = 0 },
+    .{ .name = "AtomicU8_value", .off = 0 },
+    .{ .name = "AtomicUsize_value", .off = 0 },
+    .{ .name = "BTreeMapEntry_key_len", .off = 8 },
+    .{ .name = "BTreeMapEntry_key_ptr", .off = 0 },
+    .{ .name = "BTreeMapEntry_value", .off = 16 },
+    .{ .name = "BTreeMap_cap", .off = 8 },
+    .{ .name = "BTreeMap_entries", .off = 0 },
+    .{ .name = "BTreeMap_len", .off = 16 },
+    .{ .name = "BTreeSet_cap", .off = 8 },
+    .{ .name = "BTreeSet_entries", .off = 0 },
+    .{ .name = "BTreeSet_len", .off = 16 },
+    .{ .name = "BarrierWaitResult_is_leader", .off = 0 },
+    .{ .name = "Barrier_count", .off = 8 },
+    .{ .name = "Barrier_n", .off = 0 },
+    .{ .name = "BinaryHeap_buf", .off = 0 },
+    .{ .name = "BinaryHeap_cap", .off = 8 },
+    .{ .name = "BinaryHeap_len", .off = 16 },
+    .{ .name = "BorrowMut_ptr", .off = 0 },
+    .{ .name = "BorrowRef_ptr", .off = 0 },
+    .{ .name = "BoundU64Ref_ptr", .off = 8 },
+    .{ .name = "BoundU64Ref_tag", .off = 0 },
+    .{ .name = "BoundU64_tag", .off = 0 },
+    .{ .name = "BoundU64_value", .off = 8 },
+    .{ .name = "BoundUsize_tag", .off = 0 },
+    .{ .name = "BoundUsize_value", .off = 8 },
+    .{ .name = "Box_value", .off = 0 },
+    .{ .name = "CellU64_value", .off = 0 },
+    .{ .name = "Cell_value", .off = 0 },
+    .{ .name = "CmpReverseI64_value", .off = 0 },
+    .{ .name = "CmpReverseU64_value", .off = 0 },
+    .{ .name = "Condvar_notify", .off = 8 },
+    .{ .name = "Condvar_waiters", .off = 0 },
+    .{ .name = "ContextBuilder_data", .off = 24 },
+    .{ .name = "ContextBuilder_ext", .off = 16 },
+    .{ .name = "ContextBuilder_local_waker", .off = 8 },
+    .{ .name = "ContextBuilder_waker", .off = 0 },
+    .{ .name = "Context_data", .off = 24 },
+    .{ .name = "Context_ext", .off = 16 },
+    .{ .name = "Context_local_waker", .off = 8 },
+    .{ .name = "Context_waker", .off = 0 },
+    .{ .name = "ControlFlowU64_tag", .off = 0 },
+    .{ .name = "ControlFlowU64_value", .off = 8 },
+    .{ .name = "CowSlice_len", .off = 16 },
+    .{ .name = "CowSlice_ptr", .off = 8 },
+    .{ .name = "CowSlice_tag", .off = 0 },
+    .{ .name = "DecodeUtf16Error_unpaired_surrogate", .off = 0 },
+    .{ .name = "DefaultHasher_state", .off = 0 },
+    .{ .name = "Derive_RESULT", .off = 0 },
+    .{ .name = "Dispatch_payload", .off = 8 },
+    .{ .name = "Dispatch_tag", .off = 0 },
+    .{ .name = "Duration_nanos", .off = 0 },
+    .{ .name = "Dyn_data", .off = 0 },
+    .{ .name = "Dyn_vtable", .off = 8 },
+    .{ .name = "ErrorRef_code", .off = 16 },
+    .{ .name = "ErrorRef_msg_len", .off = 32 },
+    .{ .name = "ErrorRef_msg_ptr", .off = 24 },
+    .{ .name = "ErrorRef_source", .off = 40 },
+    .{ .name = "ErrorRef_type_hi", .off = 8 },
+    .{ .name = "ErrorRef_type_lo", .off = 0 },
+    .{ .name = "Executor_len", .off = 8 },
+    .{ .name = "Executor_tasks", .off = 0 },
+    .{ .name = "FromBytesWithNulError_kind", .off = 0 },
+    .{ .name = "FromBytesWithNulError_position", .off = 8 },
+    .{ .name = "FromUtf16Error_kind", .off = 0 },
+    .{ .name = "FromUtf8Error_bytes", .off = 0 },
+    .{ .name = "FromUtf8Error_error", .off = 24 },
+    .{ .name = "FutureEither_left", .off = 8 },
+    .{ .name = "FutureEither_right", .off = 16 },
+    .{ .name = "FutureEither_side", .off = 0 },
+    .{ .name = "FutureJoin2State_left", .off = 0 },
+    .{ .name = "FutureJoin2State_left_done", .off = 32 },
+    .{ .name = "FutureJoin2State_left_value", .off = 16 },
+    .{ .name = "FutureJoin2State_right", .off = 8 },
+    .{ .name = "FutureJoin2State_right_done", .off = 40 },
+    .{ .name = "FutureJoin2State_right_value", .off = 24 },
+    .{ .name = "FuturePair_left", .off = 0 },
+    .{ .name = "FuturePair_right", .off = 8 },
+    .{ .name = "FuturePollSlot", .off = 0 },
+    .{ .name = "FutureSelect2State_left", .off = 0 },
+    .{ .name = "FutureSelect2State_right", .off = 8 },
+    .{ .name = "FutureSelect2State_winner", .off = 16 },
+    .{ .name = "Future_data", .off = 0 },
+    .{ .name = "Future_vtable", .off = 8 },
+    .{ .name = "GrowVec_len", .off = 8 },
+    .{ .name = "GrowVec_max", .off = 16 },
+    .{ .name = "GrowVec_ptr", .off = 0 },
+    .{ .name = "GrowVec_rsv", .off = 24 },
+    .{ .name = "HashMapSlot_hash", .off = 0 },
+    .{ .name = "HashMapSlot_key", .off = 8 },
+    .{ .name = "HashMapSlot_state", .off = 24 },
+    .{ .name = "HashMapSlot_value", .off = 16 },
+    .{ .name = "HashMap_cap", .off = 8 },
+    .{ .name = "HashMap_len", .off = 16 },
+    .{ .name = "HashMap_seed", .off = 32 },
+    .{ .name = "HashMap_slots", .off = 0 },
+    .{ .name = "HashMap_tombs", .off = 24 },
+    .{ .name = "HashSetSlot_hash", .off = 0 },
+    .{ .name = "HashSetSlot_key", .off = 8 },
+    .{ .name = "HashSetSlot_state", .off = 24 },
+    .{ .name = "HashSetSlot_value", .off = 16 },
+    .{ .name = "HashSet_cap", .off = 8 },
+    .{ .name = "HashSet_len", .off = 16 },
+    .{ .name = "HashSet_slots", .off = 0 },
+    .{ .name = "HashSet_tombs", .off = 24 },
+    .{ .name = "Instant_nanos", .off = 0 },
+    .{ .name = "IntoStringError_cstring", .off = 0 },
+    .{ .name = "IntoStringError_utf8_error", .off = 16 },
+    .{ .name = "IoCursor_len", .off = 8 },
+    .{ .name = "IoCursor_pos", .off = 16 },
+    .{ .name = "IoCursor_ptr", .off = 0 },
+    .{ .name = "IoRepeat_byte", .off = 0 },
+    .{ .name = "IoSliceMut_len", .off = 8 },
+    .{ .name = "IoSliceMut_ptr", .off = 0 },
+    .{ .name = "IoSlice_len", .off = 8 },
+    .{ .name = "IoSlice_ptr", .off = 0 },
+    .{ .name = "IoTake_cursor", .off = 0 },
+    .{ .name = "IoTake_limit", .off = 8 },
+    .{ .name = "Iter_index", .off = 16 },
+    .{ .name = "Iter_len", .off = 8 },
+    .{ .name = "Iter_ptr", .off = 0 },
+    .{ .name = "JoinHandle_handle", .off = 0 },
+    .{ .name = "JoinHandle_result", .off = 8 },
+    .{ .name = "LazyLock_state", .off = 0 },
+    .{ .name = "LazyLock_value", .off = 8 },
+    .{ .name = "LinkedListNode_next", .off = 8 },
+    .{ .name = "LinkedListNode_prev", .off = 0 },
+    .{ .name = "LinkedListNode_value", .off = 16 },
+    .{ .name = "LinkedList_head", .off = 0 },
+    .{ .name = "LinkedList_len", .off = 16 },
+    .{ .name = "LinkedList_tail", .off = 8 },
+    .{ .name = "LocalWaker_data", .off = 0 },
+    .{ .name = "LocalWaker_raw_data", .off = 0 },
+    .{ .name = "LocalWaker_raw_vtable", .off = 8 },
+    .{ .name = "LocalWaker_vtable", .off = 8 },
+    .{ .name = "MAsyncCancelToken_cancelled", .off = 0 },
+    .{ .name = "MAsyncGroup_cancel", .off = 0 },
+    .{ .name = "MAsyncGroup_children", .off = 8 },
+    .{ .name = "MAsyncGroup_completed", .off = 16 },
+    .{ .name = "MAsyncGroup_error", .off = 32 },
+    .{ .name = "MAsyncGroup_failed", .off = 24 },
+    .{ .name = "MAsyncGroup_state", .off = 40 },
+    .{ .name = "MAsyncTask_cancel", .off = 16 },
+    .{ .name = "MAsyncTask_context", .off = 8 },
+    .{ .name = "MAsyncTask_error", .off = 40 },
+    .{ .name = "MAsyncTask_future", .off = 0 },
+    .{ .name = "MAsyncTask_result", .off = 32 },
+    .{ .name = "MAsyncTask_state", .off = 24 },
+    .{ .name = "ManuallyDropU64_value", .off = 0 },
+    .{ .name = "MaybeUninitU64_value", .off = 0 },
+    .{ .name = "MockIo_buf", .off = 0 },
+    .{ .name = "MockIo_cap", .off = 8 },
+    .{ .name = "MockIo_len", .off = 16 },
+    .{ .name = "MockIo_pos", .off = 24 },
+    .{ .name = "MpscList_list", .off = 8 },
+    .{ .name = "MpscList_mutex", .off = 0 },
+    .{ .name = "MpscReceiver_chan", .off = 0 },
+    .{ .name = "MpscSender_chan", .off = 0 },
+    .{ .name = "Mpsc_SLOT_ready", .off = 8 },
+    .{ .name = "Mpsc_SLOT_value", .off = 0 },
+    .{ .name = "Mpsc_cap", .off = 0 },
+    .{ .name = "Mpsc_data", .off = 32 },
+    .{ .name = "Mpsc_head", .off = 8 },
+    .{ .name = "Mpsc_tail", .off = 16 },
+    .{ .name = "MutexGuard_data", .off = 8 },
+    .{ .name = "MutexGuard_mutex", .off = 0 },
+    .{ .name = "Mutex_data", .off = 8 },
+    .{ .name = "Mutex_lock", .off = 0 },
+    .{ .name = "NetIpAddr_payload", .off = 8 },
+    .{ .name = "NetIpAddr_tag", .off = 0 },
+    .{ .name = "NetIpv4Addr_a", .off = 0 },
+    .{ .name = "NetIpv4Addr_b", .off = 1 },
+    .{ .name = "NetIpv4Addr_c", .off = 2 },
+    .{ .name = "NetIpv4Addr_d", .off = 3 },
+    .{ .name = "NetIpv6Addr_s0", .off = 0 },
+    .{ .name = "NetIpv6Addr_s1", .off = 2 },
+    .{ .name = "NetIpv6Addr_s2", .off = 4 },
+    .{ .name = "NetIpv6Addr_s3", .off = 6 },
+    .{ .name = "NetIpv6Addr_s4", .off = 8 },
+    .{ .name = "NetIpv6Addr_s5", .off = 10 },
+    .{ .name = "NetIpv6Addr_s6", .off = 12 },
+    .{ .name = "NetIpv6Addr_s7", .off = 14 },
+    .{ .name = "NetSocketAddrV4_ip", .off = 0 },
+    .{ .name = "NetSocketAddrV4_port", .off = 4 },
+    .{ .name = "NetSocketAddrV6_flowinfo", .off = 20 },
+    .{ .name = "NetSocketAddrV6_ip", .off = 0 },
+    .{ .name = "NetSocketAddrV6_port", .off = 16 },
+    .{ .name = "NetSocketAddrV6_scope_id", .off = 24 },
+    .{ .name = "NetSocketAddr_payload", .off = 8 },
+    .{ .name = "NetSocketAddr_tag", .off = 0 },
+    .{ .name = "NetTcpIncoming_listener", .off = 0 },
+    .{ .name = "NonNull_ptr", .off = 0 },
+    .{ .name = "NonZeroI16_value", .off = 0 },
+    .{ .name = "NonZeroI32_value", .off = 0 },
+    .{ .name = "NonZeroI64_value", .off = 0 },
+    .{ .name = "NonZeroI8_value", .off = 0 },
+    .{ .name = "NonZeroIsize_value", .off = 0 },
+    .{ .name = "NonZeroU16_value", .off = 0 },
+    .{ .name = "NonZeroU32_value", .off = 0 },
+    .{ .name = "NonZeroU64_value", .off = 0 },
+    .{ .name = "NonZeroU8_value", .off = 0 },
+    .{ .name = "NonZeroUsize_value", .off = 0 },
+    .{ .name = "NulError_bytes", .off = 0 },
+    .{ .name = "NulError_position", .off = 24 },
+    .{ .name = "Obj_VTABLE", .off = 0 },
+    .{ .name = "OnceLock_state", .off = 0 },
+    .{ .name = "OnceLock_value", .off = 8 },
+    .{ .name = "OnceState_poisoned", .off = 0 },
+    .{ .name = "OnceState_set_state_to", .off = 4 },
+    .{ .name = "Once_state", .off = 0 },
+    .{ .name = "Once_value", .off = 8 },
+    .{ .name = "OptionPairU64_tag", .off = 0 },
+    .{ .name = "OptionPairU64_value1", .off = 8 },
+    .{ .name = "OptionPairU64_value2", .off = 16 },
+    .{ .name = "Option_tag", .off = 0 },
+    .{ .name = "Option_value", .off = 8 },
+    .{ .name = "PanicLocation_column", .off = 20 },
+    .{ .name = "PanicLocation_file", .off = 0 },
+    .{ .name = "PanicLocation_file_len", .off = 8 },
+    .{ .name = "PanicLocation_file_ptr", .off = 0 },
+    .{ .name = "PanicLocation_line", .off = 16 },
+    .{ .name = "ParseCharError_kind", .off = 0 },
+    .{ .name = "ParseFloatError_kind", .off = 0 },
+    .{ .name = "ParseIntError_code", .off = 0 },
+    .{ .name = "ParseIntError_msg", .off = 8 },
+    .{ .name = "PendingFuture_marker", .off = 0 },
+    .{ .name = "PinMut_ptr", .off = 0 },
+    .{ .name = "Pin_ptr", .off = 0 },
+    .{ .name = "PluginAsyncOp_cancelled", .off = 48 },
+    .{ .name = "PluginAsyncOp_deadline_ms", .off = 40 },
+    .{ .name = "PluginAsyncOp_error", .off = 32 },
+    .{ .name = "PluginAsyncOp_handle", .off = 0 },
+    .{ .name = "PluginAsyncOp_owned", .off = 56 },
+    .{ .name = "PluginAsyncOp_state", .off = 8 },
+    .{ .name = "PluginAsyncOp_status", .off = 16 },
+    .{ .name = "PluginAsyncOp_value", .off = 24 },
+    .{ .name = "PoisonErrorU64_data", .off = 0 },
+    .{ .name = "PollFnFuture_data", .off = 0 },
+    .{ .name = "PollFnFuture_poll_fn", .off = 8 },
+    .{ .name = "PollFnFuture_vtable", .off = 8 },
+    .{ .name = "PollOptionResult_err", .off = 32 },
+    .{ .name = "PollOptionResult_ok", .off = 24 },
+    .{ .name = "PollOptionResult_option_tag", .off = 8 },
+    .{ .name = "PollOptionResult_poll_tag", .off = 0 },
+    .{ .name = "PollOptionResult_result_tag", .off = 16 },
+    .{ .name = "PollResult_err", .off = 24 },
+    .{ .name = "PollResult_ok", .off = 16 },
+    .{ .name = "PollResult_poll_tag", .off = 0 },
+    .{ .name = "PollResult_result_tag", .off = 8 },
+    .{ .name = "Poll_tag", .off = 0 },
+    .{ .name = "Poll_value", .off = 8 },
+    .{ .name = "ProcessExitStatus_code", .off = 0 },
+    .{ .name = "ProcessExitStatus_raw", .off = 4 },
+    .{ .name = "ProcessOutput_status", .off = 0 },
+    .{ .name = "ProcessOutput_stderr", .off = 16 },
+    .{ .name = "ProcessOutput_stdout", .off = 8 },
+    .{ .name = "ProcessStdio_kind", .off = 0 },
+    .{ .name = "RandomState_k0", .off = 0 },
+    .{ .name = "RandomState_k1", .off = 8 },
+    .{ .name = "RangeFromU64_start", .off = 0 },
+    .{ .name = "RangeFromUsize_start", .off = 0 },
+    .{ .name = "RangeInclusiveU64_end", .off = 8 },
+    .{ .name = "RangeInclusiveU64_exhausted", .off = 16 },
+    .{ .name = "RangeInclusiveU64_start", .off = 0 },
+    .{ .name = "RangeInclusiveUsize_end", .off = 8 },
+    .{ .name = "RangeInclusiveUsize_exhausted", .off = 16 },
+    .{ .name = "RangeInclusiveUsize_start", .off = 0 },
+    .{ .name = "RangeToInclusiveU64_end", .off = 0 },
+    .{ .name = "RangeToInclusiveUsize_end", .off = 0 },
+    .{ .name = "RangeToU64_end", .off = 0 },
+    .{ .name = "RangeToUsize_end", .off = 0 },
+    .{ .name = "RangeU64_end", .off = 8 },
+    .{ .name = "RangeU64_start", .off = 0 },
+    .{ .name = "RangeUsize_end", .off = 8 },
+    .{ .name = "RangeUsize_start", .off = 0 },
+    .{ .name = "RawWakerVTable_clone", .off = 0 },
+    .{ .name = "RawWakerVTable_drop", .off = 24 },
+    .{ .name = "RawWakerVTable_wake", .off = 8 },
+    .{ .name = "RawWakerVTable_wake_by_ref", .off = 16 },
+    .{ .name = "RawWaker_data", .off = 0 },
+    .{ .name = "RawWaker_vtable", .off = 8 },
+    .{ .name = "RcBox_data", .off = 16 },
+    .{ .name = "RcBox_strong", .off = 0 },
+    .{ .name = "RcBox_weak", .off = 8 },
+    .{ .name = "ReadyFuture_state", .off = 0 },
+    .{ .name = "ReadyFuture_value", .off = 8 },
+    .{ .name = "RecvTimeoutError_kind", .off = 0 },
+    .{ .name = "RefCellU64_borrows", .off = 8 },
+    .{ .name = "RefCellU64_value", .off = 0 },
+    .{ .name = "RefCell_borrows", .off = 4 },
+    .{ .name = "RefCell_value", .off = 0 },
+    .{ .name = "Result_err", .off = 16 },
+    .{ .name = "Result_ok", .off = 8 },
+    .{ .name = "Result_tag", .off = 0 },
+    .{ .name = "RwLockReadGuard_data", .off = 8 },
+    .{ .name = "RwLockReadGuard_rwlock", .off = 0 },
+    .{ .name = "RwLockWriteGuard_data", .off = 8 },
+    .{ .name = "RwLockWriteGuard_rwlock", .off = 0 },
+    .{ .name = "RwLock_data", .off = 8 },
+    .{ .name = "RwLock_readers", .off = 0 },
+    .{ .name = "RwLock_writing", .off = 4 },
+    .{ .name = "SaFmtBuffer_cap", .off = 16 },
+    .{ .name = "SaFmtBuffer_len", .off = 8 },
+    .{ .name = "SaFmtBuffer_ptr", .off = 0 },
+    .{ .name = "SaFmtOptions_base", .off = 0 },
+    .{ .name = "SaFmtOptions_fill_byte", .off = 16 },
+    .{ .name = "SaFmtOptions_flags", .off = 12 },
+    .{ .name = "SaFmtOptions_min_width", .off = 4 },
+    .{ .name = "SaFmtOptions_precision", .off = 8 },
+    .{ .name = "SaFsMetadata_created_unix_sec", .off = 24 },
+    .{ .name = "SaFsMetadata_kind", .off = 0 },
+    .{ .name = "SaFsMetadata_len", .off = 8 },
+    .{ .name = "SaFsMetadata_modified_unix_sec", .off = 16 },
+    .{ .name = "SaFsMetadata_permissions", .off = 4 },
+    .{ .name = "SaFsPermissions_mode", .off = 0 },
+    .{ .name = "SaFsReadBuffer_cap", .off = 16 },
+    .{ .name = "SaFsReadBuffer_len", .off = 8 },
+    .{ .name = "SaFsReadBuffer_ptr", .off = 0 },
+    .{ .name = "SaIoBuffer_cap", .off = 16 },
+    .{ .name = "SaIoBuffer_len", .off = 8 },
+    .{ .name = "SaIoBuffer_ptr", .off = 0 },
+    .{ .name = "SaNetAddr_family", .off = 0 },
+    .{ .name = "SaNetAddr_host_len", .off = 16 },
+    .{ .name = "SaNetAddr_host_ptr", .off = 8 },
+    .{ .name = "SaNetAddr_port", .off = 4 },
+    .{ .name = "SaNetAddr_scope_id", .off = 24 },
+    .{ .name = "SaNetError_code", .off = 0 },
+    .{ .name = "SaNetError_platform", .off = 4 },
+    .{ .name = "SaNetError_raw", .off = 8 },
+    .{ .name = "SaNetError_status", .off = 12 },
+    .{ .name = "SaNetIov_base", .off = 0 },
+    .{ .name = "SaNetIov_len", .off = 8 },
+    .{ .name = "SaProcessArgv_data", .off = 0 },
+    .{ .name = "SaProcessArgv_len", .off = 8 },
+    .{ .name = "SaRegexGroup_len", .off = 8 },
+    .{ .name = "SaRegexGroup_ptr", .off = 0 },
+    .{ .name = "SaRegexMatch_group_count", .off = 4 },
+    .{ .name = "SaRegexMatch_groups", .off = 8 },
+    .{ .name = "SaRegexMatch_matched", .off = 0 },
+    .{ .name = "SaTermEpollEvent_data", .off = 8 },
+    .{ .name = "SaTermEpollEvent_events", .off = 0 },
+    .{ .name = "SaTermWinsize_col", .off = 2 },
+    .{ .name = "SaTermWinsize_row", .off = 0 },
+    .{ .name = "SaTermWinsize_xpixel", .off = 4 },
+    .{ .name = "SaTermWinsize_ypixel", .off = 6 },
+    .{ .name = "SaturatingI64_value", .off = 0 },
+    .{ .name = "SaturatingU64_value", .off = 0 },
+    .{ .name = "SendErrorU64_value", .off = 0 },
+    .{ .name = "Slice_len", .off = 8 },
+    .{ .name = "Slice_ptr", .off = 0 },
+    .{ .name = "SystemTimeError_duration", .off = 0 },
+    .{ .name = "SystemTime_nanos", .off = 0 },
+    .{ .name = "Task_context", .off = 8 },
+    .{ .name = "Task_future", .off = 0 },
+    .{ .name = "Task_result", .off = 16 },
+    .{ .name = "Task_state", .off = 24 },
+    .{ .name = "Ticket_flags", .off = 7 },
+    .{ .name = "Ticket_op_code", .off = 4 },
+    .{ .name = "Ticket_pad", .off = 20 },
+    .{ .name = "Ticket_payload", .off = 8 },
+    .{ .name = "Ticket_payload_len", .off = 16 },
+    .{ .name = "Ticket_proto", .off = 6 },
+    .{ .name = "Ticket_slot_id", .off = 0 },
+    .{ .name = "TimeDate_day", .off = 19 },
+    .{ .name = "TimeDate_hour", .off = 20 },
+    .{ .name = "TimeDate_millisecond", .off = 24 },
+    .{ .name = "TimeDate_minute", .off = 21 },
+    .{ .name = "TimeDate_month", .off = 18 },
+    .{ .name = "TimeDate_second", .off = 22 },
+    .{ .name = "TimeDate_unix_ms", .off = 0 },
+    .{ .name = "TimeDate_unix_ns", .off = 8 },
+    .{ .name = "TimeDate_year", .off = 16 },
+    .{ .name = "TryFromIntError_code", .off = 0 },
+    .{ .name = "TryFromSliceError_code", .off = 0 },
+    .{ .name = "TryLockErrorU64_data", .off = 8 },
+    .{ .name = "TryLockErrorU64_kind", .off = 0 },
+    .{ .name = "TryLockErrorU64_poison", .off = 8 },
+    .{ .name = "TryRecvError_kind", .off = 0 },
+    .{ .name = "TryReserveErrorKind_kind", .off = 0 },
+    .{ .name = "TryReserveErrorKind_layout", .off = 8 },
+    .{ .name = "TrySendErrorU64_kind", .off = 0 },
+    .{ .name = "TrySendErrorU64_value", .off = 8 },
+    .{ .name = "TypeId_hi", .off = 8 },
+    .{ .name = "TypeId_lo", .off = 0 },
+    .{ .name = "Utf8Error_error_len", .off = 8 },
+    .{ .name = "Utf8Error_valid_up_to", .off = 0 },
+    .{ .name = "VecDeque_buf", .off = 0 },
+    .{ .name = "VecDeque_cap", .off = 8 },
+    .{ .name = "VecDeque_head", .off = 16 },
+    .{ .name = "VecDeque_len", .off = 24 },
+    .{ .name = "Vec_cap", .off = 8 },
+    .{ .name = "Vec_data", .off = 0 },
+    .{ .name = "Vec_len", .off = 16 },
+    .{ .name = "Vec_ptr", .off = 0 },
+    .{ .name = "WakeWakeByRefSlot", .off = 8 },
+    .{ .name = "WakeWakeSlot", .off = 0 },
+    .{ .name = "Wake_data", .off = 0 },
+    .{ .name = "Wake_vtable", .off = 8 },
+    .{ .name = "WakerCloneSlot", .off = 0 },
+    .{ .name = "WakerDropSlot", .off = 24 },
+    .{ .name = "WakerWakeByRefSlot", .off = 16 },
+    .{ .name = "WakerWakeSlot", .off = 8 },
+    .{ .name = "Waker_data", .off = 0 },
+    .{ .name = "Waker_raw_data", .off = 0 },
+    .{ .name = "Waker_raw_vtable", .off = 8 },
+    .{ .name = "Waker_vtable", .off = 8 },
+    .{ .name = "WeakBox_data", .off = 16 },
+    .{ .name = "WeakBox_strong", .off = 0 },
+    .{ .name = "WeakBox_weak", .off = 8 },
+    .{ .name = "WrappingI64_value", .off = 0 },
+    .{ .name = "WrappingU32_value", .off = 0 },
+    .{ .name = "WrappingU64_value", .off = 0 },
+};
+
+fn fieldOffset(name: []const u8) ?i64 {
+    for (field_offsets) |f| {
+        if (std.mem.eql(u8, f.name, name)) return f.off;
+    }
+    return null;
+}
+
 fn parseOperand(tok_in: []const u8) Operand {
     var tok = std.mem.trim(u8, tok_in, " \t");
     // Capability prefixes on call/param operands (ebnf_cn.md:23): ^move and
@@ -148,7 +599,8 @@ fn parseOperand(tok_in: []const u8) Operand {
     if (tok[0] == '&') return .{ .addr = plainName(std.mem.trim(u8, tok[1..], " \t")) };
     if (std.mem.indexOfScalar(u8, tok, '+')) |plus| {
         const name = std.mem.trim(u8, tok[0..plus], " \t");
-        const off = std.fmt.parseInt(i64, std.mem.trim(u8, tok[plus + 1 ..], " \t"), 10) catch 0;
+        const off_text = std.mem.trim(u8, tok[plus + 1 ..], " \t");
+        const off = std.fmt.parseInt(i64, off_text, 10) catch fieldOffset(off_text) orelse 0;
         return .{ .slot = .{ .name = name, .off = off } };
     }
     if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
@@ -618,6 +1070,91 @@ fn emitStackArgs(writer: *std.Io.Writer, func: *Func, args: anytype) !usize {
     return n * 8 + pad;
 }
 
+/// Runtime callees known to return a heap pointer (`-> ^ptr` in sa_std).
+/// A `dest = call @foo(...)` to one of these must join `heap_vars`, or a
+/// later `dest+field` resolves as a stack slot instead of a dereference
+/// (t100k vec_0_2: `v = call @sa_vec_new()` then `v+Vec_len` read the
+/// pointer slot itself as the length and a push overwrote the data
+/// pointer). The table is generated from sa_std `@export ... -> ^ptr`;
+/// the suffix fallback covers constructors added after this list.
+const ptr_returning_calls = [_][]const u8{
+    "sa_binary_heap_into_sorted_vec",
+    "sa_binary_heap_into_vec",
+    "sa_binary_heap_new",
+    "sa_binary_heap_with_capacity",
+    "sa_btree_map_iter_mut_ptrs_vec",
+    "sa_btree_map_iter_vec",
+    "sa_btree_map_keys_set",
+    "sa_btree_map_keys_vec",
+    "sa_btree_map_new",
+    "sa_btree_map_range",
+    "sa_btree_map_range_mut_ptrs_vec",
+    "sa_btree_map_split_off",
+    "sa_btree_map_value_mut_ptrs_vec",
+    "sa_btree_map_values_vec",
+    "sa_btree_map_values_word_vec",
+    "sa_btree_set_difference",
+    "sa_btree_set_intersection",
+    "sa_btree_set_iter_vec",
+    "sa_btree_set_new",
+    "sa_btree_set_range",
+    "sa_btree_set_split_off",
+    "sa_btree_set_symmetric_difference",
+    "sa_btree_set_union",
+    "sa_growvec_extend_from_slice",
+    "sa_growvec_new",
+    "sa_growvec_push",
+    "sa_map_iter_mut_ptrs_vec",
+    "sa_map_iter_vec",
+    "sa_map_keys_vec",
+    "sa_map_new",
+    "sa_map_value_mut_ptrs_vec",
+    "sa_map_values_vec",
+    "sa_map_with_capacity",
+    "sa_map_with_capacity_seed",
+    "sa_map_with_seed",
+    "sa_set_difference",
+    "sa_set_intersection",
+    "sa_set_new",
+    "sa_set_symmetric_difference",
+    "sa_set_union",
+    "sa_set_with_capacity",
+    "sa_vec_append",
+    "sa_vec_deque_new",
+    "sa_vec_deque_with_capacity",
+    "sa_vec_extend",
+    "sa_vec_extend_from_slice",
+    "sa_vec_extend_vec",
+    "sa_vec_new",
+    "sa_vec_push",
+    "sa_vec_push_borrow_ret",
+    "sa_vec_push_unchecked",
+    "sa_vec_reserve",
+    "sa_vec_reserve_grow",
+    "sa_vec_resize",
+    "sa_vec_shrink_to",
+    "sa_vec_shrink_to_fit",
+    "sa_vec_try_split_off",
+    "sa_vec_with_capacity",
+    "sa_vec_with_capacity_nozero",
+};
+
+fn returnsPtr(callee: []const u8) bool {
+    for (ptr_returning_calls) |f| {
+        if (std.mem.eql(u8, f, callee)) return true;
+    }
+    // Constructor family: *_new / *_clone / *_with_capacity and
+    // *_into_vec / *_keys_vec / *_values_vec return fresh heap handles.
+    if (std.mem.endsWith(u8, callee, "_new")) return true;
+    if (std.mem.endsWith(u8, callee, "_clone")) return true;
+    if (std.mem.indexOf(u8, callee, "_with_capacity") != null) return true;
+    if (std.mem.endsWith(u8, callee, "_into_vec")) return true;
+    if (std.mem.endsWith(u8, callee, "_keys_vec")) return true;
+    if (std.mem.endsWith(u8, callee, "_values_vec")) return true;
+    if (std.mem.endsWith(u8, callee, "_iter_vec")) return true;
+    return false;
+}
+
 fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
     const open = std.mem.indexOfScalar(u8, text, '(') orelse return error.BadCall;
     const close = std.mem.lastIndexOfScalar(u8, text, ')') orelse return error.BadCall;
@@ -651,7 +1188,12 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
     }
     try encoder.line(writer, "    call {s}", .{plainName(callee)});
     if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
-    if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+    if (dest) |name| {
+        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+        // A call returning a heap pointer yields a pointer value: later
+        // `name+off` accesses must dereference it, not index the frame slot.
+        if (returnsPtr(callee)) try func.heap_vars.put(name, {});
+    }
 }
 
 fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []const u8) !void {
@@ -1152,6 +1694,9 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 if (value_text.len == 0) return error.BadOp;
                 try evalOperand(writer, func, parseOperand(value_text), "rax");
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                // A pointer copy stays a pointer: `v = tmp` where tmp holds
+                // a heap address must keep `v+off` dereferencing it.
+                if (func.heap_vars.contains(value_text)) try func.heap_vars.put(dest, {});
                 continue;
             }
             const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
@@ -1289,7 +1834,34 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         }
         if (current_name != null and def != null) try def.?.body.append(raw);
     }
+    // Built-in sa_std Vec macros. The `.sa` text keeps `EXPAND VEC_NEW` /
+    // `VEC_PUSH` / `VEC_FREE` but the [MACRO] definitions live in sa_std
+    // (collections/vec/vec.sa, reached via `@import`), which this backend
+    // does not resolve — so an unexpanded EXPAND was silently skipped by
+    // emitFunction (`expandDest != null` → continue), leaving the dest
+    // uninitialized and the Vec code reading garbage (t100k vec_0_2:
+    // `v = call @sa_vec_new()` never ran, `v+Vec_ptr` read a stack
+    // address). Pre-seed the three macros the .sa actually uses, but only
+    // when the source EXPANDs them: adding any macro flips emitSourceEx
+    // into expandMacros, which swallows everything after an unterminated
+    // [MACRO] block (the `%`-register test has one). An explicit [MACRO]
+    // in the source still wins (addBuiltinMacro skips existing names).
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_NEW") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_NEW", &[_][]const u8{"%out_vec"}, &[_][]const u8{"    %out_vec = call @sa_vec_new()"});
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_PUSH") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
     return macros;
+}
+
+fn addBuiltinMacro(allocator: std.mem.Allocator, macros: *std.StringHashMap(MacroDef), name: []const u8, params: []const []const u8, body: []const []const u8) !void {
+    if (macros.contains(name)) return;
+    var ps = std.array_list.Managed([]const u8).init(allocator);
+    for (params) |p| try ps.append(p);
+    var bs = std.array_list.Managed([]const u8).init(allocator);
+    for (body) |b| try bs.append(b);
+    try macros.put(name, .{ .params = ps, .body = bs });
 }
 
 fn replaceWord(allocator: std.mem.Allocator, line: []const u8, from: []const u8, to: []const u8) ![]const u8 {
