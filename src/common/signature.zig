@@ -141,6 +141,14 @@ pub fn parsePrimType(text: []const u8) ParseError!PrimType {
         .{ .name = "ptr", .ty = .ptr },
         .{ .name = "blob_handle", .ty = .blob_handle },
         .{ .name = "v128", .ty = .v128 },
+        // DEF-CSVSOCK (psa-csvsock, Muse DM 30734): csv/socket
+        // flattening rejected bare `string`/`bool` parameters with
+        // UnsupportedType (trap 1004). SA strings are pointers and
+        // bools are i1, so accept them as aliases: string -> ptr,
+        // bool -> i1. This keeps the flattener from refusing
+        // signatures that name these types directly.
+        .{ .name = "string", .ty = .ptr },
+        .{ .name = "bool", .ty = .i1 },
     }) |item| {
         if (std.mem.eql(u8, trimmed, item.name)) return item.ty;
     }
@@ -976,4 +984,13 @@ test "verifier-bfull: nominal wrapper type in param and return positions" {
     try std.testing.expectError(ParseError.UnsupportedType, parseFunctionHeader(std.testing.allocator, "@bad(x: Fd(i33)) -> i32:", 13, 0, .normal));
     try std.testing.expectError(ParseError.UnsupportedType, parseFunctionHeader(std.testing.allocator, "@bad(x: 9Fd(i32)) -> i32:", 14, 0, .normal));
     try std.testing.expectError(ParseError.InvalidFunctionSig, parseFunctionHeader(std.testing.allocator, "@bad(x: Fd(i32)) -> i32", 15, 0, .normal));
+}
+
+test "csvsock: string and bool parse as ptr and i1 aliases" {
+    try std.testing.expectEqual(PrimType.ptr, try parsePrimType("string"));
+    try std.testing.expectEqual(PrimType.i1, try parsePrimType("bool"));
+    var sig = try parseFunctionHeader(std.testing.allocator, "@bad_token(s: string, b: bool) -> i32:", 16, 0, .normal);
+    defer sig.deinit(std.testing.allocator);
+    try std.testing.expectEqual(PrimType.ptr, sig.params[0].ty);
+    try std.testing.expectEqual(PrimType.i1, sig.params[1].ty);
 }
