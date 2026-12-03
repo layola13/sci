@@ -557,7 +557,10 @@ pub fn executeBuildAsm(
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const source = sio.cwd().readFileAlloc(a, source_path, 16 * 1024 * 1024) catch |err| {
+    // Generated corpora can be tens of MB (e.g. 100k functions ~44 MB); 16 MB
+    // was an arbitrary cap that rejected valid input. Use a generous 1 GB ceiling.
+    const max_source_bytes: usize = 1024 * 1024 * 1024;
+    const source = sio.cwd().readFileAlloc(a, source_path, max_source_bytes) catch |err| {
         try stderr.print("error: cannot read {s}: {s}\n", .{ source_path, @errorName(err) });
         return 1;
     };

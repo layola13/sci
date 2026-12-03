@@ -2,6 +2,10 @@ const std = @import("std");
 const sio = @import("src/sa_io.zig");
 const emit_x86 = @import("src/emit_x86/mod.zig");
 
+// Generated corpora can be tens of MB (e.g. 100k functions ~44 MB); 16 MB was
+// an arbitrary cap that rejected valid input. Use a generous 1 GB ceiling.
+const max_source_bytes: usize = 1024 * 1024 * 1024;
+
 pub fn main(init: std.process.Init) void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena.deinit();
@@ -29,7 +33,7 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(1);
     }
     const input = argv.items[input_idx];
-    const source = sio.cwd().readFileAlloc(allocator, input, 16 * 1024 * 1024) catch |err| {
+    const source = sio.cwd().readFileAlloc(allocator, input, max_source_bytes) catch |err| {
         std.debug.print("read {s}: {s}\n", .{ input, @errorName(err) });
         std.process.exit(1);
     };
