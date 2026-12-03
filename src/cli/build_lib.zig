@@ -429,6 +429,10 @@ pub fn lowerSlaUnitViaFrontend(allocator: std.mem.Allocator, source_path: []cons
     defer plugin_runtime.deinit();
     plugin_runtime.suppress_legacy_frontend_notice = true;
     const frontend = plugin_runtime.languageFrontendForExtension(".sla") orelse {
+        if (plugin_runtime.blockedLanguageFrontendReasonForExtension(".sla")) |reason| {
+            try stderr.print("error[SA-LANGUAGE-FRONTEND]: language frontend for .sla files is installed but blocked:\n{s}\n", .{reason});
+            return error.LanguageFrontendMissing;
+        }
         try stderr.print("error[SA-LANGUAGE-FRONTEND]: no installed language frontend owns .sla files; cannot build a library from an SLA source\n", .{});
         return error.LanguageFrontendMissing;
     };

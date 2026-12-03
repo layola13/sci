@@ -257,8 +257,15 @@ pub fn routeLanguageFrontend(
         // brace (DEF-SCI-HOST-BUILDEXE-GOCHAN-FORBIDDEN). The host can
         // only meaningfully consume .sa/.sab directly; anything else
         // reaching the flattener is a routing failure, not SA syntax.
-        // (An installed frontend is visible only in dev mode
-        // SA_PLUGIN_DEV=1; without it the extension is unowned too.)
+        // (An installed frontend can be present but refused by the
+        // runtime policy gate -- e.g. a dev install, or a formal install
+        // without sandbox enforcement -- in which case the loader records
+        // the refusal in diagnostics; report that reason instead of
+        // claiming no frontend is installed.)
+        if (plugin_runtime.blockedLanguageFrontendReasonForExtension(ext)) |reason| {
+            try stderr.print("error[SA-LANGUAGE-FRONTEND]: language frontend for {s} files is installed but blocked:\n{s}\n", .{ ext, reason });
+            return .{ .handled = 1 };
+        }
         try stderr.print("error[SA-LANGUAGE-FRONTEND]: no installed language frontend owns {s} files; install a language frontend plugin for {s} sources (dev mode: SA_PLUGIN_DEV=1) or pass a .sa source\n", .{ ext, ext });
         return .{ .handled = 1 };
     };

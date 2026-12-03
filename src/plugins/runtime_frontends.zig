@@ -58,6 +58,28 @@ pub fn languageFrontendForExtensionImpl(self: *const Runtime, ext: []const u8) ?
     return null;
 }
 
+/// When no loaded frontend owns `ext`, report the real reason instead of
+/// "no installed frontend": an installed language plugin may have been
+/// refused at load time by the runtime policy gate (dev install,
+/// missing/unconfirmed permissions.lock, sandbox not enforced). The
+/// refusal is recorded in `diagnostics` by the loader; match it back to
+/// the extension through the refused directory's own manifest so the
+/// caller prints the denial (with its [SA-PLUGIN-*] code and remedy)
+/// instead of telling the user to install a plugin that is already
+/// installed. Returns a reason borrowed from the runtime diagnostics.
+pub fn blockedLanguageFrontendReasonForExtensionImpl(self: *const Runtime, ext: []const u8) ?[]const u8 {
+    for (self.diagnostics.items) |*diagnostic| {
+        if (!std.mem.startsWith(u8, diagnostic.reason, "privileged plugin ")) continue;
+        var manifest = parseSapManifest(self.allocator, diagnostic.path) catch continue;
+        defer manifest.deinit(self.allocator);
+        if (manifest.kind != .language) continue;
+        for (manifest.language_extensions) |owned| {
+            if (std.mem.eql(u8, owned, ext)) return diagnostic.reason;
+        }
+    }
+    return null;
+}
+
 pub fn languageFrontendInfosImpl(
     self: *const Runtime,
     allocator: std.mem.Allocator,

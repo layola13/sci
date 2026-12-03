@@ -301,6 +301,14 @@ pub const Runtime = struct {
         return runtime_frontends.languageFrontendForExtensionImpl(self, ext);
     }
 
+    /// When no loaded frontend owns `ext`, the reason an installed
+    /// language plugin was refused at load time (runtime policy gate),
+    /// or null when no installed plugin claiming `ext` was refused.
+    /// The returned slice borrows from the runtime diagnostics.
+    pub fn blockedLanguageFrontendReasonForExtension(self: *const Runtime, ext: []const u8) ?[]const u8 {
+        return runtime_frontends.blockedLanguageFrontendReasonForExtensionImpl(self, ext);
+    }
+
     /// Borrowed view of one registered language frontend: its plugin
     /// name and the file extensions it owns. Slices borrow from the
     /// runtime and stay valid while it is alive.
