@@ -1,0 +1,12 @@
+// LET-3 (SA2): `let` with memory_addr RHS forms (identity erasure).
+// Expected exit code: 9.
+@main() -> i32:
+L_ENTRY:
+    let slot = stack_alloc 16
+    store slot+0, 5 as i64
+    let eight = 8
+    let tmp_6 = ptr_add slot, eight
+    store tmp_6+0, 9 as i64
+    !tmp_6
+    let v = load slot+8 as i64
+    return v

@@ -1136,3 +1136,60 @@ TYPE          := 'ptr' | 'u64' | 'u8' | 'u16' | 'u32' | 'i32' | 'i64'
 
 `EXPAND` 宏调用（1,526 行）按 §9 铁规继续不碰；`let`/`const` 属第 20/21 段，
 本段不碰。覆盖率的分子只按 §51 的覆盖决策计，绝不为凑数把 §52 的项放宽。
+
+# 第 20 段：let 声明标记（R2185 放行）
+
+## 53. 放行边界与铁规
+
+R2185 放行 `let` 的理由只有一条：它是**纯擦除型声明标记**——展开器在声明位
+消费该关键字，把剩余字节原样交给既有通路，不产生任何 SA 里没有的东西。铁规：
+
+1. 零新语义：不加类型推导、不加可变性区分（`mut` 一类）、不改作用域规则。
+2. 目标形态唯一：行首 `let name = <表达式或既有 RHS 形态>`；展开结果与
+   **去掉 `let` 后的现行展开逐字节相同**（含缩进、尾随空白、生成临时名、
+   phase-2 auto-!）。
+3. 本段只做 `let`；`const` 留第 21 段。`EXPAND`（§9）、R1/R5 边界一概不碰。
+4. 带类型注记的 `let`（`let name: ty = ...`）：在 SA2 既有改写件与语料中
+   **零实据**，按"没有就响亮拒绝并登记"处理，不凭想象加（见 §56）。
+
+## 54. 实证形态普查（语料与既有改写件）
+
+- 语料现行声明写法是裸赋值 `x = ...`。对 `experiments/sa2/**/*.sa2`（95 份）
+  与 `/home/ctyun/sa2-probe`、`/home/ctyun/sa_all/sla` 的 `.sa/.sa2` 做
+  `(^|[^A-Za-z0-9_])let([^A-Za-z0-9_]|$)` 普查：**0 行** `let` 声明。
+- 带类型注记的 `let name: ty = ...`：**0 条**实据。
+- 唯一含 `let` 的字节出现在 rosetta demo 的字符串字面量 `utf8:"let"` 里，
+  不是声明，不构成放行依据。
+- 结论：`let` 是新增的可写形态，不是对既有语料的解锁；覆盖率涨幅应为 0，
+  不得把它算进 §44 的分子。
+
+## 55. 形态表与展开映射
+
+| 形态 | 例 | 展开结果 | 语义 |
+|---|---|---|---|
+| 行首声明 + 表达式 RHS | `let x = 1 + 2 * 3` | 与 `x = 1 + 2 * 3` 的现行展开逐字节相同 | 擦除 |
+| 行首声明 + call RHS | `let x = call @f(1)` | 与裸赋值相同（含既有临时 lowering） | 擦除 |
+| 行首声明 + memory_addr RHS | `let x = load p+0 as i64` / `ptr_add` / `stack_alloc` | 与 §51 的裸赋值身份路径相同 | 擦除 |
+| 块内声明 + phase-2 auto-! | `if c { let p = alloc 8; return v }` | 与 `p = alloc 8` 同形，作用域退出 `!p` 不变 | 擦除 |
+
+实现：`src/sa2/expand.zig` 的 `isLetKeywordAt` / `deLetLine` 在 `parseBlock`
+声明位消费 `let`，只删关键字与其后空白；`containsLetToken` 对非声明位的
+`let` 词元响亮报错（注释、字符串字面量不算）。其余全部走既有
+`expandAssignment` / `parseExpression` / `.raw` 通路。
+`expander_version` 由 `sa2-expand-v2` 升到 `sa2-expand-v3`。
+
+## 56. 边界 / 响亮拒绝登记台账
+
+| 类别 | 形态 | 处置 |
+|---|---|---|
+| 非声明位 | 表达式中间 `x = let y = 1` | `error.LetNotDecl`，展开失败 |
+| 非声明位 | 条件里 `if let c {` / `while let c {` | `error.LetNotDecl` |
+| 缺名 | `let = 1` / 裸 `let` | `error.LetMissingName` |
+| 缺 `=` | `let x 1` / `let x == 1` | `error.LetMissingEq` |
+| 缺值 | `let x =` | `error.LetMissingValue` |
+| 未放行：类型注记 | `let x: i64 = 1`（零实据，见 §54） | `error.LetTypedAnnotation` |
+| 未放行：可变性 | `let mut x = 1` | `error.LetMutNotReleased` |
+| 未触碰 | `const`、类型推导、作用域规则变化、R1/R5、`EXPAND` | 本段不做，留第 21 段/既有铁规 |
+
+注意：注释与字符串里的 `let` 不是词元边界，不触发拒绝；这条是误报防护，
+不是放行新形态。
