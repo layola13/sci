@@ -1,0 +1,12 @@
+// C05-SA2-SUGAR: same semantics as c05_struct_field.sa2, construction
+// expressed with the segment-24 struct literal sugar. Expected exit code: 7.
+struct P { x: i64, y: i64 }
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 3, y: 4 }
+    x = load p+0 as i64
+    y = load p+8 as i64
+    x2 = x + y
+    store p+0, x2 as i64
+    r = load p+0 as i64
+    return r

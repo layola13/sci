@@ -1321,3 +1321,119 @@ D0–D6 在脚本 docstring，数字见 `RESULT-SA2-SEG22.md`）：
 2,225 行（5.298 pt）；接收者核心读写 620/965 = 64.25% 可判、35.75% 不可判，
 含 `VEC_CLONE` 源则 56.01% / 43.99%。**本节只登记计数口径，不构成任何语法
 放行决定**；string / Vec 是否成糖仍待 R2185 复议裁决。
+
+---
+
+# 第 24 段：struct 字面量初始化糖（用户 2026-12-03 放行）
+
+## 61. 定位、铁规与「先量后做」的缺口登记
+
+仍是**纯文本语法糖**：`.sa2` 进、`.sa` 出，编译器零改动。只做纯结构下降：
+把 struct 字面量展开回 `experiments/sa2/compare/c05_struct_field.sa2` 今天
+手写的**栈记录 + 逐字段偏移 store** 形态，展开后交给既有 `sa check` / `sa run`。
+无类型推导、无闭包、无字符串糖、无新语义、不跑全量扫描、不动展开器之外的管线。
+
+**先量后做的如实说明（缺口）**：现行 SA2 **没有** struct 声明面。
+第 20/21 段普查的 111 份 `.sa2` 与 `/home/ctyun/sa2-probe` 语料里 `struct`
+声明为 **0 条**；唯一的 struct 声明出现在配对比较用的 `c05_struct_field.sla`
+（`struct P { x: i32, y: i32 }`，SLA 语法），那不是 SA2 的输入面。
+因此本段必须先引入一个**最小声明形态**才能让展开器「从可见声明解析字段名与偏移」；
+它不是对既有语料的解锁，覆盖率涨幅按零计（见 §65）。
+
+不静默猜偏移：字段名 → 偏移**只**来自本 `.sa2` 文件内、在字面量之前可见的
+struct 声明；查不到声明或查不到字段一律带行号响亮拒绝（§64）。
+
+## 62. 选定语法与形态理由
+
+声明（文件作用域或块作用域，声明位、可单行可多行）：
+
+```
+struct NAME { field: TYPE, field2: TYPE }
+struct NAME {
+    field: TYPE,
+    field2: TYPE,
+}
+```
+
+- `NAME` / `field` 为 SA 标识符；字段用逗号分隔，允许尾逗号。
+- `TYPE` **只**允许 `i64` 或**此前已声明**的 struct 名。其他类型（含 SLA 侧
+  写过的 `i32`、`ptr`、`u64`、浮点等）一律 `error.StructFieldTypeUnsupported` /
+  `error.StructFieldTypeUndeclared`，不猜宽度、不做类型推导。
+- 同作用域重复声明同名字 → `error.StructRedefinition`；同声明内重复字段 →
+  `error.StructDuplicateField`。声明行**不输出任何字节**，不进 phase-2 的
+  `decls` / `eligible`，auto-`!` 完全不变。
+
+**为什么 slot 固定 8 字节、`TYPE` 只放 `i64`**：c05 手写 SA2 的实证形态是
+`p = stack_alloc 16` + `store p+0, 3 as i64` + `store p+8, 4 as i64`，即每个
+字段占 8 字节、`as i64`、偏移 `8*i`。SA 寄存器是 64 位标量，没有类型推导就
+没有依据为 `i32` 等类型另行选 4 字节槽；选唯一已验证的槽宽是本段「零新语义、
+不静默猜」的必要条件。SLA 编译器实际按 4 字节布局发射 c05（见 `c05.gen.sa`
+的 `store tmp_0+0/4 ... as i32`），本糖对齐的是**SA2 手写侧的形状**，不是
+SLA 的布局；两者同语义、退出码一致，这一差异在 RESULT 中如实登记。
+
+字面量（**单行**，只许出现在赋值右值）：
+
+```
+let p = P { x: 3, y: 4 }
+p = P { x: 3, y: 4 }                      // 裸赋值同形
+o = O { n: call @f() + 1, h: I { a: 5 } } // 嵌套 + 表达式 + call
+```
+
+字段值可以是整字面量、标识符、第 3/5/6/19 期已有表达式（含 call、三元、
+`memory_addr`），或 struct 类型字段上的**嵌套字面量**。值上可写可选的
+`as i64`（被擦除，store 自带槽类型）；写其他 `as T` 即类型不符。
+多行字面量、字面量出现在赋值右值以外的任何位置都不放行（§64）。
+
+## 63. 下降规则、求值顺序与缺字段裁定
+
+设 `struct P { f0: T0, f1: T1, ... }`，共 `n` 字段，槽大小 `size = 8*n`：
+
+1. 先发 `<indent><base> = stack_alloc <size>`（`<base>` 是赋值的左值；
+   嵌套时是确定性临时名 `__sa2_sr_N`）。声明本身不产生字节。
+2. 按**声明顺序**遍历字段 `fi`，偏移 `8*i`：
+   - 字段给出：标量 `i64` 字段走既有 `parseExpression` / `evalExpr` 路径降低值，
+     生成 `__sa2_e_N` 中间行，然后发 `store <base>+<off>, <operand> as i64`；
+     struct 类型字段递归下降整个嵌套字面量（先分配内层槽并按内层声明顺序
+     store），再发 `store <base>+<off>, <inner> as ptr`（槽里放的是记录地址）。
+   - 字段未给出：见下条。
+3. **求值顺序钉死为声明顺序，不是字面量的书写顺序**。例如
+   `P { y: call @f(), x: 1 + 2 }` 先算 `x` 的 `add` 并存 `+0`，再算 `y` 的
+   `call` 并存 `+8`。嵌套字面量的全部分配与 store 在其外层字段轮到时立即
+   生成，位于外层该字段的 store 之前。临时名与表达式层共用确定性计数器，
+   同样输入必得同样输出；全部生成行不参与 phase-2 auto-`!`。
+
+**缺字段裁定：许缺省，但只能确定性全零填充**。未写出的字段不是「靠
+`stack_alloc` 碰巧为零」，而是显式发一条 `store <base>+8*i, 0 as i64`
+（struct 类型字段同理用 `0 as ptr`），位置在其声明顺序对应的槽上。
+理由：SA 不承诺栈槽初值，静默依赖内存状态就是不确定的语义；显式零 store
+把缺省行为变成可逐字节检查的文本，同时让「未知字段/重复字段」仍走响亮拒绝，
+不把拼写错误伪装成缺省。
+
+## 64. 响亮拒绝台账（均带 `.sa2` 源行号）
+
+| 形态 | 错误 |
+|---|---|
+| 声明字段类型不是 `i64` / 已声明 struct | `error.StructFieldTypeUnsupported` / `StructFieldTypeUndeclared` |
+| 声明内重复字段 / 同作用域重复声明 | `StructDuplicateField` / `StructRedefinition` |
+| 字面量字段名不在声明里 | `StructUnknownField` |
+| 字面量重复字段 | `StructLiteralDuplicateField` |
+| 字段值与声明类型不符：`as T (T≠i64)`、字符串、标量字段塞 struct 字面量、struct 字段塞标量或别的 struct | `StructFieldTypeMismatch` |
+| 字面量引用未声明类型 | `StructUndeclaredType` |
+| 字面量出现在条件、call 实参、三元臂、混合表达式、多行等下降不了的上下文 | `StructLiteralBadContext` / `StructLiteralMalformed` |
+| `struct` 出现在非声明位 | `StructNotDecl` |
+| 字面量字段值触发既有浮点/三元/表达式边界 | 既有错误原样上报，不放宽 |
+
+注释与字符串里的 `struct`、字面量文本不做词法触发；`let` / `const` 的既有
+规则照旧（const 整词替换先于字面量解析，故 const 名不要与字段名同名）。
+
+## 65. 边界与验收口径
+
+- 本段只加「声明 + 字面量」这一对形态；**字段访问糖（`p.x`）不在本段范围**。
+  因此 c05 重写版仍手写 `load p+0/p+8` 与写回，作者行只能降到构造段
+  3 → 1 行；整文件行数与 SLA 6 行的差距按实登记，不靠偷加别的糖凑数。
+- 无 struct 字面量的既有 `.sa2` 必须与展开前**逐字节相同**：旧展开器
+  （`b7c8af2d`，v4）与新展开器（v5）全语料对照，含旧 accept / 八期 /
+  harden / memaddr / 比较语料。
+- `expander_version` 由 `sa2-expand-v4` 升到 `sa2-expand-v5`（缓存键失效）。
+- 覆盖率梯子：struct 声明与字面量在 41,998 自有行的探底语料里为 0 行实据，
+  **不得计入** §44 的分子；复跑数字应与第 23 段持平并如实报数。

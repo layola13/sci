@@ -1,0 +1,17 @@
+// STRUCT-2 (SA2): nested literal; fields are written out of declaration
+// order to pin evaluation order (h before n). Expected exit code: 11.
+struct Inner { a: i64 }
+struct Outer { h: Inner, n: i64 }
+
+@f() -> i64:
+L_ENTRY:
+    return 5
+
+@main() -> i32:
+L_ENTRY:
+    let o = Outer { n: call @f() + 1, h: Inner { a: 2 + 3 } }
+    x = load o+0 as ptr
+    a = load x+0 as i64
+    n = load o+8 as i64
+    r = a + n
+    return r

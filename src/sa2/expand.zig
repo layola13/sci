@@ -99,6 +99,10 @@ const Ctx = struct {
     tern_counter: usize = 0, // deterministic label allocator for phase 4
     // Segment 21: one const scope per parseBlock (index 0 = file scope).
     const_scopes: std.ArrayListUnmanaged(ConstScope) = .empty,
+    // Segment 24: one struct table per parseBlock (same shadowing rule as
+    // const). A declaration is visible only after its line, to its own block
+    // and nested blocks.
+    struct_scopes: std.ArrayListUnmanaged(StructScope) = .empty,
 };
 
 // ---- Segment 21: `const` literal constants -------------------------------
@@ -1441,6 +1445,452 @@ fn constErrorMessage(err: anyerror) []const u8 {
     };
 }
 
+// ---- Segment 24: struct declarations and struct literals -----------------
+//
+// A struct declaration is a zero-byte-emission, declaration-position table
+// entry. A struct literal in an assignment RHS lowers to the exact shape the
+// c05 handwritten SA2 uses: `stack_alloc <8*n>` plus one `store` per field at
+// offset 8*i. No new instruction, no type inference, no runtime support.
+// See SA2-DESIGN.md §61-64.
+//
+// Field types are deliberately limited to `i64` and previously declared
+// struct names: an 8-byte slot is the only shape c05 proves, and a guessed
+// width for any other type would be a silent semantic change.
+
+const struct_slot_size: usize = 8;
+
+const StructField = struct {
+    name: []const u8,
+    type_name: []const u8,
+    offset: usize,
+};
+
+const StructDecl = struct {
+    name: []const u8,
+    fields: []StructField,
+    size: usize,
+};
+
+const StructScope = struct {
+    decls: std.ArrayListUnmanaged(StructDecl) = .empty,
+};
+
+fn isStructKeywordAt(t: []const u8) bool {
+    if (!std.mem.startsWith(u8, t, "struct")) return false;
+    return t.len == 6 or t[6] == ' ' or t[6] == '\t';
+}
+
+/// Whole-word `struct` outside declaration position (quote/comment aware).
+fn containsStructToken(s: []const u8) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < s.len) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < s.len and s[i + 1] == '/') break;
+        if (!in_string and i + 6 <= s.len and std.mem.eql(u8, s[i .. i + 6], "struct")) {
+            const before_ok = i == 0 or
+                !(std.ascii.isAlphanumeric(s[i - 1]) or s[i - 1] == '_' or s[i - 1] == '@');
+            const after_ok = i + 6 == s.len or
+                !(std.ascii.isAlphanumeric(s[i + 6]) or s[i + 6] == '_');
+            if (before_ok and after_ok) return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Innermost-scope-first lookup; a nested block sees outer declarations, and
+/// same-name declarations in an inner block shadow (SA2's usual name rule).
+fn lookupStruct(ctx: *const Ctx, name: []const u8) ?*const StructDecl {
+    var si = ctx.struct_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const es = ctx.struct_scopes.items[si].decls.items;
+        var ei = es.len;
+        while (ei > 0) {
+            ei -= 1;
+            if (std.mem.eql(u8, es[ei].name, name)) return &es[ei];
+        }
+    }
+    return null;
+}
+
+fn isOwnStructError(err: anyerror) bool {
+    return switch (err) {
+        error.StructMissingName, error.StructMalformed, error.StructFieldTypeUnsupported,
+        error.StructFieldTypeUndeclared, error.StructDuplicateField, error.StructLiteralDuplicateField,
+        error.StructRedefinition, error.StructUndeclaredType, error.StructUnknownField, error.StructFieldTypeMismatch,
+        error.StructLiteralBadContext, error.StructLiteralMalformed, error.StructNotDecl => true,
+        else => false,
+    };
+}
+
+fn structErrorMessage(err: anyerror) []const u8 {
+    return switch (err) {
+        error.StructMissingName => "struct declaration missing name (expected `struct NAME { ... }`)",
+        error.StructMalformed => "malformed struct declaration or literal (SA2-DESIGN.md §61-64)",
+        error.StructFieldTypeUnsupported => "struct field type not released: only `i64` and already-declared struct names form an 8-byte slot (SA2-DESIGN.md §62)",
+        error.StructFieldTypeUndeclared => "struct field type must be `i64` or an already-declared struct name",
+        error.StructDuplicateField => "duplicate field in struct declaration",
+        error.StructLiteralDuplicateField => "duplicate field in struct literal",
+        error.StructRedefinition => "struct redefined in the same scope",
+        error.StructUndeclaredType => "struct literal names an undeclared type (SA2-DESIGN.md §63)",
+        error.StructUnknownField => "struct literal has a field not in the declaration (SA2-DESIGN.md §63)",
+        error.StructFieldTypeMismatch => "struct literal field value does not match its declared type (SA2-DESIGN.md §63)",
+        error.StructLiteralBadContext => "struct literal is only allowed as an assignment RHS (SA2-DESIGN.md §63)",
+        error.StructLiteralMalformed => "malformed struct literal (expected `NAME { field: value, ... }` on one line)",
+        error.StructNotDecl => "struct is only allowed as a declaration at line start (SA2-DESIGN.md §61)",
+        else => "struct boundary (SA2-DESIGN.md §61-64)",
+    };
+}
+
+fn structWordEnd(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len and (std.ascii.isAlphanumeric(s[i]) or s[i] == '_')) i += 1;
+    return i;
+}
+
+fn skipStructSpace(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len and (s[i] == ' ' or s[i] == '\t')) i += 1;
+    return i;
+}
+
+/// Index of the `}` matching the `{` at `open`, ignoring braces in strings.
+/// Nested literals are handled by depth counting; null means unbalanced.
+fn findStructClose(s: []const u8, open: usize) ?usize {
+    var depth: usize = 0;
+    var in_string = false;
+    var i = open;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (in_string) continue;
+        if (c == '{') {
+            depth += 1;
+        } else if (c == '}') {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
+    }
+    return null;
+}
+
+/// Split a comma-separated field list (declaration body or literal body).
+/// Commas inside nested `{}` / `()` / strings do not split a field.
+fn nextStructComma(s: []const u8, from: usize) ?usize {
+    var depth: usize = 0;
+    var in_string = false;
+    var i = from;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (in_string) continue;
+        switch (c) {
+            '{', '(', '[' => depth += 1,
+            '}', ')', ']' => {
+                if (depth > 0) depth -= 1;
+            },
+            ',' => if (depth == 0) return i,
+            else => {},
+        }
+    }
+    return null;
+}
+
+/// Colon separating `name: value` at top level. The first such colon is the
+/// separator; a later `:` may belong to a ternary field value.
+fn structFieldColon(s: []const u8) ?usize {
+    var depth: usize = 0;
+    var in_string = false;
+    for (s, 0..) |c, i| {
+        if (c == '"' and (i == 0 or s[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (in_string) continue;
+        switch (c) {
+            '{', '(', '[' => depth += 1,
+            '}', ')', ']' => {
+                if (depth > 0) depth -= 1;
+            },
+            ':' => if (depth == 0) return i,
+            else => {},
+        }
+    }
+    return null;
+}
+
+fn parseStructDeclFields(
+    allocator: std.mem.Allocator,
+    ctx: *const Ctx,
+    body: []const u8,
+) ![]StructField {
+    var fields = std.array_list.Managed(StructField).init(allocator);
+    var from: usize = 0;
+    while (true) {
+        const comma = nextStructComma(body, from);
+        const end = comma orelse body.len;
+        const seg = trim(body[from..end]);
+        if (seg.len != 0) {
+            const colon = structFieldColon(seg) orelse return error.StructMalformed;
+            const name = trim(seg[0..colon]);
+            const type_name = trim(seg[colon + 1 ..]);
+            if (!isIdentifier(name) or !isIdentifier(type_name)) return error.StructMalformed;
+            if (!std.mem.eql(u8, type_name, "i64") and lookupStruct(ctx, type_name) == null) {
+                if (std.mem.eql(u8, type_name, "ptr") or std.mem.eql(u8, type_name, "i32") or
+                    std.mem.eql(u8, type_name, "u64") or std.mem.eql(u8, type_name, "u8"))
+                    return error.StructFieldTypeUnsupported;
+                return error.StructFieldTypeUndeclared;
+            }
+            for (fields.items) |f| {
+                if (std.mem.eql(u8, f.name, name)) return error.StructDuplicateField;
+            }
+            try fields.append(.{
+                .name = name,
+                .type_name = type_name,
+                .offset = fields.items.len * struct_slot_size,
+            });
+        }
+        if (comma == null) break;
+        from = comma.? + 1;
+    }
+    return try fields.toOwnedSlice();
+}
+
+/// Consume `struct NAME { ... }` (single-line or one-field-per-line) at
+/// declaration position. `idx` finishes on the closing line; the caller
+/// advances past it. The declaration emits no bytes.
+fn parseStructDecl(
+    allocator: std.mem.Allocator,
+    lines: []const []const u8,
+    idx: *usize,
+    ctx: *Ctx,
+) !void {
+    const t = trim(lines[idx.*]);
+    var p = skipStructSpace(t, 6);
+    const name_end = structWordEnd(t, p);
+    if (name_end == p) return error.StructMissingName;
+    const name = t[p..name_end];
+    if (!isIdentifier(name)) return error.StructMissingName;
+    p = skipStructSpace(t, name_end);
+    if (p >= t.len or t[p] != '{') return error.StructMalformed;
+    p += 1;
+
+    var body = std.array_list.Managed(u8).init(allocator);
+    try body.appendSlice(t[p..]);
+    while (true) {
+        // Field types are identifiers only, so the first `}` closes the
+        // declaration body; a nested `{` here is a malformed declaration.
+        if (std.mem.indexOfScalar(u8, body.items, '}')) |close| {
+            body.shrinkRetainingCapacity(close);
+            break;
+        }
+        idx.* += 1;
+        if (idx.* >= lines.len) return error.StructMalformed;
+        try body.append(' ');
+        try body.appendSlice(trim(lines[idx.*]));
+    }
+
+    const fields = try parseStructDeclFields(allocator, ctx, body.items);
+    const decl = StructDecl{
+        .name = name,
+        .fields = fields,
+        .size = fields.len * struct_slot_size,
+    };
+    if (ctx.struct_scopes.items.len == 0) return error.StructMalformed;
+    const scope = &ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1];
+    for (scope.decls.items) |old| {
+        if (std.mem.eql(u8, old.name, decl.name)) return error.StructRedefinition;
+    }
+    try scope.decls.append(allocator, decl);
+}
+
+/// The head of a struct literal: `NAME {`, with the body's end index.
+const StructLiteralHead = struct {
+    type_name: []const u8,
+    body_start: usize,
+    close: usize,
+};
+
+fn parseStructLiteralHead(s: []const u8) ?StructLiteralHead {
+    const t = trim(s);
+    if (t.len == 0 or !(std.ascii.isAlphabetic(t[0]) or t[0] == '_')) return null;
+    const name_end = structWordEnd(t, 0);
+    const p = skipStructSpace(t, name_end);
+    if (p >= t.len or t[p] != '{') return null;
+    const close = findStructClose(t, p) orelse return null;
+    return .{ .type_name = t[0..name_end], .body_start = p + 1, .close = close };
+}
+
+const SuppliedField = struct { name: []const u8, value: []const u8 };
+
+fn parseSuppliedFields(allocator: std.mem.Allocator, body: []const u8) ![]SuppliedField {
+    var fields = std.array_list.Managed(SuppliedField).init(allocator);
+    var from: usize = 0;
+    while (true) {
+        const comma = nextStructComma(body, from);
+        const end = comma orelse body.len;
+        const seg = trim(body[from..end]);
+        if (seg.len != 0) {
+            const colon = structFieldColon(seg) orelse return error.StructLiteralMalformed;
+            const name = trim(seg[0..colon]);
+            const value = trim(seg[colon + 1 ..]);
+            if (!isIdentifier(name) or value.len == 0) return error.StructLiteralMalformed;
+            for (fields.items) |f| if (std.mem.eql(u8, f.name, name)) return error.StructLiteralDuplicateField;
+            try fields.append(.{ .name = name, .value = value });
+        }
+        if (comma == null) break;
+        from = comma.? + 1;
+    }
+    return try fields.toOwnedSlice();
+}
+
+fn newStructRecordName(allocator: std.mem.Allocator, ctx: *Ctx) ![]const u8 {
+    return freshName(allocator, ctx, "__sa2_sr_");
+}
+
+/// Lower a scalar field value to an operand, reusing the phase-3/4/5/6
+/// expression machinery. `as i64` is accepted and erased (the store already
+/// carries the slot type); any other `as T`, a string, or a struct literal in
+/// a scalar slot is a loud type mismatch. No type inference is performed.
+fn lowerStructScalarValue(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    value: []const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) ![]const u8 {
+    var v = trim(value);
+    if (std.mem.indexOf(u8, v, " as ")) |as_pos| {
+        const ty = trim(v[as_pos + 4 ..]);
+        if (!isIdentifier(ty) or !std.mem.eql(u8, ty, "i64")) return error.StructFieldTypeMismatch;
+        v = trim(v[0..as_pos]);
+    }
+    if (v.len == 0 or std.mem.indexOfScalar(u8, v, '"') != null) return error.StructFieldTypeMismatch;
+    if (parseStructLiteralHead(v) != null) return error.StructFieldTypeMismatch;
+
+    var expr: ?*Expr = try parseExpression(allocator, v);
+    if (expr == null) {
+        var p = ExprParser{ .allocator = allocator, .src = v };
+        const e = p.parseExpr() catch return error.StructFieldTypeMismatch;
+        if (p.next() != .eof) return error.StructFieldTypeMismatch;
+        expr = e;
+    }
+    var buf = std.array_list.Managed(u8).init(allocator);
+    const operand = try evalExpr(&buf, allocator, expr.?, indent, ctx);
+    try out.appendSlice(buf.items);
+    return operand;
+}
+
+/// Lower `NAME { f: v, ... }` into `base = stack_alloc <size>` plus one store
+/// per declared field, in DECLARATION order. Absent fields get an explicit
+/// deterministic zero store; nested literals are lowered at their field's
+/// turn, before the store that uses them.
+fn lowerStructLiteral(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    rhs: []const u8,
+    indent: []const u8,
+    base_name: []const u8,
+    ctx: *Ctx,
+) !void {
+    const head = parseStructLiteralHead(rhs) orelse return error.StructLiteralMalformed;
+    const decl = lookupStruct(ctx, head.type_name) orelse return error.StructUndeclaredType;
+    const tail = trim(rhs[head.close + 1 ..]);
+    if (tail.len != 0 and !std.mem.startsWith(u8, tail, "//")) return error.StructLiteralMalformed;
+
+    const supplied = try parseSuppliedFields(allocator, rhs[head.body_start..head.close]);
+    // An extra field is never silently dropped: field names are matched
+    // against the declaration, not assigned by position (§63).
+    for (supplied) |sf| {
+        var known = false;
+        for (decl.fields) |field| {
+            if (std.mem.eql(u8, field.name, sf.name)) {
+                known = true;
+                break;
+            }
+        }
+        if (!known) return error.StructUnknownField;
+    }
+    try appendLine(out, allocator, "{s}{s} = stack_alloc {d}", .{ indent, base_name, decl.size });
+    for (decl.fields) |field| {
+        var operand: []const u8 = "0";
+        var store_ty: []const u8 = "i64";
+        for (supplied) |sf| {
+            if (std.mem.eql(u8, sf.name, field.name)) {
+                if (std.mem.eql(u8, field.type_name, "i64")) {
+                    operand = try lowerStructScalarValue(allocator, out, sf.value, indent, ctx);
+                } else {
+                    const nested = parseStructLiteralHead(sf.value) orelse return error.StructFieldTypeMismatch;
+                    if (!std.mem.eql(u8, nested.type_name, field.type_name)) return error.StructFieldTypeMismatch;
+                    const nested_tail = trim(sf.value[nested.close + 1 ..]);
+                    if (nested_tail.len != 0 and !std.mem.startsWith(u8, nested_tail, "//"))
+                        return error.StructLiteralMalformed;
+                    const inner = try newStructRecordName(allocator, ctx);
+                    try lowerStructLiteral(allocator, out, sf.value, indent, inner, ctx);
+                    operand = inner;
+                    store_ty = "ptr";
+                }
+                break;
+            }
+        }
+        try appendLine(out, allocator, "{s}store {s}+{d}, {s} as {s}", .{
+            indent, base_name, field.offset, operand, store_ty,
+        });
+    }
+}
+
+/// Plain assignment with an identifier LHS; used to spot literal RHS.
+fn assignmentLiteralRhs(t: []const u8) ?struct { name: []const u8, rhs: []const u8 } {
+    const eq = std.mem.indexOfScalar(u8, t, '=') orelse return null;
+    if (eq == 0 or t[eq - 1] == '=' or t[eq - 1] == '!' or
+        t[eq - 1] == '<' or t[eq - 1] == '>') return null;
+    const name = trim(t[0..eq]);
+    if (!isIdentifier(name)) return null;
+    return .{ .name = name, .rhs = trim(t[eq + 1 ..]) };
+}
+
+/// Scan for a declared struct type followed by `{` outside strings/comments.
+/// `allowed_at` is the byte offset of the one literal that is a recognised
+/// assignment RHS; every other occurrence is a bad context.
+fn hasBadStructLiteral(line: []const u8, ctx: *const Ctx) bool {
+    var i: usize = 0;
+    var in_string = false;
+    while (i < line.len) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            i += 1;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (!in_string and (std.ascii.isAlphabetic(c) or c == '_')) {
+            const start = i;
+            const end = structWordEnd(line, i);
+            if (lookupStruct(ctx, line[start..end]) != null) {
+                const p = skipStructSpace(line, end);
+                if (p < line.len and line[p] == '{') return true;
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 /// Count `{` / `}` outside strings and `//` comments, for the future-decl
 /// pre-scan only. This is a lexical guard, not a parser: nested blocks are
 /// skipped so a block-local const never enters the enclosing scope's table.
@@ -1676,6 +2126,12 @@ fn parseBlock(
     defer {
         _ = ctx.const_scopes.pop();
     }
+    // Segment 24: same block scoping for struct declarations. A struct
+    // declared in a block is visible there and in nested blocks only.
+    try ctx.struct_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.struct_scopes.pop();
+    }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
     while (idx.* < lines.len) {
@@ -1721,11 +2177,53 @@ fn parseBlock(
             return fail(ctx, line_no, "const is only allowed as a declaration at line start (SA2-DESIGN.md §57)", error.ConstNotDecl);
         }
 
+        // Segment 24: a `struct NAME { ... }` declaration emits nothing. It
+        // registers field names and their 8-byte slot offsets for literals.
+        if (isStructKeywordAt(t_eff)) {
+            parseStructDecl(allocator, lines, idx, ctx) catch |err| {
+                return fail(ctx, line_no, structErrorMessage(err), err);
+            };
+            idx.* += 1; // parseStructDecl stops on the declaration/closing line
+            continue;
+        } else if (containsStructToken(t_eff)) {
+            return fail(ctx, line_no, structErrorMessage(error.StructNotDecl), error.StructNotDecl);
+        }
+
         if (hasAnyConst(ctx) and !std.mem.startsWith(u8, t_eff, "@const")) {
             effective_line = substituteConsts(allocator, ctx, effective_line) catch |err| {
                 return fail(ctx, line_no, constErrorMessage(err), err);
             };
             t = trim(effective_line);
+        }
+
+        // Segment 24: a struct literal is only legal as a plain assignment
+        // RHS — the only context that can descend to allocation + stores.
+        // Everything else (condition, call argument, ternary arm, mixed
+        // expression, ...) is a loud boundary. This runs before the if/loop
+        // recognisers so `if P { ... }` is rejected as a literal context,
+        // not mis-parsed as a malformed structured block.
+        const t_struct = trim(effective_line);
+        if (assignmentLiteralRhs(t_struct)) |asn| {
+            if (parseStructLiteralHead(asn.rhs) != null) {
+                var snippet = std.array_list.Managed(u8).init(allocator);
+                lowerStructLiteral(allocator, &snippet, asn.rhs, leadingWhitespace(effective_line), asn.name, ctx) catch |err| {
+                    if (isOwnStructError(err))
+                        return fail(ctx, line_no, structErrorMessage(err), err);
+                    if (err == error.BadTernary)
+                        return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
+                    return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
+                };
+                var sit = std.mem.splitScalar(u8, snippet.items, '\n');
+                while (sit.next()) |gl| {
+                    if (gl.len == 0) continue;
+                    try nodes.append(.{ .generated = gl });
+                }
+                idx.* += 1;
+                continue;
+            }
+        }
+        if (hasBadStructLiteral(t_struct, ctx)) {
+            return fail(ctx, line_no, structErrorMessage(error.StructLiteralBadContext), error.StructLiteralBadContext);
         }
 
         if (loopKeywordPrefix(t)) |prefix_len| {
@@ -2076,7 +2574,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v4";
+pub const expander_version = "sa2-expand-v5";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -3502,4 +4000,186 @@ test "segment21: const boundaries are loud" {
         defer arena.deinit();
         try std.testing.expectError(c.err, expandForTest(arena.allocator(), c.src));
     }
+}
+
+// ---- segment 24: struct declaration + literal -----------------------------
+
+test "segment24: literal lowers to the handwritten c05 stack-record shape" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: 3, y: 4 }\n");
+    try std.testing.expectEqualStrings(
+        "    p = stack_alloc 16\n" ++
+        "    store p+0, 3 as i64\n" ++
+        "    store p+8, 4 as i64\n" ++
+        "\n", got);
+}
+
+test "segment24: explicit let form lowers identically to the bare assignment" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const decl = "struct P { x: i64, y: i64 }\n";
+    const bare = try expandForTest(arena.allocator(), decl ++ "    p = P { x: 3, y: 4 }\n");
+    const let_ = try expandForTest(arena.allocator(), decl ++ "    let p = P { x: 3, y: 4 }\n");
+    try std.testing.expectEqualStrings(bare, let_);
+}
+
+test "segment24: field evaluation follows declaration order, not written order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { y: call @f(), x: (1 + 2) }\n");
+    const add = std.mem.indexOf(u8, got, "    __sa2_e_0 = add 1, 2\n").?;
+    const px = std.mem.indexOf(u8, got, "    store p+0, __sa2_e_0 as i64\n").?;
+    const call = std.mem.indexOf(u8, got, "    __sa2_e_1 = call @f()\n").?;
+    const py = std.mem.indexOf(u8, got, "    store p+8, __sa2_e_1 as i64\n").?;
+    try std.testing.expect(add < px and px < call and call < py);
+}
+
+test "segment24: missing fields get explicit deterministic zero stores" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64, y: i64, z: i64 }\n" ++
+        "    p = P { z: 9 }\n");
+    try std.testing.expectEqualStrings(
+        "    p = stack_alloc 24\n" ++
+        "    store p+0, 0 as i64\n" ++
+        "    store p+8, 0 as i64\n" ++
+        "    store p+16, 9 as i64\n" ++
+        "\n", got);
+}
+
+test "segment24: nested literal lowers at its field's turn with a ptr store" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct I { a: i64 }\n" ++
+        "struct O { h: I, n: i64 }\n" ++
+        "    o = O { n: 7, h: I { a: 2 + 3 } }\n");
+    const inner_alloc = std.mem.indexOf(u8, got, "    __sa2_sr_0 = stack_alloc 8\n").?;
+    const inner_store = std.mem.indexOf(u8, got, "    store __sa2_sr_0+0, __sa2_e_1 as i64\n").?;
+    const outer_ptr = std.mem.indexOf(u8, got, "    store o+0, __sa2_sr_0 as ptr\n").?;
+    const outer_scalar = std.mem.indexOf(u8, got, "    store o+8, 7 as i64\n").?;
+    try std.testing.expect(inner_alloc < inner_store and inner_store < outer_ptr and outer_ptr < outer_scalar);
+}
+
+test "segment24: expression and call field values reuse the existing temp path" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: (a + 1) * 2, y: call @f() }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = add a, 1\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_1 = mul __sa2_e_0, 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_2 = call @f()\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store p+8, __sa2_e_2 as i64\n") != null);
+}
+
+test "segment24: `as i64` on a field value is erased, other casts are rejected" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: 7 as i64 }\n");
+    try std.testing.expectEqualStrings(
+        "    p = stack_alloc 8\n" ++
+        "    store p+0, 7 as i64\n" ++
+        "\n", got);
+    try std.testing.expectError(error.StructFieldTypeMismatch, expandForTest(arena.allocator(),
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: 7 as i32 }\n"));
+}
+
+test "segment24: unknown and duplicate literal fields are loud" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.StructUnknownField, expandForTest(a,
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: 1, z: 2 }\n"));
+    try std.testing.expectError(error.StructLiteralDuplicateField, expandForTest(a,
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: 1, x: 2 }\n"));
+    try std.testing.expectError(error.StructDuplicateField, expandForTest(a,
+        "struct P { x: i64, x: i64 }\n"));
+}
+
+test "segment24: declared field types are enforced without inference" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Only the 8-byte slot type is released at declaration time.
+    try std.testing.expectError(error.StructFieldTypeUnsupported, expandForTest(a,
+        "struct P { x: i32 }\n"));
+    // A struct-typed field only takes a literal of exactly that struct.
+    try std.testing.expectError(error.StructFieldTypeMismatch, expandForTest(a,
+        "struct I { a: i64 }\n" ++
+        "struct O { h: I }\n" ++
+        "    o = O { h: 1 }\n"));
+    try std.testing.expectError(error.StructFieldTypeMismatch, expandForTest(a,
+        "struct I { a: i64 }\n" ++
+        "struct J { b: i64 }\n" ++
+        "struct O { h: I }\n" ++
+        "    o = O { h: J { b: 1 } }\n"));
+    // A scalar field cannot take a struct literal or a string.
+    try std.testing.expectError(error.StructFieldTypeMismatch, expandForTest(a,
+        "struct I { a: i64 }\n" ++
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: I { a: 1 } }\n"));
+}
+
+test "segment24: literals outside assignment RHS are loud boundaries" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const decl = "struct P { x: i64 }\n";
+    try std.testing.expectError(error.StructLiteralBadContext, expandForTest(a,
+        decl ++ "if P {\n    return 0\n}\n"));
+    try std.testing.expectError(error.StructLiteralBadContext, expandForTest(a,
+        decl ++ "    y = call @f(P { x: 1 })\n"));
+    try std.testing.expectError(error.StructLiteralMalformed, expandForTest(a,
+        decl ++ "    y = P { x: 1 } + 2\n"));
+    try std.testing.expectError(error.StructUndeclaredType, expandForTest(a,
+        "    y = Q { x: 1 }\n"));
+}
+
+test "segment24: declarations are block-scoped; outer names survive the block" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64 }\n" ++
+        "if c {\n" ++
+        "    struct P { y: i64, z: i64 }\n" ++
+        "    p = P { y: 1 }\n" ++
+        "}\n" ++
+        "    q = P { x: 2 }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    p = stack_alloc 16\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    q = stack_alloc 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store q+0, 2 as i64\n") != null);
+}
+
+test "segment24: struct keywords in comments and strings are not syntax" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src = "// struct P { x: i64 }\n" ++
+        "    // p = P { x: 1 }\n" ++
+        "    s = \"struct P { x: 1 }\"\n";
+    const got = try expandForTest(arena.allocator(), src);
+    try std.testing.expectEqualStrings(src ++ "\n", got);
+}
+
+test "segment24: lowering is deterministic across repeated expansions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: call @f(), y: (1 + 2) }\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
 }

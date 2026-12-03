@@ -1,0 +1,11 @@
+// STRUCT-4 (SA2): omitted field gets a deterministic explicit zero store.
+// Expected exit code: 7.
+struct P { x: i64, y: i64 }
+
+@main() -> i32:
+L_ENTRY:
+    let p = P { y: 7 }
+    x = load p+0 as i64
+    y = load p+8 as i64
+    r = x + y
+    return r
