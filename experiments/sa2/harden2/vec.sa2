@@ -31,6 +31,7 @@
 @import "vec.sal"
 
 @export sa_vec_new() -> ^ptr:
+L_ENTRY:
     vec = alloc Vec_SIZE
     store vec+Vec_ptr, 0 as ptr
     store vec+Vec_cap, 0 as u64
@@ -1419,6 +1420,7 @@ L_ENTRY:
 @extern sa_mem_free(^ptr: ptr) -> void
 
 @export sa_vec_free(^vec: ptr) -> void:
+L_ENTRY:
     inner_ptr = take vec+Vec_ptr
     call @sa_mem_free(^inner_ptr)
     call @sa_mem_free(^vec)
