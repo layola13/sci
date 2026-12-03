@@ -182,3 +182,39 @@ fn main() -> i32 {
 3. **cell 内 stdlib 寻址**：minim 的 `@import "sa_std/io/print.sai"` 在 cell 内初版报 `Import Error: failed to expand @import SLA sources: error.AccessDenied`——插件的祖先目录搜索走到 `/media/vdb/sci`（符号链接 → `/content/sa_all/sci`，cell 内 `ls` 该路径报 `Permission denied`，而 `ls /content/` 本身正常），EACCES 被解析器直接向上传播，未继续试下一候选（`plugin_imports.zig` 的 `resolveSaStdImportFromBase`）。绕法：把 `sci/sa_std` 实拷到本目录 `sa_std/`（`cp -a`，与源 `diff -rq` 相同，7.3M），搜索在矩阵层即命中，cell 内 build-exe 随即 rc=0。这是插件仓的解析器行为，不属 sci 本次簇，不修。
 4. **锁只记装机时刻的实测值**：见 `sandbox_probe.zig` 头注释；运行时复测是将来工作。
 5. **未推**：`4f383e51` 与本报告归档提交均为本地提交，未推、无远端分支。`tests/.sla-cache/`（312K，测试缓存）未入提交。`sa-truthful` 与 `sa-fixed` 均只存本目录。
+
+## 13）新一轮：现 HEAD 二进制（sa-truthful）的 minim + 环境矩阵（2026-12-04 07:11-07:20 CST）
+
+任务来源：muse 中继 id 31267（31260 验收通过入账后下一件）：sa build-exe 对 .sla 分发失效，minim + 环境矩阵先行定层。背景：§1-5 矩阵用 11 月 30 日旧二进制（md5 `dab59cef…`）；§9 回归用 sa-fixed（仅 829aa3a7）；§12 验收用 sa-truthful（829aa3a7 + 4f383e51）但只跑了 4 格验收。本轮用现 HEAD 二进制把矩阵重跑一遍，确认失效在两次改动后的当前形态。只做 minim + 矩阵定层，不动代码、不动门、不动锁、不动插件。
+
+二进制身份：`sa-truthful`，117,299,597 B，md5 `de2718e8780d4965b5a3969fb66372cd`，`--version` 为 `sa 0.1.11-优化`；含 `sandbox_probe` 串 8 处与 `is installed but blocked` 串；sci 树 HEAD `4376d8c2`，工作树干净（除未跟踪 `tests/.sla-cache/`）。如实记：sa-truthful 是 04:49 由与 4f383e51 内容相同的未提交树编出，本轮未重编——重编会覆盖 `zig-out/bin/sa` 内 11 月 30 日旧二进制（acc4 对照用），故以串 + 行为双重认定其含两次改动。见 `n00-identity.txt`。
+
+minim：沿用 `hello_minim.sla`（85 B，5 行，`@import "sa_std/io/print.sai"` + `println("hi")`）。
+
+矩阵（n 系列；cell 外为普通宿主、无 enforcement；PATH 一律前置 `/home/ctyun/.local/zig-0.17.1`；HOME 一律绝对路径；单格 `timeout 600`；脚本 `n-matrix.sh`、`n-matrix-cell.sh`；每格原文见 `nNN.{build_exe,check,run}.{out,err,rc}`）：
+
+| 格 | 条件 | 结果 |
+|---|---|---|
+| n01 | HOME=/root（dev 装机），无 dev，build-exe | rc=1，改报 `[SA-PLUGIN-DEV-INSTALL-IN-FORMAL-MODE]` 全文及两条补救 |
+| n02 | 同 n01，SA_PLUGIN_DEV=1 | **rc=0**，编译成功；运行 rc=0，输出 `hi`；产物 `n02-hello` 14,787,592 B，md5 `280513bb3cf06bc0b3d607a564c3de24` |
+| n03 | HOME=plhome（Zig 8683a96d，dev 装机），无 dev | rc=1，与 n01 逐字相同的 DEV-INSTALL 报错 |
+| n04 | 同 n03，SA_PLUGIN_DEV=1 | **rc=0**，运行输出 `hi` |
+| n05 | HOME=rusthome（Rust cdylib，dev 装机），无 dev | rc=1，与 n01 逐字相同的 DEV-INSTALL 报错 |
+| n06 | 同 n05，SA_PLUGIN_DEV=1 | rc=1，`error[SA-PLUGIN]: plugin sla failed with failed`（与 cell06/10 相同，Rust pipeline 已知局限） |
+| n07 | HOME=freshhome（无插件），无 dev | rc=1，**原文不变**（仍为 `no installed language frontend owns .sla files`，对照格） |
+| n08 | HOME=freshhome2（正式装机，锁 `sandbox_enforced=false`），无 dev | rc=1，改报 `[SA-PLUGIN-SANDBOX-NOT-ENFORCED]` 全文及两条补救（与 acc2 相同） |
+| n09 | HOME=freshhome4（正式装机，锁 `sandbox_enforced=true`，系 cell 内铸成），**cell 外**普通宿主，无 dev | **rc=0**，编译成功；运行 rc=0，输出 `hi`；产物 md5 与 n02 相同（`280513bb…`）。**cell 铸的锁拿到普通宿主上仍分发** |
+| n10 | HOME=freshhome2，无 dev，check + run | rc=1，两者均报 SANDBOX-NOT-ENFORCED 全文（check/run 与 build-exe 同形，见 §6） |
+| n11 | HOME=freshhome4，无 dev，check | rc=0，`Successfully parsed and verified syntax and types`（分发接通确认） |
+| n12 | HOME=freshhome4，无 dev，**cell 内**（enf-run.sh，stderr 有 `filter: 137 instructions, 66 denied syscalls`，确为 enforcement 宿主） | **rc=0**，运行输出 `hi`（acc1 不重装复现，产物 14,787,592 B） |
+| n13 | HOME=freshhome3（正式装机，锁 `sandbox_enforced=false`），**cell 内**，无 dev | rc=1，仍报 `[SA-PLUGIN-SANDBOX-NOT-ENFORCED]` 全文。**运行时宿主有 enforcement 也救不了旧锁** |
+
+定层结论（现 HEAD）：
+
+1. **失效层未变，判定条件已钉死**：分发与否完全由锁内容（`dev_install` / `sandbox_enforced`）+ `SA_PLUGIN_DEV` 决定；策略门只读锁（装机时刻实测值），不读运行时宿主的 enforcement 状态。旧矩阵的三类报错（DEV-INSTALL / SANDBOX-NOT-ENFORCED / 无插件原文）在新二进制下逐格复现，无新报错形态、无回归。
+2. **新证据（a）——锁可携**：n09 证明 A_lock_truthful 的直接后果：一次在 enforcement cell 内的正式装机把 `sandbox_enforced=true` 写进锁后，该 HOME 拿到普通宿主上仍能分发 .sla（rc=0、运行 hi）。装机是 enforcement 检查点，运行时不复测。
+3. **新证据（b）——旧锁不被运行时拯救**：n13 证明反方向：普通宿主上铸的锁（`false`）即使拿到 enforcement cell 内仍不分发，需在 cell 内重装才行。两点合起来说明门读的是锁、不是活宿主。
+4. 两点都直接来自 §12 已记录的设计（锁只记装机时刻值，运行时复测是将来工作），不是新缺陷；但它们把 §11.1 待决问题的取舍面说具体了：接受现状 = 锁可携（一次 cell 装机、处处可用）且旧锁需重装；若要求运行时复测或锁与宿主绑定，则是另一次改动，需 muse 定夺。本轮不动门、不动锁、不动插件、不新立修复线。
+5. 其余与旧矩阵一致：dev 装机三处均报 DEV-INSTALL 真因；Rust 插件仍为 pipeline Failed 已知局限；空 HOME 对照格原文不变；zig 在 PATH 时链接层全通（§10 的环境问题本轮未复现）。
+
+产物：`n00-identity.txt`、`n-matrix.sh`、`n-matrix-cell.sh`、`n01`..`n13/` 各格日志与产物（`n02/n04/n09/n12-hello` 可运行，输出 `hi`）。sci 树无改动；本报告归档见 `sci/docs/sa-build-exe-REPORT.md`（本节提交，分支 `build-exe-sla-distrib`，本地提交未推）。
