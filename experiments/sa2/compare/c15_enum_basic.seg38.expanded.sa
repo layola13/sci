@@ -1,0 +1,13 @@
+// Segment 38 positive 1: i64 payload, tag (variant index) and payload read.
+// Expected exit code: 7 (payload 6 + Square tag 1).
+@main() -> i32:
+L_ENTRY:
+    v = stack_alloc 16
+    store v+0, 1 as i64
+    store v+8, 6 as i64
+    t = load v+0 as i64
+    s = load v+8 as i64
+    __sa2_e_0 = add s, t
+    r = __sa2_e_0
+    return r
+

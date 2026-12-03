@@ -1,0 +1,13 @@
+// Segment 38 positive 3: narrow variant on a wide enum gets deterministic zero slots.
+// Expected exit code: 36 (payload 36 + Circle tag 0).
+enum Shape {
+    Circle(r: i64),
+    Square(s: i64, p: ptr),
+}
+@main() -> i32:
+L_ENTRY:
+    v = Shape.Circle(36)
+    t = v.tag
+    r = v.r
+    out = r + t
+    return out
