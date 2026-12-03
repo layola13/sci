@@ -4,8 +4,11 @@
 实现只改 `experiments/asm_exp/link_model.py::RUNTIME_STUB`（→ `sa_std_runtime.o`），
 与上一段补 HOST 符号同一位置，不新开模块、不改发射器、不改 `.sa` 语义。
 发射器为 asm-host 分支 `asm_emit_cli.zig` 以 `-O ReleaseFast` 重建的
-`/tmp/asm_emit_host`（无 `.zig`/`.c` 源文件新于该二进制）；全部 `ms` 为单次
-墙钟计时，含 emit+as+ld。
+`/tmp/asm_emit_host`（mtime `2026-12-03 18:42:48`，对应本段基点 `8d585ec1`
+的发射器状态）。注意：本段验证完成后，工作区出现**另一会话未提交的**
+`src/emit_x86/mod.zig` 改动（mtime `23:14`，修 pointer 形参/槽位降级，
+即卡点 A 方向）；该二进制早于这份改动，故本段所有读数与 §5 根因均为
+**改动前**口径，且该改动未纳入本段提交。全部 `ms` 为单次墙钟计时，含 emit+as+ld。
 
 ## 1. 动手前的证据核对（`RESULT-ASM-SYMBOLS.md` 卡点 B）
 
