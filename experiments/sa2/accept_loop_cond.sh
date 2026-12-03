@@ -105,6 +105,8 @@ mapfile -t corpus < <(
             -not -path "$HERE/examples/buffer_index/*" \
             -not -path "$HERE/compare/c03_for_sum.seg33.sugar.sa2" \
             -not -path "$HERE/compare/c09_memaddr.seg33.sugar.sa2" \
+            -not -path "$HERE/examples/import_call/*" \
+            -not -path "$HERE/examples/fnptr_call/*" \
             -not -path "$HERE/examples/call/*" \
             -not -path "$HERE/compare/c07_call.seg31.sugar.sa2" \
             -not -path "$HERE/examples/sa_block/*" \

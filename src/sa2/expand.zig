@@ -61,6 +61,16 @@
 //! (declared in this source and not a variable name) — every other surface is
 //! a loud, line-numbered boundary. See SA2-DESIGN.md §92-96.
 //!
+//! Phase 12 (segment 36) widens the segment-31 call sugar to two more
+//! provable callee classes. A function declared in a `.sai` interface imported
+//! by this source may be called as `name(args)` when its signature is complete;
+//! it lowers to the byte-identical hand-written `call @name(args)`. A name
+//! provably bound to a function pointer (a `: fnptr` parameter, a whole-RHS
+//! copy of one, or a vtable slot loaded from an `@const ... = vtable` binding)
+//! lowers to `call_indirect name(args)`. Everything else is a loud,
+//! line-numbered, name-bearing boundary. `@sa:` verbatim blocks are untouched.
+//! See SA2-DESIGN.md §112-116.
+//!
 //! Phase 11 (segment 33) adds fixed-length buffer declarations and index
 //! access: `buf NAME TYPE LEN` binds a source-declared buffer and lowers to
 //! `stack_alloc` plus deterministic per-slot zero stores; the explicit `raw`
@@ -165,6 +175,29 @@ const FuncSig = struct {
     returns_unit: bool,
 };
 
+// ---- Segment 36: imported signatures and provable fnptr bindings ---------
+//
+// Imported `.sai` declarations are collected by the caller (CLI / import
+// hook) and handed to `expandSourceWithImports`; `expandSource` keeps the
+// original no-file-I/O contract with an empty import set. A declaration only
+// counts as a callable signature when `@extern name(params) -> ret` is fully
+// spelled out; an incomplete declaration is remembered by name so that a
+// call to it is rejected loudly instead of being guessed at.
+const ImportSig = struct {
+    name: []const u8,
+    returns_unit: bool,
+    complete: bool,
+};
+
+/// One function-local fnptr table, reset at every function header and pushed
+/// for every nested block exactly like the string-binding table. `vtable`
+/// holds names bound to `&<vtable const>`; `fnptr` holds provable function
+/// pointer bindings (parameters, copies, and vtable slot loads).
+const FnptrScope = struct {
+    fnptr: std.ArrayListUnmanaged([]const u8) = .empty,
+    vtable: std.ArrayListUnmanaged([]const u8) = .empty,
+};
+
 const Ctx = struct {
     line_no: usize = 0,
     msg: []const u8 = "",
@@ -201,6 +234,14 @@ const Ctx = struct {
     // declares and binds NAME immediately; index access is legal only for a
     // name bound here. No type inference, no bounds checks.
     buf_scopes: std.ArrayListUnmanaged(BufScope) = .empty,
+    // Segment 36: imported `.sai` signatures (complete and incomplete), and
+    // file-wide `@const NAME = vtable { ... }` names.
+    import_sigs: std.ArrayListUnmanaged(ImportSig) = .empty,
+    vtable_names: std.ArrayListUnmanaged([]const u8) = .empty,
+    // Segment 36: function-local provable fnptr / vtable bindings.
+    fnptr_scopes: std.ArrayListUnmanaged(FnptrScope) = .empty,
+    // Set by failNamed so a diagnostic can carry the offending callee name.
+    msg_name: []const u8 = "",
 };
 
 // ---- Segment 21: `const` literal constants -------------------------------
@@ -372,6 +413,16 @@ fn oom() noreturn {
 fn fail(ctx: *Ctx, line_no: usize, msg: []const u8, err: anyerror) anyerror {
     ctx.line_no = line_no;
     ctx.msg = msg;
+    ctx.msg_name = "";
+    return err;
+}
+
+/// Segment 36: like `fail`, but records the offending callee/import name so
+/// the CLI and import hook can print it alongside the error class.
+fn failNamed(ctx: *Ctx, line_no: usize, msg: []const u8, name: []const u8, err: anyerror) anyerror {
+    ctx.line_no = line_no;
+    ctx.msg = msg;
+    ctx.msg_name = name;
     return err;
 }
 
@@ -2534,8 +2585,210 @@ fn prescanFunctionsAndVars(allocator: std.mem.Allocator, ctx: *Ctx, lines: []con
             try collectParamNames(allocator, ctx, h);
             continue;
         }
-        if (declName(t)) |name| try addVarName(allocator, ctx, name);
+        // Segment 36: `@const NAME = vtable { ... }` is the only vtable
+        // declaration shape released; its name makes `let b = &NAME`
+        // provable as a vtable base.
+        if (isVtableDecl(t)) |name| {
+            var seen = false;
+            for (ctx.vtable_names.items) |v| if (std.mem.eql(u8, v, name)) {
+                seen = true;
+                break;
+            };
+            if (!seen) try ctx.vtable_names.append(allocator, name);
+        }
+        // Segment 36: a `let` binding is a declaration of a name too; without
+        // this strip a `let f = ...` call site could not name its unprovable
+        // binding in the diagnostic.
+        const t_decl = if (isLetKeywordAt(t)) std.mem.trimStart(u8, t["let".len..], " \t") else t;
+        if (declName(t_decl)) |name| try addVarName(allocator, ctx, name);
     }
+}
+
+/// Segment 36: `@const NAME = vtable { ... }` (SA-native line, passed through
+/// verbatim). Only the head is inspected; slot names are irrelevant here.
+fn isVtableDecl(t: []const u8) ?[]const u8 {
+    const rest = std.mem.trimStart(u8, t, " \t");
+    if (!std.mem.startsWith(u8, rest, "@const ")) return null;
+    const after = std.mem.trimStart(u8, rest["@const ".len..], " \t");
+    const eq = std.mem.indexOfScalar(u8, after, '=') orelse return null;
+    const name = trim(after[0..eq]);
+    if (!isIdentifier(name)) return null;
+    const rhs = std.mem.trimStart(u8, after[eq + 1 ..], " \t");
+    if (!std.mem.startsWith(u8, rhs, "vtable")) return null;
+    const tail = std.mem.trimStart(u8, rhs["vtable".len..], " \t");
+    if (tail.len == 0 or tail[0] != '{') return null;
+    return name;
+}
+
+// ---- Segment 36: `.sai` interface signature collection -------------------
+//
+// Only `@extern name(params) -> ret` lines are callable signatures. An
+// `@extern` name whose declaration is missing any of those parts is recorded
+// as incomplete under its own name; a call to it is rejected, never guessed.
+const SaiDecl = struct { name: []const u8, returns_unit: bool, complete: bool };
+
+fn parseSaiDecl(line_in: []const u8) ?SaiDecl {
+    var line = trim(line_in);
+    // Drop trailing `// comment` without touching string contents (there are
+    // no string literals in an interface signature).
+    if (std.mem.indexOf(u8, line, "//")) |c| line = trim(line[0..c]);
+    if (!std.mem.startsWith(u8, line, "@extern")) return null;
+    const after = std.mem.trimStart(u8, line["@extern".len..], " \t");
+    const open = std.mem.indexOfScalar(u8, after, '(');
+    const name_end = open orelse {
+        var e: usize = 0;
+        while (e < after.len and (std.ascii.isAlphanumeric(after[e]) or after[e] == '_')) : (e += 1) {}
+        if (e == 0) return null;
+        return .{ .name = after[0..e], .returns_unit = false, .complete = false };
+    };
+    const name = trim(after[0..name_end]);
+    if (!isIdentifier(name)) return null;
+    if (open == null) return .{ .name = name, .returns_unit = false, .complete = false };
+
+    var depth: usize = 0;
+    var close: ?usize = null;
+    for (after[open.?..], open.?..) |ch, i| {
+        if (ch == '(') depth += 1;
+        if (ch == ')') {
+            if (depth == 0) return .{ .name = name, .returns_unit = false, .complete = false };
+            depth -= 1;
+            if (depth == 0) {
+                close = i;
+                break;
+            }
+        }
+    }
+    const cl = close orelse return .{ .name = name, .returns_unit = false, .complete = false };
+    // Every parameter must be spelled `name: type` (leading & / ^ allowed).
+    var params_ok = true;
+    var it = std.mem.splitScalar(u8, after[open.? + 1 .. cl], ',');
+    while (it.next()) |part| {
+        const p = trim(part);
+        if (p.len == 0) continue;
+        var q = p;
+        while (q.len > 0 and (q[0] == '&' or q[0] == '^')) q = trim(q[1..]);
+        const colon = std.mem.indexOfScalar(u8, q, ':') orelse {
+            params_ok = false;
+            break;
+        };
+        if (!isIdentifier(trim(q[0..colon])) or trim(q[colon + 1 ..]).len == 0) {
+            params_ok = false;
+            break;
+        }
+    }
+
+    const tail = std.mem.trimStart(u8, after[cl + 1 ..], " \t");
+    if (!std.mem.startsWith(u8, tail, "->")) return .{ .name = name, .returns_unit = false, .complete = false };
+    const ret = trim(tail["->".len..]);
+    if (ret.len == 0) return .{ .name = name, .returns_unit = false, .complete = false };
+    for (ret) |ch| if (std.ascii.isWhitespace(ch) or ch == ',') {
+        return .{ .name = name, .returns_unit = false, .complete = false };
+    };
+    return .{
+        .name = name,
+        .returns_unit = std.mem.eql(u8, ret, "void") or std.mem.eql(u8, ret, "unit"),
+        .complete = params_ok,
+    };
+}
+
+/// Register signatures from already-resolved `.sai` file contents. A name
+/// first seen as complete stays complete (forwarders re-import the real
+/// declaration); an incomplete declaration is kept only when no complete one
+/// exists for the same name.
+fn registerSaiSources(allocator: std.mem.Allocator, ctx: *Ctx, sources: []const []const u8) !void {
+    for (sources) |src| {
+        var it = std.mem.splitScalar(u8, src, '\n');
+        while (it.next()) |line| {
+            const d = parseSaiDecl(line) orelse continue;
+            var found: ?*ImportSig = null;
+            for (ctx.import_sigs.items) |*e| if (std.mem.eql(u8, e.name, d.name)) {
+                found = e;
+                break;
+            };
+            if (found) |e| {
+                if (d.complete) e.* = .{ .name = d.name, .returns_unit = d.returns_unit, .complete = true };
+            } else {
+                try ctx.import_sigs.append(allocator, .{
+                    .name = d.name, .returns_unit = d.returns_unit, .complete = d.complete,
+                });
+            }
+        }
+    }
+}
+
+fn lookupImport(ctx: *const Ctx, name: []const u8) ?*const ImportSig {
+    for (ctx.import_sigs.items) |*e| if (std.mem.eql(u8, e.name, name)) return e;
+    return null;
+}
+
+// ---- Segment 36: provable fnptr bindings ---------------------------------
+
+fn isBoundIn(scope: *const FnptrScope, name: []const u8, fnptr: bool) bool {
+    const list = if (fnptr) scope.fnptr.items else scope.vtable.items;
+    for (list) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+/// Scope 0 is reset at every function header (like string bindings); nested
+/// blocks push their own table, so a binding never leaks out of its block.
+fn isProvableFnptr(ctx: *const Ctx, name: []const u8) bool {
+    var i = ctx.fnptr_scopes.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (isBoundIn(&ctx.fnptr_scopes.items[i], name, true)) return true;
+    }
+    return false;
+}
+
+fn isProvableVtable(ctx: *const Ctx, name: []const u8) bool {
+    var i = ctx.fnptr_scopes.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (isBoundIn(&ctx.fnptr_scopes.items[i], name, false)) return true;
+    }
+    return false;
+}
+
+fn isGlobalVtable(ctx: *const Ctx, name: []const u8) bool {
+    for (ctx.vtable_names.items) |v| if (std.mem.eql(u8, v, name)) return true;
+    return false;
+}
+
+fn bindName(allocator: std.mem.Allocator, ctx: *Ctx, name: []const u8, fnptr: bool) !void {
+    if (ctx.fnptr_scopes.items.len == 0 or !isIdentifier(name)) return;
+    const scope = &ctx.fnptr_scopes.items[ctx.fnptr_scopes.items.len - 1];
+    if (isBoundIn(scope, name, fnptr)) return;
+    const list = if (fnptr) &scope.fnptr else &scope.vtable;
+    try list.append(allocator, name);
+}
+
+/// `name = &VT` with a file-wide vtable const makes `name` a provable
+/// vtable base. `name = load <base> + 0 as ptr` with a provable base makes
+/// `name` a provable fnptr; so does a whole-RHS copy of another fnptr.
+/// Unprovable sources are simply not registered — a later call site rejects
+/// them loudly instead of this declaration line guessing a type.
+fn registerFnptrBinding(allocator: std.mem.Allocator, ctx: *Ctx, line: []const u8) !void {
+    const asn = assignmentLiteralRhs(trim(line)) orelse return;
+    const name = asn.name;
+    const rhs = trim(asn.rhs);
+    if (rhs.len > 1 and rhs[0] == '&') {
+        if (isGlobalVtable(ctx, rhs[1..]) and !isProvableVtable(ctx, name))
+            try bindName(allocator, ctx, name, false);
+        return;
+    }
+    if (std.mem.startsWith(u8, rhs, "load ")) {
+        const rest = trim(rhs["load ".len..]);
+        const plus = std.mem.indexOfScalar(u8, rest, '+') orelse return;
+        const base = trim(rest[0..plus]);
+        const off = trim(rest[plus + 1 ..]);
+        if (!std.mem.startsWith(u8, off, "0 as ptr")) return;
+        if (trim(off["0 as ptr".len..]).len != 0) return;
+        if (isProvableVtable(ctx, base) and !isProvableFnptr(ctx, name))
+            try bindName(allocator, ctx, name, true);
+        return;
+    }
+    if (isIdentifier(rhs) and isProvableFnptr(ctx, rhs) and !isProvableFnptr(ctx, name))
+        try bindName(allocator, ctx, name, true);
 }
 
 const CallLine = struct { lhs: ?[]const u8, call: CallSite };
@@ -2557,22 +2810,47 @@ fn callSurface(line: []const u8) ?CallLine {
 }
 
 fn lowerCall(allocator: std.mem.Allocator, line: []const u8, surf: CallLine, ctx: *const Ctx) ![]const u8 {
-    const f = lookupFunc(ctx, surf.call.name) orelse return error.CallTargetUndeclared;
-    if (isVarName(ctx, surf.call.name)) return error.CallNameAmbiguous;
+    const name = surf.call.name;
     const indent = leadingWhitespace(line);
-    if (surf.lhs) |lhs| {
-        return try std.fmt.allocPrint(allocator, "{s}{s} = call @{s}({s})", .{ indent, lhs, surf.call.name, surf.call.args });
+    // A provable fnptr binding is the only callee that lowers to an indirect
+    // call. Its return type is not tracked, so a bare call that would discard
+    // a result is a boundary instead of a guess.
+    if (isProvableFnptr(ctx, name)) {
+        const lhs = surf.lhs orelse return error.FnptrResultDiscarded;
+        return try std.fmt.allocPrint(allocator, "{s}{s} = call_indirect {s}({s})", .{ indent, lhs, name, surf.call.args });
     }
-    if (!f.returns_unit) return error.CallResultDiscarded;
-    return try std.fmt.allocPrint(allocator, "{s}call @{s}({s})", .{ indent, surf.call.name, surf.call.args });
+    if (lookupFunc(ctx, name)) |f| {
+        if (isVarName(ctx, name)) return error.CallNameAmbiguous;
+        if (surf.lhs) |lhs| {
+            return try std.fmt.allocPrint(allocator, "{s}{s} = call @{s}({s})", .{ indent, lhs, name, surf.call.args });
+        }
+        if (!f.returns_unit) return error.CallResultDiscarded;
+        return try std.fmt.allocPrint(allocator, "{s}call @{s}({s})", .{ indent, name, surf.call.args });
+    }
+    if (lookupImport(ctx, name)) |imp| {
+        if (isVarName(ctx, name)) return error.CallNameAmbiguous;
+        if (!imp.complete) return error.ImportSignatureIncomplete;
+        if (surf.lhs) |lhs| {
+            return try std.fmt.allocPrint(allocator, "{s}{s} = call @{s}({s})", .{ indent, lhs, name, surf.call.args });
+        }
+        if (!imp.returns_unit) return error.CallResultDiscarded;
+        return try std.fmt.allocPrint(allocator, "{s}call @{s}({s})", .{ indent, name, surf.call.args });
+    }
+    // A binding exists but cannot be proved to be a fnptr / imported / local
+    // function: name it in the error rather than guessing a call convention.
+    if (isVarName(ctx, name)) return error.FnptrNotProvable;
+    return error.CallTargetUndeclared;
 }
 
 fn callErrorMessage(err: anyerror) []const u8 {
     return switch (err) {
-        error.CallTargetUndeclared => "`name(args)` callee is not a function declared in this .sa2 source (SA2-DESIGN.md §92)",
+        error.CallTargetUndeclared => "`name(args)` callee is not a function declared in this .sa2 source or a complete signature in an imported .sai (SA2-DESIGN.md §92/§112)",
         error.CallNameAmbiguous => "`name(args)` callee is also a variable name; ambiguous call is a boundary (SA2-DESIGN.md §94)",
         error.CallResultDiscarded => "bare call to a non-void/non-unit function discards its result; assign it (SA2-DESIGN.md §93)",
-        else => "call sugar boundary (SA2-DESIGN.md §92-96)",
+        error.ImportSignatureIncomplete => "imported name has no complete `@extern name(params) -> ret` signature; call rejected (SA2-DESIGN.md §113)",
+        error.FnptrNotProvable => "`name(args)` callee is not provably a fnptr binding; rejected without guessing (SA2-DESIGN.md §114)",
+        error.FnptrResultDiscarded => "bare call to a fnptr discards a possibly non-void result; assign it (SA2-DESIGN.md §114)",
+        else => "call sugar boundary (SA2-DESIGN.md §92-96/§112-116)",
     };
 }
 
@@ -2708,6 +2986,49 @@ fn rewriteStringParams(
             }
             if (!exists) try scope.bindings.append(allocator, .{ .name = r.name, .const_name = "" });
         }
+    }
+    return try out.toOwnedSlice();
+}
+
+/// Segment 36: `: fnptr` parameter annotations are erased to `: ptr` exactly
+/// like `: string` (byte-identical to a hand-written `ptr` signature) and bind
+/// the parameter as a provable function pointer in this function only.
+fn rewriteFnptrParams(
+    allocator: std.mem.Allocator,
+    line: []const u8,
+    ctx: *Ctx,
+) !?[]const u8 {
+    const open = std.mem.indexOfScalar(u8, line, '(') orelse return null;
+    const close = std.mem.indexOfScalarPos(u8, line, open + 1, ')') orelse return null;
+    const Replacement = struct { start: usize, end: usize, name: []const u8 };
+    var reps = std.array_list.Managed(Replacement).init(allocator);
+    var cursor: usize = open + 1;
+    var it = std.mem.splitScalar(u8, line[open + 1 .. close], ',');
+    while (it.next()) |part| {
+        defer cursor += part.len + 1;
+        const colon = std.mem.indexOfScalar(u8, part, ':') orelse continue;
+        var name = trim(part[0..colon]);
+        while (name.len > 0 and (name[0] == '&' or name[0] == '^')) name = name[1..];
+        if (!isIdentifier(name)) continue;
+        var p = colon + 1;
+        while (p < part.len and (part[p] == ' ' or part[p] == '\t')) p += 1;
+        const tstart = p;
+        while (p < part.len and (std.ascii.isAlphanumeric(part[p]) or part[p] == '_')) p += 1;
+        if (!std.mem.eql(u8, part[tstart..p], "fnptr")) continue;
+        try reps.append(.{ .start = cursor + tstart, .end = cursor + p, .name = name });
+    }
+    if (reps.items.len == 0) return null;
+
+    var out = std.array_list.Managed(u8).init(allocator);
+    var pos: usize = 0;
+    for (reps.items) |r| {
+        try out.appendSlice(line[pos..r.start]);
+        try out.appendSlice("ptr");
+        pos = r.end;
+    }
+    try out.appendSlice(line[pos..]);
+    if (ctx.fnptr_scopes.items.len > 0) {
+        for (reps.items) |r| try bindName(allocator, ctx, r.name, true);
     }
     return try out.toOwnedSlice();
 }
@@ -3616,6 +3937,12 @@ fn parseBlock(
     defer {
         _ = ctx.buf_scopes.pop();
     }
+    // Segment 36: provable fnptr / vtable bindings follow the same block
+    // scoping; scope index 0 is reset at every function header.
+    try ctx.fnptr_scopes.append(allocator, .{});
+    defer {
+        _ = ctx.fnptr_scopes.pop();
+    }
     try prescanFutureConsts(allocator, ctx, lines, idx.*);
 
     // Segment 30: pending entry-label insertion for a top-level function
@@ -3687,6 +4014,14 @@ fn parseBlock(
             if (ctx.string_scopes.items.len > 0)
                 ctx.string_scopes.items[0].bindings.clearRetainingCapacity();
             if (try rewriteStringParams(allocator, effective_line, ctx)) |rewritten|
+                effective_line = rewritten;
+            // Segment 36: fresh fnptr/vtable scope per function; erase
+            // `: fnptr` to `: ptr` and bind those parameters as provable.
+            if (ctx.fnptr_scopes.items.len > 0) {
+                ctx.fnptr_scopes.items[0].fnptr.clearRetainingCapacity();
+                ctx.fnptr_scopes.items[0].vtable.clearRetainingCapacity();
+            }
+            if (try rewriteFnptrParams(allocator, effective_line, ctx)) |rewritten|
                 effective_line = rewritten;
             // Segment 31: a header written without `@` gets the prefix back,
             // emitting byte-for-byte what the author-written `@` form emits.
@@ -4147,12 +4482,17 @@ fn parseBlock(
         // non-void bare calls and variable-name collisions are loud boundaries.
         if (callSurface(effective_line)) |surf| {
             const out_line = lowerCall(allocator, effective_line, surf, ctx) catch |err| {
-                return fail(ctx, line_no, callErrorMessage(err), err);
+                return failNamed(ctx, line_no, callErrorMessage(err), surf.call.name, err);
             };
             try nodes.append(.{ .raw = out_line });
             idx.* += 1;
             continue;
         }
+
+        // Segment 36: register plain declaration-position bindings that make
+        // a later call provably indirect. Runs after call-sugar recognition so
+        // `f = g` is still an ordinary assignment line when emitted.
+        try registerFnptrBinding(allocator, ctx, effective_line);
 
         // Segment 19: `store` is a memory_addr statement, not an assignment.
         // Recognise the empirical shapes and keep the line verbatim; a
@@ -4430,13 +4770,27 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v13";
+pub const expander_version = "sa2-expand-v14";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
+/// `name()` is the offending callee/import name copied into this value, so a
+/// diagnostic stays valid after the expansion arena is released.
 pub const Diag = struct {
     line_no: usize = 0,
     msg: []const u8 = "",
+    name_buf: [128]u8 = undefined,
+    name_len: usize = 0,
+
+    pub fn name(self: *const Diag) []const u8 {
+        return self.name_buf[0..self.name_len];
+    }
+
+    pub fn setName(self: *Diag, s: []const u8) void {
+        const n = @min(s.len, self.name_buf.len);
+        @memcpy(self.name_buf[0..n], s[0..n]);
+        self.name_len = n;
+    }
 };
 
 pub const Expansion = struct {
@@ -4444,11 +4798,28 @@ pub const Expansion = struct {
     structured_blocks: usize,
 };
 
+/// Interface signatures already resolved and read by the caller. Keeping the
+/// file I/O outside `expandSource*` preserves the pure text-expansion core.
+pub const ImportSources = struct {
+    sai: []const []const u8 = &.{},
+};
+
 /// Expand .sa2 source text into SA source text. Shared by the CLI and by the
 /// import hook; no file I/O, no globals, no environment access. On failure
 /// `diag` (when supplied) carries the line and reason for a loud caller-side
 /// message, and the expander's specific error is returned unchanged.
 pub fn expandSource(allocator: std.mem.Allocator, source: []const u8, diag: ?*Diag) !Expansion {
+    return expandSourceWithImports(allocator, source, diag, .{});
+}
+
+/// Same as `expandSource`, with the caller-supplied `.sai` interface contents
+/// used to resolve imported-function call sugar (segment 36).
+pub fn expandSourceWithImports(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    diag: ?*Diag,
+    imports: ImportSources,
+) !Expansion {
     if (diag) |d| d.* = .{};
     if (std.mem.indexOf(u8, source, "L_SA2_") != null or
         std.mem.indexOf(u8, source, "__sa2_") != null)
@@ -4473,12 +4844,19 @@ pub fn expandSource(allocator: std.mem.Allocator, source: []const u8, diag: ?*Di
     }
 
     var ctx = Ctx{};
+    // Segment 36: scope 0 of the fnptr table is the function-body scope.
+    try ctx.fnptr_scopes.append(a, .{});
+    // Segment 36: imported signatures, read by the caller from `.sai` files.
+    try registerSaiSources(a, &ctx, imports.sai);
     // Segment 31: file-wide function/variable table, built before the parse
     // so a call may resolve to a function declared later in the source.
     try prescanFunctionsAndVars(a, &ctx, lines_list.items);
     var idx: usize = 0;
     const nodes = parseBlock(a, lines_list.items, &idx, &ctx, false) catch |err| {
-        if (diag) |d| d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+        if (diag) |d| {
+            d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+            d.setName(ctx.msg_name);
+        }
         return err;
     };
     if (idx != lines_list.items.len) {
@@ -4492,10 +4870,101 @@ pub fn expandSource(allocator: std.mem.Allocator, source: []const u8, diag: ?*Di
     var state = EmitState{};
     try state.scopes.append(a, .{}); // function body = scope 0
     emitNodes(&out, a, nodes, &counter, &loop_stack, &state, &ctx) catch |err| {
-        if (diag) |d| d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+        if (diag) |d| {
+            d.* = .{ .line_no = ctx.line_no, .msg = ctx.msg };
+            d.setName(ctx.msg_name);
+        }
         return err;
     };
     return .{ .text = try allocator.dupe(u8, out.items), .structured_blocks = counter };
+}
+
+// ---- Segment 36: caller-side `.sai` import resolution -------------------
+//
+// `expandSource*` stays pure; the CLI (and the import hook) resolve `@import`
+// paths here and hand the interface contents in. Only `.sai` interfaces are
+// relevant to call sugar — `.sa`/`.sal` imports are ordinary source text and
+// remain the flattener's business.
+
+fn parseSaiImportPath(t_in: []const u8) ?[]const u8 {
+    const t = trim(t_in);
+    if (!std.mem.startsWith(u8, t, "@import") or t.len == "@import".len) return null;
+    const rest = std.mem.trimStart(u8, t["@import".len..], " \t");
+    if (rest.len < 2 or rest[0] != '"') return null;
+    const end = std.mem.indexOfScalarPos(u8, rest, 1, '"') orelse return null;
+    const path = rest[1..end];
+    if (!std.mem.endsWith(u8, path, ".sai")) return null;
+    return path;
+}
+
+fn fileExists(path: []const u8) bool {
+    std.Io.Dir.cwd().access(Shim.get(), path, .{}) catch return false;
+    return true;
+}
+
+fn resolveSaiPath(allocator: std.mem.Allocator, from_path: []const u8, import_path: []const u8) !?[]const u8 {
+    // First the source-relative chain, then a cwd-relative `../` ascent:
+    // relative dirname ascent stops at ".", but a `.sa2` in experiments/sa2
+    // imports `sa_std/...` from the repository root, an ancestor of cwd.
+    var base = std.fs.path.dirname(from_path) orelse ".";
+    var depth: usize = 0;
+    while (true) : (depth += 1) {
+        const candidate = try std.fs.path.join(allocator, &.{ base, import_path });
+        if (fileExists(candidate)) return candidate;
+        const parent = std.fs.path.dirname(base) orelse break;
+        if (std.mem.eql(u8, parent, base)) break;
+        base = parent;
+        if (depth >= 12) break;
+    }
+    var prefix = std.array_list.Managed(u8).init(allocator);
+    var up: usize = 0;
+    while (up <= 12) : (up += 1) {
+        const candidate = try std.fs.path.join(allocator, &.{ prefix.items, import_path });
+        if (fileExists(candidate)) return candidate;
+        try prefix.appendSlice("../");
+    }
+    return null;
+}
+
+/// Resolve and read every `.sai` reachable from `source_path`, following
+/// forwarder imports inside interfaces. Missing files are ignored here: the
+/// flattener owns import diagnostics, and the expander must not invent one.
+pub fn collectSaiSources(
+    allocator: std.mem.Allocator,
+    source_path: []const u8,
+    source: []const u8,
+) ![]const []const u8 {
+    var out = std.array_list.Managed([]const u8).init(allocator);
+    var visited = std.array_list.Managed([]const u8).init(allocator);
+    var queue = std.array_list.Managed([]const u8).init(allocator);
+
+    var src_it = std.mem.splitScalar(u8, source, '\n');
+    while (src_it.next()) |line| {
+        if (parseSaiImportPath(line)) |p| {
+            if (try resolveSaiPath(allocator, source_path, p)) |full| try queue.append(full);
+        }
+    }
+
+    var head: usize = 0;
+    while (head < queue.items.len) : (head += 1) {
+        const path = queue.items[head];
+        var seen = false;
+        for (visited.items) |v| if (std.mem.eql(u8, v, path)) {
+            seen = true;
+            break;
+        };
+        if (seen) continue;
+        try visited.append(path);
+        const content = readFile(allocator, path) catch continue;
+        try out.append(content);
+        var it = std.mem.splitScalar(u8, content, '\n');
+        while (it.next()) |line| {
+            if (parseSaiImportPath(line)) |p| {
+                if (try resolveSaiPath(allocator, path, p)) |full| try queue.append(full);
+            }
+        }
+    }
+    return try out.toOwnedSlice();
 }
 
 pub fn main(init: std.process.Init) void {
@@ -4521,10 +4990,18 @@ pub fn main(init: std.process.Init) void {
         std.process.exit(1);
     };
 
+    const sai_sources = collectSaiSources(allocator, input, source) catch |err| {
+        std.debug.print("error: resolve imports for {s}: {s}\n", .{ input, @errorName(err) });
+        std.process.exit(1);
+    };
     var diag = Diag{};
-    const expansion = expandSource(allocator, source, &diag) catch |err| {
+    const expansion = expandSourceWithImports(allocator, source, &diag, .{ .sai = sai_sources }) catch |err| {
         if (diag.msg.len != 0) {
-            std.debug.print("error: line {d}: {s} ({s})\n", .{ diag.line_no, diag.msg, @errorName(err) });
+            if (diag.name().len != 0) {
+                std.debug.print("error: line {d}: {s}: name '{s}' ({s})\n", .{ diag.line_no, diag.msg, diag.name(), @errorName(err) });
+            } else {
+                std.debug.print("error: line {d}: {s} ({s})\n", .{ diag.line_no, diag.msg, @errorName(err) });
+            }
         } else {
             std.debug.print("error: {s}: {s}\n", .{ input, @errorName(err) });
         }
@@ -7957,4 +8434,276 @@ test "segment33: expansion is deterministic and keeps scope-exit auto-!" {
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);
     try std.testing.expect(std.mem.indexOf(u8, one, "    !data") == null);
+}
+
+// ---- Segment 36: imported + provable-fnptr call sugar --------------------
+
+fn expandForTestWithImports(allocator: std.mem.Allocator, source: []const u8, sai: []const []const u8) ![]const u8 {
+    return (try expandSourceWithImports(allocator, source, null, .{ .sai = sai })).text;
+}
+
+test "segment36: imported complete signature lowers to the byte-identical call @" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern add_one(x: i64) -> i64\n"};
+    const sugar =
+        "@import \"sig.sai\"\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = add_one(x)\n" ++
+        "    return r\n";
+    const hand =
+        "@import \"sig.sai\"\n" ++
+        "\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    x = 1\n" ++
+        "    r = call @add_one(x)\n" ++
+        "    return r\n";
+    const got = try expandForTestWithImports(a, sugar, &sai);
+    const want = try expandForTestWithImports(a, hand, &sai);
+    try std.testing.expectEqualStrings(want, got);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @add_one(x)\n") != null);
+}
+
+test "segment36: imported void signature allows a bare call" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern emit(msg: ptr, len: u64) -> void\n"};
+    const got = try expandForTestWithImports(a,
+        "@import \"sig.sai\"\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    emit(x, 1)\n" ++
+            "    return x\n", &sai);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    call @emit(x, 1)\n") != null);
+}
+
+test "segment36: an incomplete imported signature is a loud, named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern half(x)\n"};
+    var diag = Diag{};
+    _ = expandSourceWithImports(a,
+        "@import \"sig.sai\"\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = half(x)\n" ++
+            "    return r\n", &diag, .{ .sai = &sai }) catch |err| {
+        try std.testing.expect(err == error.ImportSignatureIncomplete);
+        try std.testing.expectEqualStrings("half", diag.name());
+        try std.testing.expectEqual(@as(usize, 5), diag.line_no);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment36: a call to an unimported name is loud and names it" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern add_one(x: i64) -> i64\n"};
+    var diag = Diag{};
+    _ = expandSourceWithImports(a,
+        "@import \"sig.sai\"\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = nosuch(x)\n" ++
+            "    return r\n", &diag, .{ .sai = &sai }) catch |err| {
+        try std.testing.expect(err == error.CallTargetUndeclared);
+        try std.testing.expectEqualStrings("nosuch", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment36: fnptr parameter annotation erases to ptr and lowers to call_indirect" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main(cb: fnptr) -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = cb(x)\n" ++
+            "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "@main(cb: ptr) -> i32:\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call_indirect cb(x)\n") != null);
+}
+
+test "segment36: a whole-RHS copy of a fnptr stays provable" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main(cb: fnptr) -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    let g = cb\n" ++
+            "    x = 1\n" ++
+            "    r = g(x)\n" ++
+            "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    g = cb\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call_indirect g(x)\n") != null);
+}
+
+test "segment36: a vtable slot load is a provable fnptr binding" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@const VT = vtable { call = @impl }\n" ++
+            "\n" ++
+            "@impl(x: i64) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    return x\n" ++
+            "\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    t = &VT\n" ++
+            "    fp = load t+0 as ptr\n" ++
+            "    r = fp(1 as i64)\n" ++
+            "    return r\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    t = &VT\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    fp = load t+0 as ptr\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call_indirect fp(1 as i64)\n") != null);
+}
+
+test "segment36: an unprovable binding is rejected without guessing" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag = Diag{};
+    _ = expandSource(a,
+        "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    let f = 1\n" ++
+            "    r = f(1)\n" ++
+            "    return r\n", &diag) catch |err| {
+        try std.testing.expect(err == error.FnptrNotProvable);
+        try std.testing.expectEqualStrings("f", diag.name());
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "segment36: a bare fnptr call is rejected (return type is unprovable)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.FnptrResultDiscarded, expandForTest(a,
+        "@main(cb: fnptr) -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    cb(x)\n" ++
+            "    return x\n"));
+}
+
+test "segment36: @sa: verbatim block keeps call_indirect byte-for-byte" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main(cb: fnptr) -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    @sa:\n" ++
+            "        r = call_indirect cb(x)\n" ++
+            "        call @emit(x, 1)\n" ++
+            "    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call_indirect cb(x)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    call @emit(x, 1)\n") != null);
+}
+
+test "segment36: explicit call forms pass through untouched" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern add_one(x: i64) -> i64\n"};
+    const got = try expandForTestWithImports(a,
+        "@import \"sig.sai\"\n" ++
+            "@main(cb: fnptr) -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = call @add_one(x)\n" ++
+            "    call_indirect cb(x)\n" ++
+            "    return r\n", &sai);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @add_one(x)\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    call_indirect cb(x)\n") != null);
+}
+
+test "segment36: a forwarder's incomplete extern is upgraded by the complete one" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{
+        "@extern add_one(x)\n",
+        "@extern add_one(x: i64) -> i64\n",
+    };
+    const got = try expandForTestWithImports(a,
+        "@import \"sig.sai\"\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = add_one(x)\n" ++
+            "    return r\n", &sai);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @add_one(x)\n") != null);
+}
+
+test "segment36: a source-declared function wins over an imported same name" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern add_one(x: i64) -> i64\n"};
+    const got = try expandForTestWithImports(a,
+        "@import \"sig.sai\"\n" ++
+            "@add_one(x: i64) -> i64:\n" ++
+            "L_ENTRY:\n" ++
+            "    return x\n" ++
+            "\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = add_one(x)\n" ++
+            "    return r\n", &sai);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    r = call @add_one(x)\n") != null);
+}
+
+test "segment36: expansion is deterministic with imports and fnptr bindings" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sai = [_][]const u8{"@extern add_one(x: i64) -> i64\n"};
+    const src =
+        "@import \"sig.sai\"\n" ++
+            "@main(cb: fnptr) -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    x = 1\n" ++
+            "    r = add_one(x)\n" ++
+            "    v = cb(x)\n" ++
+            "    return r\n";
+    const one = try expandForTestWithImports(a, src, &sai);
+    const two = try expandForTestWithImports(a, src, &sai);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+test "segment36: a non-vtable borrow does not make a provable fnptr" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.FnptrNotProvable, expandForTest(a,
+        "@const DATA = utf8:\"abcd\"\n" ++
+            "@main() -> i32:\n" ++
+            "L_ENTRY:\n" ++
+            "    t = &DATA\n" ++
+            "    fp = load t+0 as ptr\n" ++
+            "    r = fp(1 as i64)\n" ++
+            "    return r\n"));
 }
