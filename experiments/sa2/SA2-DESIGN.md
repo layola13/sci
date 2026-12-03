@@ -1717,3 +1717,89 @@ p.x = x2                   # 裸写语句
 本段的收益是书写形态与逐字节等价，不是行数下降，不为凑数加糖。
 梯子复跑仍为 13,406 / 41,998 = **31.92%**，0 行 / 0 pt 变化：点访问属可写性，
 探底语料没有用新形态改写的 `.sa2`，不计分子。
+
+## 82. 第 29 段：string 点访问推广到已声明 / 可证接收者
+
+用户 2026-12-03 亲令「字符串也要支持点号获取属性」。第 25 段的糖只认
+「此前由字面量构造绑定」的接收者，函数参数仍须手写 `load sl+Slice_len` /
+`load sl+Slice_ptr`。本段按第 27/28 段的「已声明接收者纪律」把可证面扩大，
+**仍是纯结构下降、零新语义**：任何放行的 `.len` / `.ptr` 都下降成与手写
+Slice 偏移版逐字节相同的那一行。
+
+新放行两种来源（不做类型推断，不做跨函数推断）：
+
+1. **参数标注**：SA2 函数签名允许把参数类型写作 `string`，例如
+   `@take(sl: string) -> i64:`。展开时该 annotation 被擦除为 `ptr`，其余字节
+   原样保留，所以签名下降结果就是 `@take(sl: ptr) -> i64:`。`&sl: string`
+   形式也按名字 `sl` 绑定。函数体内 `sl.len` / `sl.ptr` 合法。
+2. **赋值传递**：整条赋值右值是另一个可证 string 绑定时，LHS 也成为可证
+   绑定：`t = sl`、`let u = t` 均可，链式传递亦可。`let` 由既有 `deLetLine`
+   擦除，与裸赋值逐字节同形；赋值行本身原样透传为 raw SA，阶段 2 的 decl /
+   auto-`!` 行为与手写版完全一致。
+
+第 25 段口径全不变：字面量直绑、传函数、`utf8:` / `@import` 透传、
+format 链不进糖层、未绑定接收者的既有拒绝，都不因本段改变。
+
+## 83. 可证性与作用域（函数内数据流，不做跨函数推断）
+
+- 可证 = 字面量构造绑定（§25）∨ 当前函数签名中 `: string` 参数 ∨ 从另一
+  可证绑定整条赋值传来。`lookupString` 仍是 innermost-first 逐块查找。
+- **函数边界**：每个顶层 `@name(...) -> type:` 行开启一个新的函数接收者
+  作用域；`string_scopes[0]` 在该行清空并写入本函数的 `: string` 参数。
+  因此一个函数的参数绑定不会泄漏到下一个函数（即使同名）；同名 `ptr`
+  参数用 `.len` 仍被拒绝。嵌套 `{}` 块沿用既有块级 push/pop。
+- **不撤销**：本段只增加可证绑定，不因后续非 string 赋值撤销既有绑定。
+  这与第 25 段「字面量绑定在块内持续可见」的既有行为一致；代价是
+  「先可证、后被不可证值覆盖」的路径不在本段收紧（如实登记为缺口）。
+- **SA 所有权边界**：赋值在 SA 层是一次 move。把栈分配的 string 绑定
+  （`sl = "abcd"`）再赋给 `t` 会被 SA 判为 `StackEscape`；本段只在
+  `.sa2` 展开层保证可证性，不绕过 SA 的所有权规则。可运行的复制用例取
+  「参数 → 局部」形态，并显式释放最终持有者。
+
+## 84. 下降规则（与手写偏移版逐字节相同）
+
+| 糖 | 下降 |
+|---|---|
+| `@take(sl: string) -> i64:` | `@take(sl: ptr) -> i64:`（仅擦除类型 token） |
+| `n = sl.len`（sl 可证） | `n = load sl+Slice_len as u64` |
+| `p = sl.ptr`（sl 可证） | `p = load sl+Slice_ptr as ptr` |
+| `t = sl` / `let t = sl`（sl 可证） | 原样一行 `t = sl`，并登记 t 可证 |
+
+用户例块一改写版与手写版展开逐字节相同（含头注释与 `@import`）：构造 /
+`@take` 签名 / `.len` / `.ptr` / `r0 = n as i64` / `r = r0 + 1` 的 phase-3
+下降 / `!sl` / `return` 全部同形。用户例块二的改写版展开与第 25 段已提交的
+`compare/c07_string.sugar.expanded.sa` 逐字节相同，`sa build-exe` 后运行
+退出码 **5**。
+
+## 85. 响亮拒绝台账（均带 `.sa2` 源行号）
+
+| 形态 | 错误名 |
+|---|---|
+| 未标注的 `ptr` 参数用 `.len` / `.ptr` | `StringNotLiteralBound` |
+| 来源不可证的绑定（任意 ptr、整数、未标注参数）用 `.ptr` / `.len` | `StringNotLiteralBound` |
+| 不可证值赋给 `t` 后 `t.len` | `StringNotLiteralBound` |
+| 可证 string 接收者的未知点成员，如 `sl.bytes`（读） | `StringFieldUnknown` |
+| 可证 string 接收者的点成员写入，如 `sl.bytes = 3` | `StringFieldUnknown` |
+| 可证接收者在 call 实参 / 混合表达式 / 条件中的点访问 | `StringLiteralBadContext` |
+
+`StringNotLiteralBound` 沿用第 25 段的错误名（旧负例脚本按名匹配），诊断
+文案更新为「not provably a string in this function」以反映推广后的语义。
+`.len` / `.ptr` 以外的字符串点成员在 struct 字段路径之前被截获，不再落到
+`StructFieldReceiverNotDeclared`，给出更具体的 string 诊断。
+
+## 86. 验收与覆盖率口径
+
+新增 `accept_string_receiver.sh`：2 正例 + 2 用户配对（块一手工/改写 +
+块二对第 25 段 oracle）+ 7 负例 + 109 份无新形态 `.sa2` 的 v8/v9 逐字节
+对照 + 6 份同形拒绝，合计 **129/0**。五个带全量扫描的旧 accept 脚本
+（const / struct / string / vec / struct_field）各追加三行新形态排除项，
+其余旧脚本无改动。`zig test src/sa2/expand.zig` **146/146**（133 基线 +
+13 `segment29`）；`env -u SA_PLUGIN_DEV zig build test` 393/403 passed、
+4 skipped、6 failed —— 失败数与动手前基线（329/336、1 skipped、6 failed）
+相同，均为与本段无关的环境 / 其他子系统既有失败（wasm archive 缺失、
+js 后端形态、sa_std 计数、sshd 服务、unit-framework 故意失败样本）。
+
+作者行：用户块一改写版与手写版均为 9 行（去空行 / 纯注释），本段收益是
+书写形态与逐字节等价，净减 0 行，不为凑数加糖。梯子复跑仍为
+13,406 / 41,998 = **31.92%**，0 行 / 0 pt：探底语料没有用新形态改写的
+`.sa2`，按 §44 纪律不计分子；第 22 段量得的涨幅是上限而非承诺值。
