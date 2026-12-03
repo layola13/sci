@@ -709,7 +709,20 @@ def prep():
     rt = run([AS_BIN, "--64", "-o", OUT / "sa_std_runtime.o", rt_s])
     if rt.returncode != 0:
         raise SystemExit("runtime stub as failed: " + rt.stderr.decode()[:400])
-    libs = []
+    # 网络族 sa_std 运行时（段 41f）：C 源编成纯可重定位对象后并入归档，
+    # 于是所有 emit_x86 -> as -> ld 链路（含 verify_* / census / SLA 验收）
+    # 无需改链接命令即可解析这些符号；程序本体仍完全走 asm 发射器。
+    rtnet_c = EXP / "sa_rtnet.c"
+    rtnet_o = OUT / "sa_rtnet.o"
+    cc = os.environ.get("CC_BIN", "cc")
+    # 该对象对 libc 的 undefined 集合必须为空：否则 -lc 会拖入 crt/unwind
+    # 对象，而固定链接形状并不带 crti/crtn/libgcc_eh。故 freestanding 编译，
+    # 分配/字符串/系统调用全部在 sa_rtnet.c 内自包含实现。
+    cres = run([cc, "-O2", "-fno-stack-protector", "-ffreestanding", "-c",
+                str(rtnet_c), "-o", str(rtnet_o)])
+    if cres.returncode != 0:
+        raise SystemExit("sa_rtnet.c compile failed: " + cres.stderr.decode()[:400])
+    libs = [rtnet_o]
     for f in sorted((ROOT / "sa_std").rglob("*.sa")):
         rel = f.relative_to(ROOT)
         stem = str(rel).replace("/", "__")[:-3]

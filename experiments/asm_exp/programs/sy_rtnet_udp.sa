@@ -1,0 +1,72 @@
+// 网络族 UDP 三枚符号的端到端行为验收（段 41f-rtnet）。只走 asm 路。
+// 真系统调用：socket(AF_INET,SOCK_DGRAM) + bind(127.0.0.1:0) + setsockopt + getsockopt。
+@extern sa_std_net_udp_bind(&host: ptr, host_len: u64, port: u32, &out_handle: ptr) -> i32
+@extern sa_std_net_socket_setsockopt_int(handle: u64, level: i32, optname: u32, value: i32) -> i32
+@extern sa_std_net_socket_getsockopt_int(handle: u64, level: i32, optname: u32, &out_value: ptr) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const HOST = utf8:"127.0.0.1"
+@const OK_MSG = utf8:"UDP_OK\n"
+@const ERR_MSG = utf8:"UDP_BAD\n"
+
+@main() -> i32:
+L_ENTRY:
+    sock_slot = stack_alloc 8
+    st = call @sa_std_net_udp_bind(&HOST, 9, 0, &sock_slot)
+    st_ok = eq st, 0
+    br st_ok -> L_HAVE, L_E1
+
+L_HAVE:
+    !st_ok
+    !st
+    sock = load sock_slot+0 as u64
+    sock_ok = ne sock, 0
+    br sock_ok -> L_SET, L_E2
+
+L_SET:
+    !sock_ok
+    st2 = call @sa_std_net_socket_setsockopt_int(sock, 1, 6, 1)
+    set_ok = eq st2, 0
+    br set_ok -> L_GET, L_E3
+
+L_GET:
+    !set_ok
+    !st2
+    val_slot = stack_alloc 4
+    st3 = call @sa_std_net_socket_getsockopt_int(sock, 1, 6, &val_slot)
+    val = load val_slot+0 as i32
+    !st3
+    val_ok = eq val, 1
+    br val_ok -> L_OK, L_E4
+
+L_OK:
+    !val_ok
+    !val
+    call @sa_print_bytes(&OK_MSG, 7)
+    return 0
+
+L_E1:
+    !st_ok
+    !st
+    call @sa_print_bytes(&ERR_MSG, 8)
+    return 1
+
+L_E2:
+    !sock_ok
+    !sock
+    call @sa_print_bytes(&ERR_MSG, 8)
+    return 1
+
+L_E3:
+    !set_ok
+    !st2
+    !sock
+    call @sa_print_bytes(&ERR_MSG, 8)
+    return 1
+
+L_E4:
+    !val_ok
+    !val
+    !sock
+    call @sa_print_bytes(&ERR_MSG, 8)
+    return 1
