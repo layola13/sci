@@ -273,10 +273,19 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             var params = std.array_list.Managed([]const u8).init(allocator);
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadFunctionHeader;
             const args = try splitOperandList(line[paren + 1 .. close], allocator);
+            var ptr_params = std.array_list.Managed([]const u8).init(allocator);
             for (args.items) |arg| {
                 var p = std.mem.trimStart(u8, arg, "&^* ");
+                // A `: ptr` parameter receives a pointer value, so `store
+                // p+off, v` / `load p+off` must dereference it, not write the
+                // local frame slot that merely holds the pointer (卡点 A).
+                const is_ptr = if (std.mem.indexOfScalar(u8, arg, ':')) |colon|
+                    std.mem.eql(u8, std.mem.trim(u8, arg[colon + 1 ..], " \t"), "ptr")
+                else
+                    false;
                 if (std.mem.indexOfScalar(u8, p, ':')) |colon| p = std.mem.trim(u8, p[0..colon], " \t");
                 try params.append(p);
+                if (is_ptr) try ptr_params.append(p);
             }
             current = .{
                 .name = name,
@@ -291,6 +300,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .next_offset = 0,
             };
             for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
+            for (ptr_params.items) |p| try current.?.heap_vars.put(p, {});
             continue;
         }
         if (current) |*f| {
@@ -956,6 +966,12 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 const mem = try targetMem(writer, func, target);
                 try loadReg(writer, mem, size);
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                // SLA-generated pointer slots (`r = stack_alloc 8;
+                // store r+0, p as ptr; q = load r+0 as ptr`) hand the loaded
+                // pointer to later `store q+off` / `load q+off` instructions.
+                // Track q as pointer-valued so those dereference q instead of
+                // adding off to q's frame slot (卡点 B).
+                if (std.mem.eql(u8, size, "ptr")) try func.heap_vars.put(dest, {});
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "alloc ")) {

@@ -1,0 +1,139 @@
+{
+  "minims": [
+    {
+      "name": "min_param_ptr",
+      "want": 42,
+      "got": {
+        "rc": 42,
+        "stdout": "",
+        "ms": 103.874
+      },
+      "error": null,
+      "ok": true
+    },
+    {
+      "name": "min_ptr_slot",
+      "want": 7,
+      "got": {
+        "rc": 7,
+        "stdout": "",
+        "ms": 12.777
+      },
+      "error": null,
+      "ok": true
+    }
+  ],
+  "affected": [
+    {
+      "rel": "demos/js/965_task_spawn_join/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "42\n0\n",
+        "ms": 13.468
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/c/965_tls_config/main.sa",
+      "got": null,
+      "error": "ld undefined=sa_std_tls_client_config_add_ca_memory,sa_std_tls_client_config_free,sa_std_tls_client_config_new"
+    },
+    {
+      "rel": "demos/rosetta/965_npm_handle_ctor_method/main.sa",
+      "got": null,
+      "error": "ld undefined=ee_max_listeners,ee_new,sa_js_value_release"
+    },
+    {
+      "rel": "demos/js/966_chan_rendezvous/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "7\n0\n",
+        "ms": 84.322
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/c/966_sockopt_loopback/main.sa",
+      "got": null,
+      "error": "ld undefined=sa_std_net_socket_getsockopt_int,sa_std_net_socket_setsockopt_int,sa_std_net_udp_bind,sa_std_process_id"
+    },
+    {
+      "rel": "demos/rosetta/966_npm_handle_string_out/main.sa",
+      "got": null,
+      "error": "ld undefined=os_user_info,sa_js_value_release,ui_username"
+    },
+    {
+      "rel": "demos/js/969_task_sleep_order/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "111\n0\n",
+        "ms": 14.992
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/js/970_sync_mutex_contention/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "1\n3\n",
+        "ms": 84.185
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/js/971_sync_waitgroup/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "0\n",
+        "ms": 14.304
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/c/974_sab_call_dest/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "42\n0\n",
+        "ms": 12.651
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/js/974_sab_call_dest/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "42\n0\n",
+        "ms": 72.068
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/c/184_pthread_spawn_join/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "5\n",
+        "ms": 13.55
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/js/184_pthread_spawn_join/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "5\n",
+        "ms": 14.976
+      },
+      "error": null
+    },
+    {
+      "rel": "demos/rosetta/184_pthread_spawn_join/main.sa",
+      "got": {
+        "rc": 0,
+        "stdout": "5\n",
+        "ms": 77.822
+      },
+      "error": null
+    }
+  ],
+  "full": null
+}
