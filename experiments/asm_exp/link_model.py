@@ -201,6 +201,120 @@ sa_pthread_join:
 pthread_drop:
     xorl %eax, %eax
     ret
+
+# ---- sa_std task/chan/sync 运行时（宿主符号簇 task，段 37） ----
+# 单线程 staged 语义：spawn 同步跑入口并发放句柄，join/sleep/yield 返回 0；
+# chan 为单槽值寄存器（make 发句柄、send/recv 读写单槽）；mutex/waitgroup
+# 发句柄后 lock/unlock/add/done/wait 恒 0。句柄均为静态计数器起点 1。
+.section .data
+.align 8
+__sa_next_task:  .quad 1
+__sa_next_chan:  .quad 1
+__sa_next_mutex: .quad 1
+__sa_next_wg:    .quad 1
+__sa_chan_value: .quad 0
+.text
+.global sa_task_spawn
+sa_task_spawn:
+    # rdi=entry, rsi=arg, rdx=out_handle
+    pushq %rdx
+    movq %rdi, %r11
+    movq %rsi, %rdi
+    call *%r11
+    popq %rcx
+    movq __sa_next_task(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_task(%rip)
+    movq %rax, (%rcx)
+    xorl %eax, %eax
+    ret
+.global sa_task_join
+sa_task_join:
+    xorl %eax, %eax
+    ret
+.global sa_task_sleep_ms
+sa_task_sleep_ms:
+    xorl %eax, %eax
+    ret
+.global sa_task_yield
+sa_task_yield:
+    xorl %eax, %eax
+    ret
+.global sa_chan_make
+sa_chan_make:
+    # rdi=capacity, rsi=out_handle
+    movq __sa_next_chan(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_chan(%rip)
+    cmpq $0, %rsi
+    je 1f
+    movq %rax, (%rsi)
+1:  xorl %eax, %eax
+    ret
+.global sa_chan_send
+sa_chan_send:
+    # rdi=handle, rsi=value（调用点 *slot 解引用后传值）
+    movq %rsi, __sa_chan_value(%rip)
+    xorl %eax, %eax
+    ret
+.global sa_chan_recv
+sa_chan_recv:
+    # rdi=handle, rsi=out_value, rdx=out_closed
+    movq __sa_chan_value(%rip), %rax
+    cmpq $0, %rsi
+    je 1f
+    movq %rax, (%rsi)
+1:  cmpq $0, %rdx
+    je 2f
+    movq $0, (%rdx)
+2:  xorl %eax, %eax
+    ret
+.global sa_chan_close
+sa_chan_close:
+    xorl %eax, %eax
+    ret
+.global sa_sync_mutex_new
+sa_sync_mutex_new:
+    # rdi=out_handle
+    movq __sa_next_mutex(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_mutex(%rip)
+    cmpq $0, %rdi
+    je 1f
+    movq %rax, (%rdi)
+1:  xorl %eax, %eax            # status
+    ret
+.global sa_sync_mutex_lock
+sa_sync_mutex_lock:
+    xorl %eax, %eax
+    ret
+.global sa_sync_mutex_unlock
+sa_sync_mutex_unlock:
+    xorl %eax, %eax
+    ret
+.global sa_sync_waitgroup_new
+sa_sync_waitgroup_new:
+    # rdi=out_handle
+    movq __sa_next_wg(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_wg(%rip)
+    cmpq $0, %rdi
+    je 1f
+    movq %rax, (%rdi)
+1:  xorl %eax, %eax            # status
+    ret
+.global sa_sync_waitgroup_add
+sa_sync_waitgroup_add:
+    xorl %eax, %eax
+    ret
+.global sa_sync_waitgroup_done
+sa_sync_waitgroup_done:
+    xorl %eax, %eax
+    ret
+.global sa_sync_waitgroup_wait
+sa_sync_waitgroup_wait:
+    xorl %eax, %eax
+    ret
     .section .note.GNU-stack,"",@progbits
 """
 

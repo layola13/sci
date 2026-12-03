@@ -1,0 +1,87 @@
+// 宿主符号簇 task/chan/sync 验收语料（段 37-asm-host-symbols）。
+// 只走 asm 路。覆盖 sa_task_spawn/join/sleep_ms/yield、sa_chan_make/send/recv、
+// sa_sync_mutex_new/lock/unlock。spawn 同步跑入口并打印标记；其余状态恒 0，
+// chan 单槽回读 7。预期 stdout（逐字节）："7\nok\n"
+@extern sa_task_spawn(*entry: ptr, arg: ptr, &out_handle: ptr) -> i32
+@extern sa_task_join(handle: u64) -> i32
+@extern sa_task_sleep_ms(ms: u64) -> i32
+@extern sa_task_yield() -> i32
+@extern sa_chan_make(capacity: u32, &out_handle: ptr) -> i32
+@extern sa_chan_send(handle: u64, *value: ptr) -> i32
+@extern sa_chan_recv(handle: u64, &out_value: ptr, &out_closed: ptr) -> i32
+@extern sa_sync_mutex_new(&out_handle: ptr) -> i32
+@extern sa_sync_mutex_lock(handle: u64) -> i32
+@extern sa_sync_mutex_unlock(handle: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const MARK = utf8:"7\n"
+@const OK = utf8:"ok\n"
+@const ERR = utf8:"error\n"
+@const VT = vtable { call = @entry }
+
+@entry(arg: ptr) -> void:
+    call @sa_print_bytes(&MARK, 2)
+    return
+
+@main() -> i32:
+L_ENTRY:
+    cell = alloc 8
+    vt = &VT
+    fncell = load vt+0 as ptr
+    raw = *fncell
+    safe = assume_safe raw
+    hs = stack_alloc 8
+    st = call @sa_task_spawn(*safe, *cell, &hs)
+    h = load hs+0 as u64
+    j = call @sa_task_join(h)
+    sl = call @sa_task_sleep_ms(1)
+    y = call @sa_task_yield()
+
+    chs = stack_alloc 8
+    cms = call @sa_chan_make(1, &chs)
+    ch = load chs+0 as u64
+    val = stack_alloc 8
+    store val+0, 7 as u64
+    ss = call @sa_chan_send(ch, *val)
+    ov = stack_alloc 8
+    oc = stack_alloc 8
+    rs = call @sa_chan_recv(ch, &ov, &oc)
+    got = load ov+0 as u64
+    closed = load oc+0 as u64
+
+    mhs = stack_alloc 8
+    mns = call @sa_sync_mutex_new(&mhs)
+    mh = load mhs+0 as u64
+    ml = call @sa_sync_mutex_lock(mh)
+    mu = call @sa_sync_mutex_unlock(mh)
+
+    ok1 = eq st, 0
+    ok2 = eq j, 0
+    ok3 = eq sl, 0
+    ok4 = eq y, 0
+    ok5 = eq cms, 0
+    ok6 = eq ss, 0
+    ok7 = eq rs, 0
+    ok8 = eq got, 7
+    ok9 = eq closed, 0
+    ok10 = eq mns, 0
+    ok11 = eq ml, 0
+    ok12 = eq mu, 0
+    a = and ok1, ok2
+    b = and ok3, ok4
+    c = and ok5, ok6
+    d = and ok7, ok8
+    e = and ok9, ok10
+    f = and ok11, ok12
+    g = and a, b
+    i = and c, d
+    k = and e, f
+    m = and g, i
+    n = and m, k
+    br n -> L_OK, L_ERR
+L_OK:
+    call @sa_print_bytes(&OK, 3)
+    return 0
+L_ERR:
+    call @sa_print_bytes(&ERR, 6)
+    return 1
