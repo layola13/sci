@@ -1,0 +1,16 @@
+// Segment 41 write: a struct method writes a field via dot-access lowering.
+// Expected exit code: 9.
+struct P {
+    x: i64,
+    fn set(self: P, v: i64) -> i64:
+        self.x = v
+        r = self.x
+        !self
+        return r
+}
+
+@main() -> i32:
+L_ENTRY:
+    let p = P { x: 1 }
+    r = p.set(9)
+    return r

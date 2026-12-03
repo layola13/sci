@@ -2545,6 +2545,99 @@ SA oracle 逐字节相同、`sa check` ok、`build-exe` 退出码 7 / 36 / 7；`
 `zig test src/sa2/expand.zig` 256/256（248 基线 + 8 新增 `segment40`）。
 覆盖率按 §44 纪律不因作者输入形态变化调整探底语料。
 
+
+## 132. 第 41 段：struct 方法（C 风格，结构体块内声明，2026-12-04）
+
+用户裁定（2026-12-03）：**不是 OOP class**。无继承、无覆写、无动态分派、
+无引用同一性语义；struct 始终是值。方法只是「与数据放在一起的关联函数」，
+下降后与手写顶层函数没有任何区别。
+
+## 133. 拼写与命名约定
+
+方法写在 struct 声明块内，与字段并列；字段名与方法头以行首 `fn` 区分：
+
+```
+struct P {
+    x: i64,
+    y: i64,
+    fn sum(self: P) -> i64:
+        a = self.x
+        b = self.y
+        t = a + b
+        !self
+        return t
+}
+```
+
+- 方法头：`fn NAME(self: STRUCT[, param: type, ...]) -> RET:`，单行。
+  第一参数必须拼成 `self: <STRUCT>`，其类型必须**逐字等于**外层 struct 名，
+  否则 `StructMethodReceiverMismatch`。其余参数与返回类型原样抄进生成的
+  顶层函数头；参数都是 SA 已支持的类型，不做推断。
+- 方法体：比方法头更深的缩进行，直到遇到缩进不大于方法头的行（即 struct
+  的 `}` 或下一个字段 / 方法）。空行跳过。方法体必须至少一行；方法体内
+  不写自己的入口标签（展开器统一补 `L_ENTRY:`）。
+- **命名约定**：`sa_<Struct>_<method>`，与 Vec 方法糖的 `sa_vec_new` /
+  `sa_vec_push` 同属 `sa_*` 协议名家族。不使用 `__sa2_`：该前缀在**输入**
+  中保留，手写 oracle 必须能逐字写出同一个顶层函数名。
+- 同一 struct 内方法名重复 → `StructMethodDuplicate`；生成的名字与源码中
+  已有的顶层函数（含 `.sai` 导入外）同名 → `StructMethodNameCollision`，
+  无法消歧就直接拒绝，绝不静默覆盖。
+
+## 134. 下降规则：方法体即普通函数体，接收者是值绑定
+
+- 每个方法在 struct 声明所在位置下降为一个普通顶层函数：
+
+  ```
+  @sa_P_sum(self: ptr) -> i64:
+  L_ENTRY:
+      a = load self+0 as i64
+      ...
+  ```
+
+  `self: P` 被擦成与手写一致的 `self: ptr`；`L_ENTRY:` 与手写版逐字相同
+  （第 30 段的插入规则在此等价）。
+- 方法体交给普通 `parseBlock` 处理，因此第 24/28/31/38/39/40 段的字面量、
+  点访问、调用、枚举、match、`?` 等路径全部原样复用。为让 `self.x` /
+  `self.x = v` 可用，`self` 在方法体解析期间作为**声明类型的值绑定**注册进
+  当前 struct 作用域；解析结束即撤销，不外泄到 struct 块之后的代码。
+- 字段偏移与槽类型只来自第 24 段声明；不猜宽度、不推断类型、不追踪临时量。
+  与手写版一样，指针形参需在返回前显式 `!self`（SA 检查器要求无活寄存器）。
+- 方法声明行本身零字节输出；产生字节的是生成的函数体。
+
+## 135. 调用糖：`x.m(args)` 的可证性与响亮拒绝
+
+- `x.m(args)` 只在 `x` 是**此前被证明为该 struct 类型的值绑定**时成立：
+  由 struct 字面量绑定（第 24/28 段），或在函数体内被传播。下降为
+  `r = call @sa_<Struct>_<m>(x, args)`（裸语句则无 `lhs`），接收者作为第一个
+  实参，C 风格；参数只接受标识符 / 整字面量，个数必须等于声明。
+- 只允许「整条赋值右值」或「裸语句」两种上下文；条件、调用实参、混合
+  表达式、三元臂等一律 `StructMethodBadContext`。
+- 已知 Vec / string 接收者仍走各自旧路径（第 27/25/29 段），逐字节不变。
+- 与第 38 段枚举构造的消歧：已知 struct 方法名绝不按枚举变体解释；接收者
+  可证为 struct 值时，未知方法名也绝不按枚举构造解释。
+- 响亮拒绝（均 rc=1、具名错误 + 源行号）：
+
+  | 负例 | 错误名 |
+  |---|---|
+  | 接收者 struct 未声明 / 不可证 | `StructMethodReceiverNotDeclared` |
+  | 方法下降名与已有顶层函数冲突 | `StructMethodNameCollision` |
+  | 块内方法 `self` 类型与声明不符 | `StructMethodReceiverMismatch` |
+  | 该 struct 未声明此方法 | `StructMethodUnknown` |
+  | 实参数目不符 | `StructMethodArity` |
+  | 坏上下文 | `StructMethodBadContext` |
+  | 同块重复方法名 | `StructMethodDuplicate` |
+
+## 136. 验收、版本与登记
+
+- `expander_version` 升到 `sa2-expand-v18`。
+- `accept_struct_method.sh`：两个正例（字段读 / 字段写，退出 7 / 9）、
+  一对 c10 配对例（sugar 与手写 oracle 逐字节相同，两边 `sa check` ok、
+  `sa run` 均 7）、七条具名负例、全量无新形态语料 v17/v18 逐字节一致。
+- `zig test src/sa2/expand.zig`：265/265（256 基线 + 9 新增 `segment41`）。
+- 旧 accept 脚本各追加两条新形态排除项（`examples/struct_method/*` 与
+  `compare/c10_method.sugar.sa2`）；其余既有断言零新增失败。
+- 本段只扩作者输入形态，不改生成 SA 的协议行；按 §44 纪律覆盖率不调整。
+
 # 附篇：定位标记与 Roc 魂深层改造路线（2026-12-03 用户定）
 
 ## 定位标记（全语境适用）
