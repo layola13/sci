@@ -27,6 +27,14 @@
 //! receiver is a loud boundary — no type inference, no ownership tracking.
 //! See SA2-DESIGN.md §72-76.
 //!
+//! Phase 7 (segment 28) adds struct field dot access: whole-RHS `p.x` and
+//! bare-statement `p.x = expr` lower to the hand-written `load p+OFF as i64`
+//! / `store p+OFF, expr as i64` protocol. The receiver must be bound by an
+//! earlier struct literal in this or an enclosing block; field names, slot
+//! offsets and types come only from that declaration. Chains, unknown fields,
+//! struct-typed fields and non-struct receivers are loud boundaries.
+//! See SA2-DESIGN.md §77-81.
+//!
 //! Phase 2 adds a purely mechanical scope-exit rule: every variable declared
 //! in a lexical scope (`x = ...` inside the body) is released with `!x` on
 //! every exit path from that scope (block end, break, continue, return), in
@@ -1498,8 +1506,16 @@ const StructDecl = struct {
     size: usize,
 };
 
+/// A name bound by a struct literal in this block. Segment 28 field access
+/// reads the field table of `type_name`; no type is inferred from the value.
+const StructValue = struct {
+    name: []const u8,
+    type_name: []const u8,
+};
+
 const StructScope = struct {
     decls: std.ArrayListUnmanaged(StructDecl) = .empty,
+    values: std.ArrayListUnmanaged(StructValue) = .empty,
 };
 
 fn isStructKeywordAt(t: []const u8) bool {
@@ -1547,12 +1563,30 @@ fn lookupStruct(ctx: *const Ctx, name: []const u8) ?*const StructDecl {
     return null;
 }
 
+/// Innermost-scope-first lookup for segment 28 field access receivers. A
+/// later literal binding of the same name shadows an earlier one.
+fn lookupStructValue(ctx: *const Ctx, name: []const u8) ?*const StructValue {
+    var si = ctx.struct_scopes.items.len;
+    while (si > 0) {
+        si -= 1;
+        const vs = ctx.struct_scopes.items[si].values.items;
+        var vi = vs.len;
+        while (vi > 0) {
+            vi -= 1;
+            if (std.mem.eql(u8, vs[vi].name, name)) return &vs[vi];
+        }
+    }
+    return null;
+}
+
 fn isOwnStructError(err: anyerror) bool {
     return switch (err) {
         error.StructMissingName, error.StructMalformed, error.StructFieldTypeUnsupported,
         error.StructFieldTypeUndeclared, error.StructDuplicateField, error.StructLiteralDuplicateField,
         error.StructRedefinition, error.StructUndeclaredType, error.StructUnknownField, error.StructFieldTypeMismatch,
-        error.StructLiteralBadContext, error.StructLiteralMalformed, error.StructNotDecl => true,
+        error.StructLiteralBadContext, error.StructLiteralMalformed, error.StructNotDecl,
+        error.StructFieldReceiverNotDeclared, error.StructFieldUnknown, error.StructFieldChainUnsupported,
+        error.StructFieldTypeNotReleased, error.StructFieldBadContext => true,
         else => false,
     };
 }
@@ -1572,7 +1606,12 @@ fn structErrorMessage(err: anyerror) []const u8 {
         error.StructLiteralBadContext => "struct literal is only allowed as an assignment RHS (SA2-DESIGN.md §63)",
         error.StructLiteralMalformed => "malformed struct literal (expected `NAME { field: value, ... }` on one line)",
         error.StructNotDecl => "struct is only allowed as a declaration at line start (SA2-DESIGN.md §61)",
-        else => "struct boundary (SA2-DESIGN.md §61-64)",
+        error.StructFieldReceiverNotDeclared => "`.` field access receiver is not bound by an earlier struct literal (SA2-DESIGN.md §78)",
+        error.StructFieldUnknown => "field is not in the receiver's struct declaration (SA2-DESIGN.md §78)",
+        error.StructFieldChainUnsupported => "chained field access (`p.inner.x`) is not released; one field per access (SA2-DESIGN.md §79)",
+        error.StructFieldTypeNotReleased => "struct-typed field access is not released; only i64 fields have a released slot (SA2-DESIGN.md §79)",
+        error.StructFieldBadContext => "struct field access is only allowed as a whole assignment RHS or a bare `p.x = expr` statement (SA2-DESIGN.md §80)",
+        else => "struct boundary (SA2-DESIGN.md §61-64, §77-81)",
     };
 }
 
@@ -1914,6 +1953,124 @@ fn hasBadStructLiteral(line: []const u8, ctx: *const Ctx) bool {
             continue;
         }
         i += 1;
+    }
+    return false;
+}
+
+// ---- Segment 28: struct field dot access --------------------------------
+//
+// `p.x` / `p.x = expr` are pure structural descents onto the record laid out
+// by segment 24. Receiver, field name, slot offset and scalar type all come
+// from the source-visible declaration; nothing is inferred, and no new SA
+// instruction is emitted. See SA2-DESIGN.md §77-81.
+
+const StructFieldAccess = struct {
+    recv: []const u8,
+    field: []const u8,
+    chain: bool,
+};
+
+/// Cover `<recv>.<field>` as a whole RHS (a trailing `//` comment is allowed).
+/// A method call `<recv>.<method>(...)` is not a field access: it is left to
+/// the Vec path. A second dot is flagged as a chain so it can be rejected
+/// loudly instead of being silently cut short.
+fn structFieldAccessParts(rhs_in: []const u8) ?StructFieldAccess {
+    const s = stripVecTrailingComment(rhs_in);
+    const dot = std.mem.indexOfScalar(u8, s, '.') orelse return null;
+    const recv = trim(s[0..dot]);
+    if (!isIdentifier(recv)) return null;
+    const rest = std.mem.trimStart(u8, s[dot + 1 ..], " \t");
+    const second = std.mem.indexOfScalar(u8, rest, '.');
+    const field = trim(rest[0 .. second orelse rest.len]);
+    if (!isIdentifier(field)) return null;
+    if (second == null and trim(rest[field.len..]).len != 0) return null;
+    return .{ .recv = recv, .field = field, .chain = second != null };
+}
+
+/// Plain `LHS = RHS` only; `+=` / `==` / `!=` / comparisons are not writes.
+fn plainAssignEq(t: []const u8) ?usize {
+    for (t, 0..) |c, i| {
+        if (c != '=') continue;
+        if (i == 0) return i;
+        const prev = t[i - 1];
+        if (prev == '=' or prev == '!' or prev == '<' or prev == '>' or
+            prev == '+' or prev == '-' or prev == '*' or prev == '/' or
+            prev == '%') continue;
+        return i;
+    }
+    return null;
+}
+
+fn structFieldDecl(ctx: *const Ctx, value: *const StructValue, field: []const u8) ?StructField {
+    const decl = lookupStruct(ctx, value.type_name) orelse return null;
+    for (decl.fields) |f| {
+        if (std.mem.eql(u8, f.name, field)) return f;
+    }
+    return null;
+}
+
+/// Emit `lhs = load recv+OFF as i64`, byte-identical to the hand-written form.
+fn lowerStructFieldRead(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    recv: []const u8,
+    field: []const u8,
+    lhs: []const u8,
+    indent: []const u8,
+    ctx: *const Ctx,
+) !void {
+    const value = lookupStructValue(ctx, recv) orelse return error.StructFieldReceiverNotDeclared;
+    const f = structFieldDecl(ctx, value, field) orelse return error.StructFieldUnknown;
+    if (!std.mem.eql(u8, f.type_name, "i64")) return error.StructFieldTypeNotReleased;
+    try appendLine(out, allocator, "{s}{s} = load {s}+{d} as i64", .{ indent, lhs, recv, f.offset });
+}
+
+/// Emit `store recv+OFF, operand as i64`; the RHS reuses the existing
+/// expression layer (including the optional `as i64` erasure) verbatim.
+fn lowerStructFieldWrite(
+    allocator: std.mem.Allocator,
+    out: *std.array_list.Managed(u8),
+    recv: []const u8,
+    field: []const u8,
+    rhs: []const u8,
+    indent: []const u8,
+    ctx: *Ctx,
+) !void {
+    const value = lookupStructValue(ctx, recv) orelse return error.StructFieldReceiverNotDeclared;
+    const f = structFieldDecl(ctx, value, field) orelse return error.StructFieldUnknown;
+    if (!std.mem.eql(u8, f.type_name, "i64")) return error.StructFieldTypeNotReleased;
+    const operand = try lowerStructScalarValue(allocator, out, rhs, indent, ctx);
+    try appendLine(out, allocator, "{s}store {s}+{d}, {s} as i64", .{
+        indent, recv, f.offset, operand,
+    });
+}
+
+/// Any `<ident>.<ident>` left on a line no sugar consumed is a loud boundary.
+/// Method calls (`.push(`, `.len()`) and decimal literals (`3.14`) are not
+/// field accesses; strings and `//` comments are skipped verbatim.
+fn hasBadStructFieldSurface(line: []const u8) bool {
+    const t = trim(line);
+    if (std.mem.startsWith(u8, t, "@import") or std.mem.startsWith(u8, t, "//")) return false;
+    var in_string = false;
+    var i: usize = 0;
+    while (i < line.len) : (i += 1) {
+        const c = line[i];
+        if (c == '"' and (i == 0 or line[i - 1] != '\\')) {
+            in_string = !in_string;
+            continue;
+        }
+        if (!in_string and c == '/' and i + 1 < line.len and line[i + 1] == '/') return false;
+        if (in_string or c != '.' or i == 0) continue;
+        var start = i - 1;
+        while (start > 0 and (std.ascii.isAlphanumeric(line[start - 1]) or line[start - 1] == '_')) start -= 1;
+        if (!std.ascii.isAlphabetic(line[start]) and line[start] != '_') continue; // e.g. 3.14
+        if (i + 1 >= line.len or !(std.ascii.isAlphabetic(line[i + 1]) or line[i + 1] == '_')) continue;
+        var j = i + 1;
+        while (j < line.len and (std.ascii.isAlphanumeric(line[j]) or line[j] == '_')) j += 1;
+        var k = j;
+        while (k < line.len and (line[k] == ' ' or line[k] == '\t')) k += 1;
+        if (k < line.len and line[k] == '(') continue; // a method call, not a field
+        return true;
     }
     return false;
 }
@@ -2849,6 +3006,12 @@ fn parseBlock(
                     if (gl.len == 0) continue;
                     try nodes.append(.{ .generated = gl });
                 }
+                // Segment 28: bind the constructed name to its declared type
+                // in this block, so `p.x` can find the field table. Nested
+                // literal temporaries are never registered here.
+                const head = parseStructLiteralHead(asn.rhs).?;
+                const scope = &ctx.struct_scopes.items[ctx.struct_scopes.items.len - 1];
+                try scope.values.append(allocator, .{ .name = asn.name, .type_name = head.type_name });
                 idx.* += 1;
                 continue;
             }
@@ -2896,6 +3059,76 @@ fn parseBlock(
             return fail(ctx, line_no, vecErrorMessage(error.VecMethodBadContext), error.VecMethodBadContext);
         }
 
+        // Segment 28: field write `p.x = expr`. The dotted LHS is detected
+        // before the generic assignment path so it can never pass through as
+        // raw SA. Reuse the standard expression layer for the RHS.
+        const t_field = trim(effective_line);
+        // Comment prose may contain `p.x = ...` or `1..5 = 15`; it is not
+        // code and must never become a field write boundary.
+        const field_write_ok = !std.mem.startsWith(u8, t_field, "//") and
+            !std.mem.startsWith(u8, t_field, "@import");
+        if (field_write_ok) {
+          if (plainAssignEq(t_field)) |eq| {
+            const lhs = trim(t_field[0..eq]);
+            if (std.mem.indexOfScalar(u8, lhs, '.') != null) {
+                const acc = structFieldAccessParts(lhs) orelse
+                    return fail(ctx, line_no, structErrorMessage(error.StructFieldBadContext), error.StructFieldBadContext);
+                if (acc.chain)
+                    return fail(ctx, line_no, structErrorMessage(error.StructFieldChainUnsupported), error.StructFieldChainUnsupported);
+                var snippet = std.array_list.Managed(u8).init(allocator);
+                lowerStructFieldWrite(allocator, &snippet, acc.recv, acc.field,
+                    trim(t_field[eq + 1 ..]), leadingWhitespace(effective_line), ctx) catch |err| {
+                    if (isOwnStructError(err))
+                        return fail(ctx, line_no, structErrorMessage(err), err);
+                    if (err == error.BadTernary)
+                        return fail(ctx, line_no, "ternary boundary: arms must be expressions and condition must be an expression", err);
+                    return fail(ctx, line_no, "expression error (float/unknown form is a boundary)", err);
+                };
+                var fit = std.mem.splitScalar(u8, snippet.items, '\n');
+                while (fit.next()) |gl| {
+                    if (gl.len == 0) continue;
+                    try nodes.append(.{ .generated = gl });
+                }
+                idx.* += 1;
+                continue;
+            }
+          }
+        }
+
+        // Segment 28: field read as a whole assignment RHS. A `.len` / `.ptr`
+        // access on a name that is not a struct binding is left to the string
+        // path (so its established diagnostic is unchanged); every other
+        // non-struct receiver is a loud boundary here.
+        if (assignmentLiteralRhs(t_field)) |asn| {
+            if (structFieldAccessParts(asn.rhs)) |acc| {
+                const is_struct = lookupStructValue(ctx, acc.recv) != null;
+                if (!is_struct and
+                    (std.mem.eql(u8, acc.field, "len") or std.mem.eql(u8, acc.field, "ptr")) and
+                    !acc.chain)
+                {
+                    // Defer to segment 25 (string receiver, including its
+                    // unbound-receiver negative case).
+                } else {
+                    if (acc.chain)
+                        return fail(ctx, line_no, structErrorMessage(error.StructFieldChainUnsupported), error.StructFieldChainUnsupported);
+                    var snippet = std.array_list.Managed(u8).init(allocator);
+                    lowerStructFieldRead(allocator, &snippet, acc.recv, acc.field,
+                        asn.name, leadingWhitespace(effective_line), ctx) catch |err| {
+                        if (isOwnStructError(err))
+                            return fail(ctx, line_no, structErrorMessage(err), err);
+                        return fail(ctx, line_no, "struct field boundary", err);
+                    };
+                    var fit = std.mem.splitScalar(u8, snippet.items, '\n');
+                    while (fit.next()) |gl| {
+                        if (gl.len == 0) continue;
+                        try nodes.append(.{ .generated = gl });
+                    }
+                    idx.* += 1;
+                    continue;
+                }
+            }
+        }
+
         // Segment 25: a bare string literal or a whole-RHS `.len` / `.ptr`
         // access is the only string sugar surface. Both descend to existing
         // SA lines; every other occurrence is a loud boundary. This runs
@@ -2930,6 +3163,13 @@ fn parseBlock(
         }
         if (hasBadStringSurface(t_string)) {
             return fail(ctx, line_no, stringErrorMessage(error.StringLiteralBadContext), error.StringLiteralBadContext);
+        }
+
+        // Segment 28: any field access left over in a condition, a call
+        // argument, a mixed expression or a compound assignment is a loud
+        // boundary — never a silent raw-SA pass-through.
+        if (hasBadStructFieldSurface(effective_line)) {
+            return fail(ctx, line_no, structErrorMessage(error.StructFieldBadContext), error.StructFieldBadContext);
         }
 
         if (loopKeywordPrefix(t)) |prefix_len| {
@@ -3280,7 +3520,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v7";
+pub const expander_version = "sa2-expand-v8";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -5243,6 +5483,208 @@ test "segment27: lowering is deterministic across repeated expansions" {
         "    v = V.new()\n" ++
         "    base = v.ptr()\n" ++
         "    x = v.get(base, 0)\n";
+    const one = try expandForTest(a, src);
+    const two = try expandForTest(a, src);
+    try std.testing.expectEqualStrings(one, two);
+}
+
+// ---- Segment 28: struct field dot access ---------------------------------
+
+test "segment28: field read lowers to the exact handwritten load" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: 1 }\n" ++
+        "    y = p.x\n");
+    try std.testing.expectEqualStrings(
+        "    p = stack_alloc 8\n" ++
+        "    store p+0, 1 as i64\n" ++
+        "    y = load p+0 as i64\n" ++
+        "\n", got);
+}
+
+test "segment28: field write lowers to the exact handwritten store" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: 3, y: 4 }\n" ++
+        "    p.y = 9\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store p+8, 9 as i64\n") != null);
+}
+
+test "segment28: user rewrite expands byte-for-byte like the hand-written c05" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "// C05-SA2: stack-record construction plus field read and write-back.\n" ++
+        "// Expected exit code: 7.\n" ++
+        "struct P { x: i64, y: i64 }\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    let p = P { x: 3, y: 4 }\n" ++
+        "    x = p.x\n" ++
+        "    y = p.y\n" ++
+        "    x2 = x + y\n" ++
+        "    p.x = x2\n" ++
+        "    r = p.x\n" ++
+        "    return r\n");
+    const want =
+        "// C05-SA2: stack-record construction plus field read and write-back.\n" ++
+        "// Expected exit code: 7.\n" ++
+        "@main() -> i32:\n" ++
+        "L_ENTRY:\n" ++
+        "    p = stack_alloc 16\n" ++
+        "    store p+0, 3 as i64\n" ++
+        "    store p+8, 4 as i64\n" ++
+        "    x = load p+0 as i64\n" ++
+        "    y = load p+8 as i64\n" ++
+        "    __sa2_e_0 = add x, y\n" ++
+        "    x2 = __sa2_e_0\n" ++
+        "    store p+0, x2 as i64\n" ++
+        "    r = load p+0 as i64\n" ++
+        "    return r\n" ++
+        "\n";
+    try std.testing.expectEqualStrings(want, got);
+}
+
+test "segment28: explicit let binding lowers identically to the bare form" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const decl = "struct P { x: i64 }\n";
+    const bare = try expandForTest(a, decl ++ "    p = P { x: 1 }\n    y = p.x\n");
+    const let_ = try expandForTest(a, decl ++ "    let p = P { x: 1 }\n    y = p.x\n");
+    try std.testing.expectEqualStrings(bare, let_);
+}
+
+test "segment28: offsets come from declaration order, not field spelling" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { a: i64, b: i64, c: i64 }\n" ++
+        "    p = P { b: 2 }\n" ++
+        "    x = p.b\n" ++
+        "    y = p.c\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = load p+8 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    y = load p+16 as i64\n") != null);
+}
+
+test "segment28: field write RHS reuses the expression layer and erases as i64" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: 1 }\n" ++
+        "    p.x = 1 + 2\n" ++
+        "    p.x = 7 as i64\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    __sa2_e_0 = add 1, 2\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store p+0, __sa2_e_0 as i64\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "    store p+0, 7 as i64\n") != null);
+}
+
+test "segment28: one binding can be read and written repeatedly" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: 1 }\n" ++
+        "    a = p.x\n" ++
+        "    b = p.x\n" ++
+        "    p.x = a\n" ++
+        "    c = p.x\n");
+    try std.testing.expectEqual(std.mem.count(u8, got, "load p+0 as i64"), 3);
+    try std.testing.expectEqual(std.mem.count(u8, got, "store p+0, a as i64"), 1);
+}
+
+test "segment28: undeclared receiver and unknown field are loud" {
+    const cases = [_]struct { src: []const u8, err: anyerror }{
+        .{ .src = "struct P { x: i64 }\n    q = call @f()\n    y = q.x\n", .err = error.StructFieldReceiverNotDeclared },
+        .{ .src = "struct P { x: i64 }\n    q = call @f()\n    q.x = 3\n", .err = error.StructFieldReceiverNotDeclared },
+        .{ .src = "struct P { x: i64 }\n    p = P { x: 1 }\n    y = p.z\n", .err = error.StructFieldUnknown },
+        .{ .src = "struct P { x: i64 }\n    p = P { x: 1 }\n    p.z = 3\n", .err = error.StructFieldUnknown },
+    };
+    for (cases) |c| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        try std.testing.expectError(c.err, expandForTest(arena.allocator(), c.src));
+    }
+}
+
+test "segment28: chains and struct-typed fields are loud" {
+    const a = std.heap.page_allocator;
+    const chain_src =
+        "struct I { a: i64 }\n" ++
+        "struct O { h: I }\n" ++
+        "    o = O { h: I { a: 1 } }\n";
+    try std.testing.expectError(error.StructFieldChainUnsupported, expandForTest(a,
+        chain_src ++ "    y = o.h.a\n"));
+    try std.testing.expectError(error.StructFieldChainUnsupported, expandForTest(a,
+        chain_src ++ "    o.h.a = 3\n"));
+    try std.testing.expectError(error.StructFieldTypeNotReleased, expandForTest(a,
+        chain_src ++ "    y = o.h\n"));
+    try std.testing.expectError(error.StructFieldTypeNotReleased, expandForTest(a,
+        chain_src ++ "    o.h = o.h\n"));
+}
+
+test "segment28: bad contexts are loud, never raw pass-through" {
+    const a = std.heap.page_allocator;
+    const decl =
+        "struct P { x: i64 }\n" ++
+        "    p = P { x: 1 }\n";
+    try std.testing.expectError(error.StructFieldBadContext, expandForTest(a, decl ++ "    y = p.x + 1\n"));
+    try std.testing.expectError(error.StructFieldBadContext, expandForTest(a, decl ++ "    y = call @f(p.x)\n"));
+    try std.testing.expectError(error.StructFieldBadContext, expandForTest(a, decl ++ "    p.x += 1\n"));
+    try std.testing.expectError(error.StructFieldBadContext, expandForTest(a,
+        decl ++ "    if p.x {\n        return 1\n    }\n    return 0\n"));
+}
+
+test "segment28: bindings are block-scoped; outer bindings stay visible" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectError(error.StructFieldReceiverNotDeclared, expandForTest(a,
+        "    c = 1\n" ++
+        "    if c {\n" ++
+        "        struct P { x: i64 }\n" ++
+        "        p = P { x: 1 }\n" ++
+        "    }\n" ++
+        "    y = p.x\n"));
+    const got = try expandForTest(a,
+        "    struct P { x: i64 }\n" ++
+        "    p = P { x: 1 }\n" ++
+        "    c = 1\n" ++
+        "    if c {\n" ++
+        "        y = p.x\n" ++
+        "    }\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "y = load p+0 as i64") != null);
+}
+
+test "segment28: string .len kept its own diagnostic beside struct sugar" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // An unbound `.len` still belongs to segment 25, not to struct fields.
+    try std.testing.expectError(error.StringNotLiteralBound, expandForTest(a, "    y = q.len\n"));
+    // A bound string receiver is still consumed by segment 25 even when a
+    // struct declaration is present in the same file.
+    const got = try expandForTest(a,
+        "struct P { x: i64 }\n" ++
+        "    s = \"abcd\"\n" ++
+        "    n = s.len\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "n = load s+Slice_len as u64") != null);
+}
+
+test "segment28: lowering is deterministic across repeated expansions" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const src =
+        "struct P { x: i64, y: i64 }\n" ++
+        "    p = P { x: 1 + 2, y: 4 }\n" ++
+        "    a = p.y\n" ++
+        "    p.x = a\n";
     const one = try expandForTest(a, src);
     const two = try expandForTest(a, src);
     try std.testing.expectEqualStrings(one, two);
