@@ -1,0 +1,32 @@
+// 宿主符号簇 SIMD/检索加速族验收语料（段 37-asm-host-symbols）。
+// 只走 asm 路。sa_hexdec 把 4 个 ASCII hex 字符解成 2 字节（0x42,0x61），
+// 返回输出长度 2。预期 stdout（逐字节）："ok\n"
+@extern sa_hexdec(in_ptr: ptr, in_len: u64, out_ptr: ptr) -> u64
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const OK = utf8:"ok\n"
+@const ERR = utf8:"error\n"
+
+@main() -> i32:
+L_ENTRY:
+    in = alloc 8
+    out = alloc 8
+    store in+0, 52 as u8              // '4'
+    store in+1, 50 as u8              // '2'
+    store in+2, 54 as u8              // '6'
+    store in+3, 49 as u8              // '1'
+    n = call @sa_hexdec(&in, 4, &out)
+    b0 = load out+0 as u8
+    b1 = load out+1 as u8
+    ok1 = eq n, 2
+    ok2 = eq b0, 66                   // 0x42
+    ok3 = eq b1, 97                   // 0x61
+    a = and ok1, ok2
+    b = and a, ok3
+    br b -> L_OK, L_ERR
+L_OK:
+    call @sa_print_bytes(&OK, 3)
+    return 0
+L_ERR:
+    call @sa_print_bytes(&ERR, 6)
+    return 1

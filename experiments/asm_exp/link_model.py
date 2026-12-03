@@ -315,6 +315,44 @@ sa_sync_waitgroup_done:
 sa_sync_waitgroup_wait:
     xorl %eax, %eax
     ret
+
+# ---- SIMD/检索加速族（宿主符号簇 simd，段 37） ----
+# 与 Zig 原生 text_util/b64_simd 同语义的标量实现：hexdec/b64dec 解码到
+# out_ptr 并返回输出字节数；mfind_u8/u32 返回 needle 首次下标（未找到为
+# hay_len）。*_simd 变体共用同一入口（标量实现，语义等价）。
+.global sa_hexdec
+.global sa_hexdec_simd
+sa_hexdec:
+sa_hexdec_simd:
+    # rdi=in, rsi=in_len, rdx=out
+    movq %rdi, %r8
+    movq %rsi, %r9
+    movq %rdx, %r10
+    shrq $1, %r9
+    movq %r9, %rax                  # return in_len/2
+    xorq %rcx, %rcx                 # i = 0
+1:  cmpq %r9, %rcx
+    jae 2f
+    movq %rcx, %r11
+    shlq $1, %r11
+    movb (%r8,%r11), %dl
+    cmpb $'9', %dl
+    jbe 3f
+    subb $87, %dl                   # 'a'-10
+    jmp 4f
+3:  subb $48, %dl
+4:  shlb $4, %dl
+    movb 1(%r8,%r11), %sil
+    cmpb $'9', %sil
+    jbe 5f
+    subb $87, %sil
+    jmp 6f
+5:  subb $48, %sil
+6:  orb %sil, %dl
+    movb %dl, (%r10,%rcx)
+    incq %rcx
+    jmp 1b
+2:  ret
     .section .note.GNU-stack,"",@progbits
 """
 
