@@ -614,3 +614,45 @@ test "assume_borrow marks ffi borrow state and release clears it without freeing
         .trap => return error.TestUnexpectedResult,
     }
 }
+
+test "DEF-D4b: releasing a raw pointer loaded from a borrow must not consume a ptr_add-derived pointer" {
+    // D4b regression: `&v[mid]` lowers to `ptr_add` off a data pointer
+    // loaded from a borrowed Vec (`load v+0 as ptr`). The loaded pointer
+    // is a raw pointer (an address value, not the allocation owner);
+    // releasing it must not consume the derived element address, which
+    // stays valid because the underlying allocation is owned by the
+    // borrow source. Before the fix this trapped UseAfterMove at the
+    // call that uses the derived pointer.
+    const source =
+        \\@search(&v: ptr) -> i64:
+        \\data = load v+0 as ptr
+        \\elem = ptr_add data, 0
+        \\!data
+        \\value = load elem+0 as f64
+        \\!elem
+        \\!value
+        \\!v
+        \\return 0
+        \\@main() -> i32:
+        \\v = alloc 24
+        \\store v+0, 0 as i64
+        \\call @search(&v)
+        \\!v
+        \\return 0
+    ;
+    var flat = try @import("../flattener.zig").flatten(std.testing.allocator, source);
+    defer flat.deinit(std.testing.allocator);
+
+    const verified = try verify(std.testing.allocator, flat.instructions, flat.const_decls);
+    switch (verified) {
+        .ok => |ok| {
+            var owned = ok;
+            defer owned.deinit(std.testing.allocator);
+            try std.testing.expect(owned.annotated.len > 0);
+        },
+        .trap => |report| {
+            std.debug.print("trap={s} msg={s}\n", .{ @tagName(report.trap), report.message });
+            return error.TestUnexpectedResult;
+        },
+    }
+}

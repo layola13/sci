@@ -5,10 +5,12 @@ const VerifyBodyResult = @import("reg_state_change.zig").VerifyBodyResult;
 const assignValue = @import("collect_metadata.zig").assignValue;
 const captureLabelSnapshot = @import("const_trap.zig").captureLabelSnapshot;
 const clearBorrow = @import("clear_borrow_ctx.zig").clearBorrow;
+const clearInteriorNode = @import("snapshot_merge_state_in_scope.zig").clearInteriorNode;
 const constTrap = @import("const_trap.zig").constTrap;
 const consumeAtContractBoundary = @import("clear_borrow_ctx.zig").consumeAtContractBoundary;
 const consumeInteriorValue = @import("snapshot_merge_state_in_scope.zig").consumeInteriorValue;
 const consumeSourceValue = @import("collect_metadata.zig").consumeSourceValue;
+const detachInteriorChild = @import("snapshot_merge_state_in_scope.zig").detachInteriorChild;
 const hasActiveBorrowRefs = @import("const_trap.zig").hasActiveBorrowRefs;
 const hasInteriorTree = @import("const_trap.zig").hasInteriorTree;
 const isConstData = @import("reg_state_change.zig").isConstData;
@@ -98,7 +100,24 @@ pub fn armRelease(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classi
         }
         if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags)) |tr| return tr;
         if (hasInteriorTree(vb.state, vb.interior_first_child, item.operands[0].reg)) {
-            consumeInteriorValue(vb.state, vb.interior_parent, vb.interior_first_child, vb.interior_next_sibling, item.operands[0].reg);
+            if ((vb.flags[idx] & regFlagRawPointer) != 0) {
+                // DEF-D4b: releasing a raw pointer (an address value
+                // loaded from a borrow, e.g. a Vec's data pointer)
+                // must not consume pointers derived from it via
+                // ptr_add. The underlying allocation is owned by the
+                // borrow source, not by this temporary, so the
+                // derived pointers stay valid and may be used after
+                // the base is released (e.g. `&v[mid]` passed to a
+                // fn taking &f64). Detach the children (unlink them
+                // from this base) without consuming them, detach this
+                // base from its own parent, and mark the base itself
+                // consumed so loop-head phi merges still agree.
+                detachInteriorChild(vb.state, vb.interior_parent, vb.interior_first_child, vb.interior_next_sibling, item.operands[0].reg);
+                clearInteriorNode(vb.state, vb.interior_parent, vb.interior_first_child, vb.interior_next_sibling, item.operands[0].reg);
+                vb.state[idx] = maskOf(.consumed);
+            } else {
+                consumeInteriorValue(vb.state, vb.interior_parent, vb.interior_first_child, vb.interior_next_sibling, item.operands[0].reg);
+            }
         } else {
             vb.state[idx] = maskOf(.consumed);
         }
