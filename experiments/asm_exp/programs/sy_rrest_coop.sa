@@ -1,0 +1,60 @@
+// coop 族 3 枚符号端到端验收（段 41g）。状态机步 + run_main 驱动。
+@extern sa_coop_take_result(&out_status: ptr) -> i32
+@extern sa_coop_finish() -> void
+@extern sa_coop_run_main(*entry: ptr, arg: ptr) -> i32
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const NL = utf8:"\n"
+@const OK = utf8:"COOP_OK\n"
+@const BAD = utf8:"COOP_BAD\n"
+@const ROOT_VT = vtable { call = @root_step }
+
+@print_u64(v: u64) -> void:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    return
+
+@root_step(frame: ptr) -> void:
+    state = load frame+0 as u64
+    is0 = eq state, 0
+    br is0 -> L0, L1
+L0:
+    store frame+0, 1 as u64
+    slot = stack_alloc 4
+    has = call @sa_coop_take_result(&slot)
+    code = zext has as u64
+    call @print_u64(code)
+    call @sa_coop_finish()
+    return
+L1:
+    call @sa_coop_finish()
+    return
+
+@main() -> i32:
+    frame = alloc 8
+    store frame+0, 0 as u64
+    vt = &ROOT_VT
+    fncell = load vt+0 as ptr
+    raw = *fncell
+    safe = assume_safe raw
+    rc = call @sa_coop_run_main(*safe, frame)
+    rcu = zext rc as u64
+    call @print_u64(rcu)
+    ok1 = eq rcu, 0
+    br ok1 -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&OK, 8)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&BAD, 9)
+    return 1

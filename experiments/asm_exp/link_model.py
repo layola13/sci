@@ -722,7 +722,16 @@ def prep():
                 str(rtnet_c), "-o", str(rtnet_o)])
     if cres.returncode != 0:
         raise SystemExit("sa_rtnet.c compile failed: " + cres.stderr.decode()[:400])
-    libs = [rtnet_o]
+    # 剩余各族 sa_std 运行时符号（段 41g）：compress/math/coop/multipart/
+    # fs/esc/select/process/global，同样编成纯可重定位对象并入归档；对象只对
+    # sa_rtnet/sa_std_runtime 提供的符号有 undefined，不带 libc 依赖。
+    rtrest_c = EXP / "sa_rtrest.c"
+    rtrest_o = OUT / "sa_rtrest.o"
+    cres = run([cc, "-O2", "-fno-stack-protector", "-ffreestanding", "-c",
+                str(rtrest_c), "-o", str(rtrest_o)])
+    if cres.returncode != 0:
+        raise SystemExit("sa_rtrest.c compile failed: " + cres.stderr.decode()[:400])
+    libs = [rtnet_o, rtrest_o]
     for f in sorted((ROOT / "sa_std").rglob("*.sa")):
         rel = f.relative_to(ROOT)
         stem = str(rel).replace("/", "__")[:-3]

@@ -1,0 +1,90 @@
+// fs 族 3 枚 sa_std 符号端到端验收（段 41g）：真 openat/read 系统调用。
+// 输入文件由验收器写入 /tmp/rrfs.txt，内容固定为 "abc\n"。
+@extern sa_std_fs_open_write(&path: ptr, path_len: u64, truncate: u32, &out_handle: ptr) -> i32
+@extern sa_std_fs_open_read(&path: ptr, path_len: u64, &out_handle: ptr) -> i32
+@extern sa_std_read(handle: u64, &out: ptr, out_cap: u64, &out_read: ptr) -> i32
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const INPATH = utf8:"/tmp/rrfs.txt"
+@const OUTPATH = utf8:"/tmp/rrfs_out.txt"
+@const NL = utf8:"\n"
+@const OK = utf8:"FS_OK\n"
+@const BAD = utf8:"FS_BAD\n"
+
+@print_u64(v: u64) -> void:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    return
+
+@byte_at(p: ptr, i: u64) -> u64:
+    q = ptr_add p, i
+    b = load q+0 as u8
+    v = zext b as u64
+    return v
+
+@main() -> i32:
+    wh = stack_alloc 8
+    wst = call @sa_std_fs_open_write(&OUTPATH, 17, 1, &wh)
+    wv = load wh+0 as u64
+    whok = ne wv, 0
+    rh = stack_alloc 8
+    rst = call @sa_std_fs_open_read(&INPATH, 13, &rh)
+    rv = load rh+0 as u64
+    rhok = ne rv, 0
+    buf = alloc 8
+    nslot = stack_alloc 8
+    rd = call @sa_std_read(rv, &buf, 8, &nslot)
+    n = load nslot+0 as u64
+    b0 = call @byte_at(buf, 0)
+    b1 = call @byte_at(buf, 1)
+    b2 = call @byte_at(buf, 2)
+    b3 = call @byte_at(buf, 3)
+    su1 = zext wst as u64
+    su2 = zext rst as u64
+    su3 = zext rd as u64
+    wo = zext whok as u64
+    ro = zext rhok as u64
+    call @print_u64(su1)
+    call @print_u64(wo)
+    call @print_u64(su2)
+    call @print_u64(ro)
+    call @print_u64(su3)
+    call @print_u64(n)
+    call @print_u64(b0)
+    call @print_u64(b1)
+    call @print_u64(b2)
+    call @print_u64(b3)
+    wbad = eq wo, 0
+    rbad = eq ro, 0
+    x1 = or su1, wbad
+    x2 = or su2, rbad
+    nbad = ne n, 4
+    x3 = or su3, nbad
+    x4 = or x1, x2
+    x5 = or x3, x4
+    bbad1 = ne b0, 97
+    bbad2 = ne b1, 98
+    bbad3 = ne b2, 99
+    bbad4 = ne b3, 10
+    bbad = or bbad1, bbad2
+    bbad2 = or bbad3, bbad4
+    bbad3 = or bbad, bbad2
+    allbad = or x5, bbad3
+    good = eq allbad, 0
+    br good -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&OK, 6)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&BAD, 7)
+    return 1
