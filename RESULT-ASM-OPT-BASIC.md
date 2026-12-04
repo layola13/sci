@@ -5,12 +5,13 @@
 - 新增 `src/emit_x86/peephole.zig`：流式 GNU-as 文本过滤层（单行 lookahead，固定缓冲，无逐行堆分配）。
 - `src/emit_x86/mod.zig`：新增 `emitSourceWithOpts`；`emitSource` / `emitSourceEx` 保持原签名并走全关路径。发射期在 `emitBinary` 加字面量折叠、字面量操作数直接进 ALU 指令、`mul` 正 2 的幂改 `shlq`。
 - CLI：`--asm-opt=off|basic`（`--asm-opt off|basic` 同义），只接在 `build-asm`；缺值 `SA-CLI-023`、非法值 `SA-CLI-024`，不静默回退。缺省 `off`。
-- 实现提交：`27aba71c`（分支 `asm-opt-basic`，基于 `c5041cb8`）。
+- 实现提交：`27aba71c` + `9e6a9628`（lookahead 双发修复）（分支 `asm-opt-basic`，基于 `c5041cb8`）。
 
 ## 提交号
 
 - 实现：`27aba71c` — `asm: add opt-in block-local peephole layer (CB seg-57)`
-- 本文档：随其后提交（见末尾 git log）。
+- 修复：`9e6a9628` — `asm opt: fix lookahead double-emission in peephole filter`
+- 本文档：`6968790f`（初次）与随后的同步更新提交。
 
 ## 设计要点
 
@@ -35,10 +36,11 @@
 ## 交付证据（未跑验证，仅仓库状态）
 
 ```text
-$ git log --oneline -3
+$ git log --oneline -4
+9e6a9628 asm opt: fix lookahead double-emission in peephole filter
+6968790f docs: RESULT-ASM-OPT-BASIC (CB seg-57, implementation 27aba71c)
 27aba71c asm: add opt-in block-local peephole layer (CB seg-57)
 c5041cb8 REF-BACKEDGE: pre-scan loop headers so backedge phi checks survive snapshot eviction
-ac0b6505 compiler: add memmove overlapping bulk-copy primitive (LLVM intrinsic + asm direction-aware rep movsb); adopt in vec insert (CB seg-54)
 
 $ ls -l src/emit_x86/peephole.zig src/emit_x86/mod.zig src/emit_options.zig \
         src/cli/types.zig src/cli/options.zig src/cli/errors.zig \
