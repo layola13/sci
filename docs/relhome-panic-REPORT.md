@@ -183,7 +183,15 @@ failed command: cd . && ./.zig-cache/o/<hash>/test --cache-dir=./.zig-cache --se
 
 ## 7. 提交
 
-待填：提交号、提交内容、`git log` / `git status` 核对结果。
+- 提交 1：`36e63ca6eafdd1d5ce71a83a538cc9781dfaac84`（分支 `fix-relhome-panic`，
+  父提交 `51519e9e`），14 文件，+652/−7：6 个改动文件（§2 表）、新回归测试
+  `tests/plugin_host_smoke/relhome_panic.zig`、回归矩阵脚本
+  `tests/relhome_panic_matrix.sh`（100755）+ 夹具 `tests/relhome_panic_fixture/`（5 文件）、
+  归档 `docs/relhome-panic-REPORT.md`（本文件）。
+- 提交 2（本文档）：记录提交 1 的提交号，仅改本文档。
+- 核对：`git log` 头为 36e63ca6，`git status` 干净，仅剩既有未跟踪目录
+  `tests/.sla-cache/`（测试缓存杂物，未带入提交）。
+- 未 push：等 muse 推。
 
 ## 8. 证据清单
 
