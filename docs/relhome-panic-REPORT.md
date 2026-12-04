@@ -4,7 +4,7 @@
 - 指派：muse relay id 31572（2026-12-04 ~10:24）；探针接受 relay id 31551
 - 分支：sci `fix-relhome-panic`，从 main `51519e9e` 切出
 - 工作目录：`/media/vdb/relhome-panic-fix/`
-- 状态：修复 + 验收已完成，本地提交待落袋（见 §7），未 push，等 muse 推
+- 状态：修复 + 验收已完成，本地提交已落袋（36e63ca6 + 8e4da54a，见 §7），未 push，等 muse 推（muse 31746：bundle + 谷歌网盘）
 
 ## 0. 结论
 
@@ -92,6 +92,13 @@ install a language frontend plugin for .sla sources (dev mode: SA_PLUGIN_DEV=1) 
 无 panic 文本（`matrix-postfix.log` 中 `rc=134` 出现 0 次，`PANIC` 出现 0 次；
 注：`grep panic` 命中均为工作目录名 `relhome-panic-fix` 本身）。
 不存在目录的 install 格 rc=0：目录由安装流程创建，属正常行为。
+
+install 格输出证据（muse 31746 补记，`matrix-postfix/` 原文）：
+- `install-rel1.out`（rc=0）：`/media/vdb/relhome-panic-fix/matrix-postfix/work/relhome/.local/share/sa_plugins/installed/relhome-minim/current`
+- `install-list-rel1.out`（rc=0）：首行 `plugin	installed_path`，随后 `relhome-minim	…/installed/relhome-minim/current` 与种子 `sla	…/installed/sla/current`
+- `install-relnonexist.out`（rc=0）：`…/work/does-not-exist/.local/share/sa_plugins/installed/relhome-minim/current`
+- `install-abs.out`（rc=0）：`…/work/abshome/.local/share/sa_plugins/installed/relhome-minim/current`
+另：相对源路径安装（`relsrc-test/install-rel-src2.out`，stderr 为空）同样装出 `relhome-minim/current`，覆盖矩阵未列的安装源形式（首次尝试 `install-rel-src.err` 报 `error: FileNotFound`，第二次成功）。
 三项指派缺口（sa run、plugin install、`install.zig` home_path override 相对值）
 均已进矩阵/单元测试覆盖，无剩余缺口。
 
@@ -165,8 +172,22 @@ failed command: cd . && ./.zig-cache/o/<hash>/test --cache-dir=./.zig-cache --se
 结论：Rust 侧相对 HOME 下 check 正常，无 panic；`plugin list` 在 Rust `sla`
 上根本无此子命令，是结构性差异（Zig `sa` 有 plugin 子命令，Rust `sla`
 没有），不是 panic、不是缺陷。双侧同步规则已满足：结果如实记录在案。
-诚实说明：探针文件只记录了 stdout/stderr，未记录所用 Rust 二进制路径与
-各命令退出码原文；check 的 rc=0 以探针执行记录为准。
+
+二进制路径与退出码原文（muse 31746 补记，2026-12-04 ~12:10 在
+`rust-probe2/` 原位重跑，每命令退出码记入同名 `.rc` 文件；首次运行的
+stdout/stderr 原件另存 `rust-probe2/orig-backup/`，重跑输出与之一致）：
+二进制 `/home/ctyun/sa_all/sla/target/debug/sla`（50,684,176 B，2026-12-03 21:53）。
+
+| 命令 | HOME | rc | 输出 |
+|---|---|---|---|
+| check | 绝对 | 0 | `Sla Compiler: Successfully parsed and verified syntax and types of hello_minim.sla.` |
+| check | 相对 `relhome` | 0 | 同上 |
+| build | 相对 `relhome` | 0 | `Sla Compiler: Successfully compiled hello_minim.sla to hello_minim.sa.` |
+| plugin list | 相对 `relhome` | 1 | stderr `Unknown sla command: plugin` |
+| plugin list | 绝对 | 1 | stderr 同上 |
+
+`plugin list` 绝对与相对 HOME 下 rc 与 stderr 完全相同，是 `sla` CLI
+无此子命令的结构性差异，不是 HOME 信号。Rust 侧干净，无 panic。
 
 ## 6. 诚实缺口与未解项
 
@@ -175,7 +196,7 @@ failed command: cd . && ./.zig-cache/o/<hash>/test --cache-dir=./.zig-cache --se
    均跑在该二进制上。
 2. §4.1 的 `failed command:` 行：基线同形、direct 日志 0 failed，
    判定为包装器既有行为、非回退信号；其精确触发机制未深究（见 §4.2 重跑结果）。
-3. Rust 探针未记录二进制路径与退出码原文（见 §5 末）。
+3. ~~Rust 探针未记录二进制路径与退出码原文~~——已补：见 §5（muse 31746），二进制路径与 5 条命令退出码原文均已记入 `rust-probe2/*.rc`。
 4. 矩阵种子依赖 `/media/vdb` 上 formal 安装的 `sla` 插件副本；
    种子缺失时脚本回退为可读 no-frontend 错误，矩阵仍通过（脚本头注释已写明）。
 5. 未做的事：未碰 SAB；未改 `sa` 的相对 HOME 语义之外的行为；
@@ -189,9 +210,10 @@ failed command: cd . && ./.zig-cache/o/<hash>/test --cache-dir=./.zig-cache --se
   `tests/relhome_panic_matrix.sh`（100755）+ 夹具 `tests/relhome_panic_fixture/`（5 文件）、
   归档 `docs/relhome-panic-REPORT.md`（本文件）。
 - 提交 2（本文档）：记录提交 1 的提交号，仅改本文档。
-- 核对：`git log` 头为 36e63ca6，`git status` 干净，仅剩既有未跟踪目录
+- 提交 3（本文档）：补 install 格输出证据（§3）与 Rust 探针二进制路径+退出码原文（§5）（muse 31746），仅改本文档。
+- 核对：`git log` 头为 8e4da54a（提交 2），`git status` 干净，仅剩既有未跟踪目录
   `tests/.sla-cache/`（测试缓存杂物，未带入提交）。
-- 未 push：等 muse 推。
+- 未 push：等 muse 推（muse 31746：bundle + 谷歌网盘）。
 
 ## 8. 证据清单
 
@@ -204,5 +226,5 @@ failed command: cd . && ./.zig-cache/o/<hash>/test --cache-dir=./.zig-cache --se
   `smoke-baseline-direct.log`、`smoke-postfix.log`、`smoke-baseline.log`
 - 构建产物：`/media/vdb/relhome-panic-fix/sa-postfix.bin`、
   `sa-baseline-51519e9e.bin`（另有 11-30 预编译对照 `sa-prebuild-nov30.bin`）
-- Rust 探针：`/media/vdb/relhome-panic-fix/rust-probe/`（6 文件）
+- Rust 探针：`/media/vdb/relhome-panic-fix/rust-probe/`（6 文件）；`/media/vdb/relhome-panic-fix/rust-probe2/`（重跑：5 命令 × .out/.err/.rc + orig-backup/ 首次运行原件 + work/）
 - 归档：sci 仓 `docs/relhome-panic-REPORT.md`，与本文件 `cmp` 一致
