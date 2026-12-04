@@ -1,0 +1,57 @@
+// 宿主符号 sa_mfind_u32 行为验收（段 41e-asm-simd）。只走 asm 路。
+// 固定向量（u32 元素下标 / 未命中返回 len）：
+//   buf [10,20,30,40,50], needle 30             -> 2
+//   同上, needle 99                              -> 5（无匹配）
+//   同上, needle 10                              -> 0
+//   同上, needle 0x100000014（低 32 位为 20）    -> 1
+//   buf2 [7,7,7,7], needle 7                    -> 0（重复取首个）
+// 输出：每行一个位置值。
+
+@extern sa_mfind_u32(ptr: ptr, len: u64, needle: u64) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const NL = utf8:"\n"
+
+@print_u64(v: u64) -> void:
+L_ENTRY:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    !st
+    !n
+    !p
+    !buf
+    !v
+    return
+
+@main() -> i32:
+L_ENTRY:
+    buf = alloc 32
+    store buf+0, 10 as u32
+    store buf+4, 20 as u32
+    store buf+8, 30 as u32
+    store buf+12, 40 as u32
+    store buf+16, 50 as u32
+    f = call @sa_mfind_u32(buf, 5, 30)
+    call @print_u64(f)
+    f = call @sa_mfind_u32(buf, 5, 99)
+    call @print_u64(f)
+    f = call @sa_mfind_u32(buf, 5, 10)
+    call @print_u64(f)
+    wide = 4294967316 as u64        // 0x1_0000_0014 -> 低 32 位 20
+    f = call @sa_mfind_u32(buf, 5, wide)
+    call @print_u64(f)
+    store buf+0, 7 as u32
+    store buf+4, 7 as u32
+    store buf+8, 7 as u32
+    store buf+12, 7 as u32
+    f = call @sa_mfind_u32(buf, 4, 7)
+    call @print_u64(f)
+    return 0

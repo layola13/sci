@@ -1,0 +1,52 @@
+// sa_esc_html 行为验收（段 41g）。五种元字符全部转义。
+@extern sa_esc_html(in_ptr: ptr, in_len: u64, out_ptr: ptr) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const IN = utf8:"<>&\"'"
+@const NL = utf8:"\n"
+@const OK = utf8:"ESC_OK\n"
+@const BAD = utf8:"ESC_BAD\n"
+
+@print_u64(v: u64) -> void:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    !st
+    return
+
+@byte_at(p: ptr, i: u64) -> u64:
+    q = ptr_add p, i
+    b = load q+0 as u8
+    v = zext b as u64
+    return v
+
+@main() -> i32:
+    out = alloc 64
+    n = call @sa_esc_html(&IN, 5, out)
+    b0 = call @byte_at(out, 0)
+    b23 = call @byte_at(out, 23)
+    call @print_u64(n)
+    call @print_u64(b0)
+    call @print_u64(b23)
+    bad0 = ne n, 24
+    bad1 = ne b0, 38
+    bad2 = ne b23, 59
+    x = or bad0, bad1
+    x2 = or x, bad2
+    good = eq x2, 0
+    br good -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&OK, 7)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&BAD, 8)
+    return 1

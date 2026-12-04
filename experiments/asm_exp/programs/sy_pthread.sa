@@ -1,0 +1,43 @@
+// 宿主符号簇 pthread 验收语料（段 37-asm-host-symbols）。
+// 只走 asm 路。pthread_spawn 同步执行入口并返回句柄；join/drop 返回 0。
+// 入口自身打印标记，用来证明 spawn 确实调用了函数指针（单线程 staged 语义）。
+// 预期 stdout（逐字节）："5\n"
+@extern pthread_spawn(*entry: ptr, *arg: ptr) -> i32
+@extern sa_pthread_join(handle: i32, *out: ptr) -> i32
+@extern pthread_drop(handle: i32) -> void
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const MARK = utf8:"5\n"
+@const ERR = utf8:"error\n"
+@const VT = vtable { call = @worker }
+
+@worker(arg: ptr) -> i32:
+    call @sa_print_bytes(&MARK, 2)
+    return 0
+
+@main() -> i32:
+L_ENTRY:
+    cell = alloc 8
+    vt = &VT
+    fncell = load vt+0 as ptr
+    raw = *fncell
+    safe = assume_safe raw
+    h = call @pthread_spawn(*safe, *cell)
+    j = call @sa_pthread_join(h, *cell)
+    call @pthread_drop(h)
+    okh = ne h, 0
+    okj = eq j, 0
+    ok = and okh, okj
+    !cell
+    !vt
+    !fncell
+    !raw
+    !safe
+    !h
+    !j
+    br ok -> L_OK, L_ERR
+L_OK:
+    return 0
+L_ERR:
+    call @sa_print_bytes(&ERR, 6)
+    return 1

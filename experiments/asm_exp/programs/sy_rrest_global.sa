@@ -1,0 +1,62 @@
+// sa_global_u64_add 行为验收（段 41g）：新名建 0、同名累加、回绕。
+@extern sa_global_u64_add(name: ptr, name_len: u64, delta: i64, &out: ptr) -> i32
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const KEY = utf8:"sab_ctr"
+@const NL = utf8:"\n"
+@const OK = utf8:"GLB_OK\n"
+@const BAD = utf8:"GLB_BAD\n"
+
+@print_u64(v: u64) -> void:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    return
+
+@main() -> i32:
+    c1 = stack_alloc 8
+    s1 = call @sa_global_u64_add(&KEY, 7, 5, &c1)
+    v1 = load c1+0 as u64
+    c2 = stack_alloc 8
+    s2 = call @sa_global_u64_add(&KEY, 7, 3, &c2)
+    v2 = load c2+0 as u64
+    c3 = stack_alloc 8
+    s3 = call @sa_global_u64_add(&KEY, 7, -2, &c3)
+    v3 = load c3+0 as u64
+    su1 = zext s1 as u64
+    su2 = zext s2 as u64
+    su3 = zext s3 as u64
+    call @print_u64(v1)
+    call @print_u64(v2)
+    call @print_u64(v3)
+    call @print_u64(su1)
+    call @print_u64(su2)
+    call @print_u64(su3)
+    b1 = ne v1, 5
+    b2 = ne v2, 8
+    b3 = ne v3, 6
+    b4 = ne su1, 0
+    b5 = ne su2, 0
+    b6 = ne su3, 0
+    x1 = or b1, b2
+    x2 = or b3, b4
+    x3 = or b5, b6
+    x4 = or x1, x2
+    x5 = or x3, x4
+    good = eq x5, 0
+    br good -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&OK, 7)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&BAD, 8)
+    return 1

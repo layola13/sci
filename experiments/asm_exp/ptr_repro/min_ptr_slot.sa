@@ -1,0 +1,17 @@
+// 形态二最小复现：SLA 生成代码的 stack_alloc 指针槽 —— 经 load ... as ptr
+// 取出的指针变量再做 store/load <ptr>+N，必须按指针间接寻址。
+// 修复前：pp 未被标记为指针，load pp+8 读本地槽，退出码 0。
+// 修复后：load pp+8 读 *pp，退出码 7。
+
+@main() -> i32:
+L_ENTRY:
+    tmp = alloc 32
+    store tmp+8, 7 as i64
+    r = stack_alloc 8
+    store r+0, tmp as ptr
+    pp = load r+0 as ptr
+    v = load pp+8 as i64
+    !pp
+    !r
+    !tmp
+    return v

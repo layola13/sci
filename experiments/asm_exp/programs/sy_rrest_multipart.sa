@@ -1,0 +1,172 @@
+// multipart 族 12 枚符号端到端验收（段 41g）：parse/count/part/builder/buffer。
+@extern sa_std_multipart_parse(&body: ptr, body_len: u64, &ct: ptr, ct_len: u64, &out: ptr) -> i32
+@extern sa_std_multipart_count(handle: u64) -> u64
+@extern sa_std_multipart_part_body(handle: u64, index: u64, &out_ptr: ptr, &out_len: ptr) -> i32
+@extern sa_std_multipart_part_name(handle: u64, index: u64, out: ptr, cap: u64, &out_len: ptr) -> i32
+@extern sa_std_multipart_part_filename(handle: u64, index: u64, out: ptr, cap: u64, &out_len: ptr) -> i32
+@extern sa_std_multipart_builder_new(&out: ptr) -> i32
+@extern sa_std_multipart_builder_add_field(handle: u64, &name: ptr, name_len: u64, &value: ptr, value_len: u64) -> i32
+@extern sa_std_multipart_builder_add_file(handle: u64, &name: ptr, name_len: u64, &filename: ptr, filename_len: u64, &ct: ptr, ct_len: u64, &data: ptr, data_len: u64) -> i32
+@extern sa_std_multipart_builder_content_type(handle: u64, out: ptr, cap: u64, &out_len: ptr) -> i32
+@extern sa_std_multipart_builder_finish(handle: u64, &out: ptr) -> i32
+@extern sa_std_multipart_buffer_data(handle: u64) -> ptr
+@extern sa_std_multipart_buffer_len(handle: u64) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const BODY = utf8:"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--X\r\nContent-Disposition: form-data; name=\"f\"; filename=\"x.txt\"\r\nContent-Type: text/plain\r\n\r\nDATA\r\n--X--\r\n"
+@const CT = utf8:"multipart/form-data; boundary=X"
+@const NAME_A = utf8:"a"
+@const V1 = utf8:"1"
+@const NAME_F = utf8:"f"
+@const FNAME = utf8:"x.txt"
+@const CTP = utf8:"text/plain"
+@const F1 = utf8:"DATA"
+@const NL = utf8:"\n"
+@const OK = utf8:"MP_OK\n"
+@const BAD = utf8:"MP_BAD\n"
+
+@print_u64(v: u64) -> void:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    return
+
+@byte_at(p: ptr, i: u64) -> u64:
+    q = ptr_add p, i
+    b = load q+0 as u8
+    v = zext b as u64
+    return v
+
+@main() -> i32:
+    hslot = stack_alloc 8
+    st = call @sa_std_multipart_parse(&BODY, 158, &CT, 31, &hslot)
+    h = load hslot+0 as u64
+    cnt = call @sa_std_multipart_count(h)
+    bp = stack_alloc 8
+    bl = stack_alloc 8
+    stb = call @sa_std_multipart_part_body(h, 0, &bp, &bl)
+    bpo = load bp+0 as ptr
+    blo = load bl+0 as u64
+    bv = call @byte_at(bpo, 0)
+    nb = alloc 64
+    nls = stack_alloc 8
+    stn = call @sa_std_multipart_part_name(h, 0, nb, 64, &nls)
+    nlen = load nls+0 as u64
+    nv = call @byte_at(nb, 0)
+    fb = alloc 64
+    fls = stack_alloc 8
+    stf = call @sa_std_multipart_part_filename(h, 1, fb, 64, &fls)
+    flen = load fls+0 as u64
+    fv0 = call @byte_at(fb, 0)
+    fv4 = call @byte_at(fb, 4)
+    bos = stack_alloc 8
+    stbo = call @sa_std_multipart_builder_new(&bos)
+    builder = load bos+0 as u64
+    f1 = call @sa_std_multipart_builder_add_field(builder, &NAME_A, 1, &V1, 1)
+    f2 = call @sa_std_multipart_builder_add_file(builder, &NAME_F, 1, &FNAME, 5, &CTP, 10, &F1, 4)
+    ctbuf = alloc 128
+    ctls = stack_alloc 8
+    f3 = call @sa_std_multipart_builder_content_type(builder, ctbuf, 128, &ctls)
+    ctlen = load ctls+0 as u64
+    ctv0 = call @byte_at(ctbuf, 0)
+    bufos = stack_alloc 8
+    f4 = call @sa_std_multipart_builder_finish(builder, &bufos)
+    bufh = load bufos+0 as u64
+    blen = call @sa_std_multipart_buffer_len(bufh)
+    bdata = call @sa_std_multipart_buffer_data(bufh)
+    h2s = stack_alloc 8
+    st2 = call @sa_std_multipart_parse(bdata, blen, ctbuf, ctlen, &h2s)
+    h2 = load h2s+0 as u64
+    cnt2 = call @sa_std_multipart_count(h2)
+
+    z0 = zext st as u64
+    z1 = zext stb as u64
+    z2 = zext stn as u64
+    z3 = zext stf as u64
+    z4 = zext stbo as u64
+    z5 = zext f1 as u64
+    z6 = zext f2 as u64
+    z7 = zext f3 as u64
+    z8 = zext f4 as u64
+    z9 = zext st2 as u64
+    call @print_u64(z0)
+    call @print_u64(cnt)
+    call @print_u64(z1)
+    call @print_u64(blo)
+    call @print_u64(bv)
+    call @print_u64(z2)
+    call @print_u64(nlen)
+    call @print_u64(nv)
+    call @print_u64(z3)
+    call @print_u64(flen)
+    call @print_u64(fv0)
+    call @print_u64(fv4)
+    call @print_u64(z4)
+    call @print_u64(z5)
+    call @print_u64(z6)
+    call @print_u64(z7)
+    ctok = ne ctlen, 0
+    call @print_u64(ctok)
+    call @print_u64(ctv0)
+    call @print_u64(z8)
+    blok = ne blen, 0
+    call @print_u64(blok)
+    call @print_u64(z9)
+    call @print_u64(cnt2)
+
+    x0 = or z0, z1
+    x1 = or z2, z3
+    x2 = or z4, z5
+    x3 = or z6, z7
+    x4 = or z8, z9
+    x5 = or x0, x1
+    x6 = or x2, x3
+    x7 = or x4, x5
+    x8 = or x6, x7
+    c0 = ne cnt, 2
+    c1 = ne blo, 1
+    c2 = ne bv, 49
+    c3 = ne nlen, 1
+    c4 = ne nv, 97
+    c5 = ne flen, 5
+    c6 = ne fv0, 120
+    c7 = ne fv4, 116
+    c8 = eq ctok, 0
+    c9 = ne cnt2, 2
+    c10 = eq blok, 0
+    c11 = eq h, 0
+    c12 = eq builder, 0
+    c13 = eq bufh, 0
+    c14 = eq ctlen, 0
+    y0 = or c0, c1
+    y1 = or c2, c3
+    y2 = or c4, c5
+    y3 = or c6, c7
+    y4 = or c8, c9
+    y5 = or c10, c11
+    y6 = or c12, c13
+    y7 = or c14, y0
+    y8 = or y1, y2
+    y9 = or y3, y4
+    y10 = or y5, y6
+    y11 = or y7, y8
+    y12 = or y9, y10
+    y13 = or y11, y12
+    allbad = or x8, y13
+    good = eq allbad, 0
+    br good -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&OK, 6)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&BAD, 7)
+    return 1

@@ -1,0 +1,19 @@
+// 形态一最小复现：worker 经指针形参回写共享单元。
+// 修复前：store arg+0 写 worker 本地栈槽，main 读到 0，退出码 0。
+// 修复后：store arg+0 写 *arg，退出码 42。
+
+@worker(arg: ptr) -> void:
+L_ENTRY:
+    store arg+0, 42 as u64
+    !arg
+    return
+
+@main() -> i32:
+L_ENTRY:
+    cell = alloc 8
+    store cell+0, 0 as u64
+    call @worker(cell)
+    v = load cell+0 as u64
+    !v
+    !cell
+    return v

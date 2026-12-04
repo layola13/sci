@@ -81,6 +81,26 @@
 
 其余为插件/宿主符号（如 `sa_js_value_release`、`sa_fmt_buffer_*`、`sa_time_*`）与少量宿主对象文件依赖（`_Unwind_Resume`/`_DYNAMIC`），均非 asm 发射或链接缺陷。
 
+## family-1 收口：package 值符号是单文件链的假象
+
+`src_package_value`（27 文件，频次居首）连同 `lib_value`/`seed_value`/
+`leaf_value`/`entry_value`/`workspace_total`/`src_helper_value` 等 package
+值符号，**不是宿主符号**：它们是 demo 自身的跨文件符号，定义在同 demo 的
+`src/index.sa`、`src/helpers/index.sa` 里。
+
+单文件链接模型只把 `main.sa` 发射成一个对象、未内联其 `@import` 链，所以
+这些符号在 ld 阶段 undefined。验证脚本 `verify_family1.py` 把 `@import` 链
+递归内联成一个 SA 文本，再走完全相同的 asm-only emit → as → ld → run 链路：
+
+| 判定 | 数量 | 说明 |
+| --- | ---: | --- |
+| PASS | 18 | c/rosetta 两后端的 9 个 pkg demo，全链接并运行通过 |
+| INCOMPLETE_SOURCE | 9 | `demos/js/` 的 9 个 `main.sa` import 了不存在的 `src/index.sa`（只有 `main.mjs`），`sa build-exe` 同样报 `PackageNotResolved`，属语料不完整，非 asm 缺陷 |
+| STILL_HOST / GAP / GAP_ASM / GAP_LD | 0 | 无遗留宿主符号，无发射器/汇编/链接缺陷 |
+
+**结论**：family-1 无需往 `libsa_std_asm.a` 加任何实现（加了反而是伪造 demo
+私有符号、改语义）。逐文件证据见 `RESULT_FAMILY1.md`。
+
 ## 逐行结果
 
 ### sa_std（285）
@@ -2352,3 +2372,41 @@
 | tests/wasm32_ptr_repr_ret.sa | HOST | 781.888 | ld | undefined: _Unwind_Resume,__gcc_personality_v0,_init,_fini,_DYNAMIC |
 | tests/wasm32_std_uam_client.sa | HOST | 717.134 | ld | undefined: _Unwind_Resume,__gcc_personality_v0,_init,_fini,_DYNAMIC |
 
+## 追加：asm 发射器 16 MB 输入上限修复（44 MB 全链验收）
+
+日期：2026-12-02；分支 `asm-host`。
+
+### 改动
+
+- `asm_emit_cli.zig:7` 新增 `max_source_bytes = 1024 * 1024 * 1024`，第 36 行 `readFileAlloc` 由 `16 * 1024 * 1024` 改为该常量。
+- 产品化路径 `sa build-asm` 同一上限：`src/cli/build_exe.zig:562` 新增同名常量，第 563 行 `executeBuildAsm` 的 `readFileAlloc` 同步改为 1 GiB。
+- 采用仓库既有大文件上限惯例（`src/cli/compile.zig:238`、`src/plugins/plugin_types.zig:363` 均为 1 GiB）；只放宽读取上限，不改发射逻辑。
+
+### 验收输入
+
+`/media/vdb/vtest/proj/sla_t100k/main.sa`，44,021,826 字节（~42 MiB），超过原 16 MB 上限。
+
+### 完整链（独立发射器：emit → `as --64` → `ld -static`）
+
+| 阶段 | 结果 | 墙钟 |
+| --- | --- | ---: |
+| `asm_emit` | rc=0，输出 73,254,764 字节 `.s` | 2,120 ms |
+| `as --64` | rc=0，输出 22,511,632 字节 `.o` | 4,653 ms |
+| `ld -static` | rc=0，输出 21,619,296 字节 exe | 158 ms |
+| **合计** | **PASS** | **6,932 ms（6.93 s）** |
+
+链接仅出现 `.note.GNU-stack` 缺失的既有非致命告警，不影响结果。
+
+### 产品化路径 `sa build-asm`
+
+新构建的 `sa` CLI（`zig build sa-cli-compile`）对同一 44 MB 输入 `build-asm` rc=0，emit 耗时 23,492 ms；
+输出 `.s` 与独立发射器逐字节相同（73,254,764 字节，`cmp` 一致）。
+
+### 回归检查（未跑全量 demos 扫描）
+
+- **bench 20/20**：`SA_BIN=<new sa> python3 experiments/asm_exp/bench_build_asm.py` → `counts: {'OK': 20}`，无 FAIL/MISMATCH。
+- **GAP 0**：本文上方分类计数仍为 GAP / GAP_ASM / GAP_LD = 0，本次未改发射逻辑。本地
+  `out_t5_link/scan_link.json`（mtime 2026-12-02 12:52，早于本次改动）含 1 条既有 `GAP_ASM`：
+  `tests/build_threshold_013/above_threshold.sa`，在 `as` 阶段重复定义 `TS_C0`/`TS_C1`。
+  用旧、新发射器分别发射该文件，`.s` **逐字节一致**，确认该条与本次改动无关、无回归。
+- 未运行全量 demos 扫描。

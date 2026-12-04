@@ -725,10 +725,19 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             var params = std.array_list.Managed([]const u8).init(allocator);
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadFunctionHeader;
             const args = try splitOperandList(line[paren + 1 .. close], allocator);
+            var ptr_params = std.array_list.Managed([]const u8).init(allocator);
             for (args.items) |arg| {
                 var p = std.mem.trimStart(u8, arg, "&^* ");
+                // A `: ptr` parameter receives a pointer value, so `store
+                // p+off, v` / `load p+off` must dereference it, not write the
+                // local frame slot that merely holds the pointer (卡点 A).
+                const is_ptr = if (std.mem.indexOfScalar(u8, arg, ':')) |colon|
+                    std.mem.eql(u8, std.mem.trim(u8, arg[colon + 1 ..], " \t"), "ptr")
+                else
+                    false;
                 if (std.mem.indexOfScalar(u8, p, ':')) |colon| p = std.mem.trim(u8, p[0..colon], " \t");
                 try params.append(p);
+                if (is_ptr) try ptr_params.append(p);
             }
             current = .{
                 .name = name,
@@ -743,6 +752,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .next_offset = 0,
             };
             for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
+            for (ptr_params.items) |p| try current.?.heap_vars.put(p, {});
             continue;
         }
         if (current) |*f| {
@@ -1508,9 +1518,11 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
                 // A `load ... as ptr` yields a pointer: later `dest+off`
                 // accesses must dereference it (heap), not index the frame
-                // slot holding it. (t100k: rec_0_1 stored the field sum
-                // into r's slot instead of the heap record, then freed
-                // the integer -> SIGSEGV.)
+                // slot holding it. Two recorded shapes: (t100k) rec_0_1 stored
+                // the field sum into r's slot instead of the heap record, then
+                // freed the integer -> SIGSEGV; (SLA pointer slots) `r =
+                // stack_alloc 8; store r+0, p as ptr; q = load r+0 as ptr`
+                // hands the loaded pointer to later `store q+off` / `load q+off`.
                 if (std.mem.eql(u8, size, "ptr")) try func.heap_vars.put(dest, {});
                 continue;
             }
@@ -2075,9 +2087,11 @@ pub fn emitSourceEx(allocator: std.mem.Allocator, source: []const u8, writer: *s
         if (std.mem.eql(u8, func.name, "sa_print_i64")) continue;
         try emitFunction(writer, func);
     }
+    // Bump-heap size: 8 MiB = next power of two above the largest single
+    // program demand across all asm corpora (7 MiB, peer_b64nbig.sa).
     try writer.writeAll(
         \\    .lcomm __pi_buf, 32
-        \\    .lcomm __sa_heap, 65536
+        \\    .lcomm __sa_heap, 8388608
         \\    .lcomm __sa_heap_off, 8
         \\    .lcomm __sa_fallible_buf, 16
         \\    .text
@@ -2766,7 +2780,7 @@ test "emits pointer, take and cast forms" {
     try emitSource(allocator, src, &aw.writer);
     const out = aw.writer.buffered();
     const needles = [_][]const u8{
-        ".lcomm __sa_heap, 65536", "movq __sa_heap_off(%rip), %rax",
+        ".lcomm __sa_heap, 8388608", "movq __sa_heap_off(%rip), %rax",
         "addq $16, __sa_heap_off(%rip)", "addq %rcx, %rax",
         "movq $0, ", "movslq %eax, %rax", "movl %eax, %eax",
     };

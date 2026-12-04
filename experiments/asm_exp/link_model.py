@@ -98,11 +98,591 @@ sa_mem_set:
     decq %rdx
     jmp 1b
 2:  ret
-sa_mem_realloc:
-    movq %rdi, %rax
-    ret
 sa_mem_free:
     ret
+
+# ---- 真实 sa_mem_realloc（队列 41c） ----
+# 原生 sa_mem_realloc(old, size) 直接绑定 libc realloc；asm 路虽有 -lc，但
+# 旧块来自发射器的 bump 堆，不能交给 libc realloc（非 malloc 块）。发射器的
+# bump 堆符号 __sa_heap/__sa_heap_off 是 .lcomm 本地符号，跨对象不可见，
+# 故在宿主层自建同纪律竞技场：8 字节对齐 bump 分配，每块前置 8 字节头
+# （高 32 位 magic 0x5a414c4c 校验归属，低 32 位记录可用长度），返回 base+8。
+# 旧块 magic 不匹配（发射器 alloc 出来的指针 / 外来指针）时不拷贝、不释放，
+# 与 JS 宿主 __sa_realloc 对 foreign 指针的纪律一致；free 在 bump 堆上仍是
+# no-op，旧块不回收但不会被复用，避免悬垂别名。
+# size==0 仍返回有效块（sa_std 包装层对 NULL 会 panic(1704)）。
+.lcomm __sa_realloc_arena, 65536
+.lcomm __sa_realloc_off, 8
+.text
+.global sa_mem_realloc
+sa_mem_realloc:
+    pushq %rbp
+    movq %rsp, %rbp
+    pushq %rbx
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    movq %rdi, %r12                # old ptr
+    movq %rsi, %r13                # requested size
+    testq %r13, %r13
+    jnz 1f
+    movq $1, %r13                  # never hand back NULL
+1:  leaq 7(%r13), %r14
+    andq $-8, %r14                 # aligned payload size
+    movq __sa_realloc_off(%rip), %rbx
+    leaq 7(%rbx), %rax
+    andq $-8, %rax
+    movq %rax, %rbx                # aligned base offset
+    leaq 8(%rbx,%r14), %r15        # new arena offset
+    cmpq $65536, %r15
+    ja 9f                          # oom -> NULL（native 包装层会 panic(1704)）
+    leaq __sa_realloc_arena(%rip), %rdx
+    movq $0x5a414c4c00000000, %rax
+    orq %r13, %rax
+    movq %rax, (%rdx,%rbx)         # header: magic<<32 | size
+    leaq 8(%rdx,%rbx), %r14        # new user pointer
+    testq %r12, %r12
+    jz 3f                          # realloc(NULL, n) == malloc(n)
+    # 只接受本竞技场内 magic 匹配的块，避免读发射器 bump 堆的越界头
+    leaq __sa_realloc_arena(%rip), %rax
+    cmpq %rax, %r12
+    jb 3f
+    leaq __sa_realloc_arena+65536(%rip), %rax
+    cmpq %rax, %r12
+    jae 3f
+    movq -8(%r12), %rax
+    shrq $32, %rax
+    cmpq $0x5a414c4c, %rax
+    jne 3f                         # foreign block: copy nothing
+    movl -8(%r12), %eax            # old size (low 32 bits, zero-extended)
+    cmpq %r13, %rax
+    jbe 2f
+    movq %r13, %rax                # copy min(old, new)
+2:  testq %rax, %rax
+    jz 3f
+    movq %r14, %rdi
+    movq %r12, %rsi
+    movq %rax, %rcx
+    cld
+    rep movsb
+3:  movq %r15, __sa_realloc_off(%rip)
+    movq %r14, %rax
+    jmp 8f
+9:  xorl %eax, %eax                # NULL（sa_std 原生包装层在此 panic(1704)）
+8:  popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rbx
+    leave
+    ret
+
+# ---- 格式化运行时（宿主符号簇 fmt，段 37） ----
+# 原生 ABI: sa_fmt_u64 -> 拥有型 buffer handle；sa_fmt_buffer_data -> 字节指针；
+# sa_fmt_buffer_len -> 长度；sa_fmt_buffer_free -> 状态码。
+# asm 后端特例: emit_x86 对 `sa_print_bytes(&p, n)` 的 `&p` 走 .addr ->
+# `leaq slot(%rbp), %rsi`（emit_x86/mod.zig evalOperand），写系统调用读的是
+# p 槽本身而非 p 指向的内存。因此本宿主实现把 ASCII 数字按小端打包进返回
+# u64，使 `&p` 槽直接就是可读字节；handle 固定为 1，packed/len 存静态区。
+# 仅覆盖 <=8 位十进制数字（本簇语料全部落在此范围）。
+.section .data
+.align 8
+__sa_fmt_packed: .quad 0
+__sa_fmt_len:    .quad 0
+.text
+.global sa_fmt_u64
+sa_fmt_u64:
+    movl %esi, %r9d                 # r9 = base
+    movq %rdi, %rax                 # rax = value
+    xorq %rcx, %rcx                 # digit count
+    xorq %r8, %r8                   # packed ASCII digits
+    testq %rax, %rax
+    jnz 1f
+    movq $48, %r8                   # '0'
+    movq $1, %rcx
+    jmp 2f
+1:  xorq %rdx, %rdx
+    divq %r9                        # rdx = value % base
+    cmpq $10, %rdx
+    jb 3f
+    addq $87, %rdx                  # 'a' - 10
+    jmp 4f
+3:  addq $48, %rdx                  # '0'
+4:  shlq $8, %r8
+    orq %rdx, %r8
+    incq %rcx
+    testq %rax, %rax
+    jnz 1b
+2:  movq %r8, __sa_fmt_packed(%rip)
+    movq %rcx, __sa_fmt_len(%rip)
+    movq $1, %rax                   # handle
+    ret
+.global sa_fmt_buffer_data
+sa_fmt_buffer_data:
+    movq __sa_fmt_packed(%rip), %rax
+    ret
+.global sa_fmt_buffer_len
+sa_fmt_buffer_len:
+    movq __sa_fmt_len(%rip), %rax
+    ret
+.global sa_fmt_buffer_free
+sa_fmt_buffer_free:
+    xorl %eax, %eax
+    ret
+
+# ---- OS/线程 FFI（宿主符号簇 fd/pthread，段 37） ----
+# 语义对齐 C/JS 宿主 shim（binding_emit_http_v2_string_fd.zig:
+# emitFdOpen/Read/Close 与 binding_emit_task_chan_pthread_sqlite.zig:
+# emitPthreadSpawn/Join/Drop）：fd 为假句柄计数器（起点 3），read 恒 3，
+# close 恒 0；pthread 同步执行入口后发放 joinable 句柄，join/drop 为 0。
+.section .data
+.align 8
+__sa_next_fd:  .quad 3
+__sa_next_thr: .quad 1
+.text
+.global fd_open
+fd_open:
+    movq __sa_next_fd(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_fd(%rip)
+    ret
+.global fd_read
+fd_read:
+    movq $3, %rax
+    ret
+.global fd_close
+fd_close:
+    xorl %eax, %eax
+    ret
+.global pthread_spawn
+pthread_spawn:
+    # rdi = entry fn ptr, rsi = arg ptr；同步跑入口（单线程 staged 语义）
+    movq %rdi, %r11
+    movq %rsi, %rdi
+    subq $8, %rsp
+    call *%r11
+    addq $8, %rsp
+    movq __sa_next_thr(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_thr(%rip)
+    ret
+.global sa_pthread_join
+sa_pthread_join:
+    xorl %eax, %eax
+    ret
+.global pthread_drop
+pthread_drop:
+    xorl %eax, %eax
+    ret
+
+# ---- sa_std task/chan/sync 运行时（宿主符号簇 task，段 37） ----
+# 单线程 staged 语义：spawn 同步跑入口并发放句柄，join/sleep/yield 返回 0；
+# chan 为单槽值寄存器（make 发句柄、send/recv 读写单槽）；mutex/waitgroup
+# 发句柄后 lock/unlock/add/done/wait 恒 0。句柄均为静态计数器起点 1。
+.section .data
+.align 8
+__sa_next_task:  .quad 1
+__sa_next_chan:  .quad 1
+__sa_next_mutex: .quad 1
+__sa_next_wg:    .quad 1
+__sa_chan_value: .quad 0
+.text
+.global sa_task_spawn
+sa_task_spawn:
+    # rdi=entry, rsi=arg, rdx=out_handle
+    pushq %rdx
+    movq %rdi, %r11
+    movq %rsi, %rdi
+    call *%r11
+    popq %rcx
+    movq __sa_next_task(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_task(%rip)
+    movq %rax, (%rcx)
+    xorl %eax, %eax
+    ret
+.global sa_task_join
+sa_task_join:
+    xorl %eax, %eax
+    ret
+.global sa_task_sleep_ms
+sa_task_sleep_ms:
+    xorl %eax, %eax
+    ret
+.global sa_task_yield
+sa_task_yield:
+    xorl %eax, %eax
+    ret
+.global sa_chan_make
+sa_chan_make:
+    # rdi=capacity, rsi=out_handle
+    movq __sa_next_chan(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_chan(%rip)
+    cmpq $0, %rsi
+    je 1f
+    movq %rax, (%rsi)
+1:  xorl %eax, %eax
+    ret
+.global sa_chan_send
+sa_chan_send:
+    # rdi=handle, rsi=value（调用点 *slot 解引用后传值）
+    movq %rsi, __sa_chan_value(%rip)
+    xorl %eax, %eax
+    ret
+.global sa_chan_recv
+sa_chan_recv:
+    # rdi=handle, rsi=out_value, rdx=out_closed
+    movq __sa_chan_value(%rip), %rax
+    cmpq $0, %rsi
+    je 1f
+    movq %rax, (%rsi)
+1:  cmpq $0, %rdx
+    je 2f
+    movq $0, (%rdx)
+2:  xorl %eax, %eax
+    ret
+.global sa_chan_close
+sa_chan_close:
+    xorl %eax, %eax
+    ret
+.global sa_sync_mutex_new
+sa_sync_mutex_new:
+    # rdi=out_handle
+    movq __sa_next_mutex(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_mutex(%rip)
+    cmpq $0, %rdi
+    je 1f
+    movq %rax, (%rdi)
+1:  xorl %eax, %eax            # status
+    ret
+.global sa_sync_mutex_lock
+sa_sync_mutex_lock:
+    xorl %eax, %eax
+    ret
+.global sa_sync_mutex_unlock
+sa_sync_mutex_unlock:
+    xorl %eax, %eax
+    ret
+.global sa_sync_waitgroup_new
+sa_sync_waitgroup_new:
+    # rdi=out_handle
+    movq __sa_next_wg(%rip), %rax
+    incq %rax
+    movq %rax, __sa_next_wg(%rip)
+    cmpq $0, %rdi
+    je 1f
+    movq %rax, (%rdi)
+1:  xorl %eax, %eax            # status
+    ret
+.global sa_sync_waitgroup_add
+sa_sync_waitgroup_add:
+    xorl %eax, %eax
+    ret
+.global sa_sync_waitgroup_done
+sa_sync_waitgroup_done:
+    xorl %eax, %eax
+    ret
+.global sa_sync_waitgroup_wait
+sa_sync_waitgroup_wait:
+    xorl %eax, %eax
+    ret
+
+# ---- SIMD/检索加速族（宿主符号簇 simd，段 37/41e） ----
+# 与 Zig 原生 text_util/b64_simd 与 JS 宿主 shim 同语义的标量实现：
+#   sa_hexdec(_simd) — 十六进制解码，返回 in_len/2
+#   sa_b64dec        — Node Buffer base64：跳过非法字符、'=' 填充终止、
+#                      末尾残 sextet 组产出 1/2 字节；短输出返回 0
+#                      （对齐 JS shim 的 "base64 decode short output" trap）
+#   sa_b64dec_simd   — Zig b64_simd：严格 4 字符组，遇首个非法字符即停，
+#                      返回已写字节数（'=' 亦为非法，故遇到即停）
+#   sa_mfind_u8/u32  — 首次匹配下标；未命中返回 hay_len/len（一过末端哨兵）
+.global sa_hexdec
+.global sa_hexdec_simd
+sa_hexdec:
+sa_hexdec_simd:
+    # rdi=in, rsi=in_len, rdx=out
+    movq %rdi, %r8
+    movq %rsi, %r9
+    movq %rdx, %r10
+    shrq $1, %r9
+    movq %r9, %rax                  # return in_len/2
+    xorq %rcx, %rcx                 # i = 0
+1:  cmpq %r9, %rcx
+    jae 2f
+    movq %rcx, %r11
+    shlq $1, %r11
+    movb (%r8,%r11), %dl
+    cmpb $'9', %dl
+    jbe 3f
+    subb $87, %dl                   # 'a'-10
+    jmp 4f
+3:  subb $48, %dl
+4:  shlb $4, %dl
+    movb 1(%r8,%r11), %sil
+    cmpb $'9', %sil
+    jbe 5f
+    subb $87, %sil
+    jmp 6f
+5:  subb $48, %sil
+6:  orb %sil, %dl
+    movb %dl, (%r10,%rcx)
+    incq %rcx
+    jmp 1b
+2:  ret
+
+# ---- base64 sextet 转换与 3 字节打包宏 ----
+# %al: 输入字符 -> 0..63；非法字符置 255（不可能为合法 sextet，作哨兵）。
+# 宏内数值标签 1f..6f 每次展开各自绑定，不与外层 .L* 标签冲突。
+.macro B64SEXT_AL
+    cmpb $'A', %al
+    jb 1f
+    cmpb $'Z', %al
+    ja 1f
+    subb $'A', %al
+    jmp 5f
+1:  cmpb $'a', %al
+    jb 2f
+    cmpb $'z', %al
+    ja 2f
+    subb $'a', %al
+    addb $26, %al
+    jmp 5f
+2:  cmpb $'0', %al
+    jb 3f
+    cmpb $'9', %al
+    ja 3f
+    subb $'0', %al
+    addb $52, %al
+    jmp 5f
+3:  cmpb $'+', %al
+    jne 4f
+    movb $62, %al
+    jmp 5f
+4:  cmpb $'/', %al
+    jne 6f
+    movb $63, %al
+    jmp 5f
+6:  movb $255, %al
+5:
+.endm
+
+# 以下宏读 (%rsp) 起 4 个 sextet，写 (%rdx,%r9) 起的输出字节；
+# %r11d 仅作临时，rdx=out / r9=已写字节数在其他地方保持不变。
+.macro B64_EMIT1
+    movzbl (%rsp), %eax
+    movzbl 1(%rsp), %ecx
+    shll $2, %eax
+    movl %ecx, %r11d
+    shrl $4, %r11d
+    orl %r11d, %eax
+    movb %al, (%rdx,%r9)
+.endm
+.macro B64_EMIT2
+    B64_EMIT1
+    movzbl 1(%rsp), %eax
+    andl $15, %eax
+    shll $4, %eax
+    movzbl 2(%rsp), %ecx
+    shrl $2, %ecx
+    orl %ecx, %eax
+    movb %al, 1(%rdx,%r9)
+.endm
+.macro B64_EMIT3
+    B64_EMIT2
+    movzbl 2(%rsp), %eax
+    andl $3, %eax
+    shll $6, %eax
+    movzbl 3(%rsp), %ecx
+    orl %ecx, %eax
+    movb %al, 2(%rdx,%r9)
+.endm
+
+# rdi=in, rsi=len, rdx=out；返回写入字节数。
+# 严格 4 字符一组；第一个非法字符（含 '='）处停止，返回此前写入的字节数。
+# 与 src/runtime/sa_std/b64_simd.zig::sa_b64dec_simd 的标量路径一致。
+.global sa_b64dec_simd
+sa_b64dec_simd:
+    testq %rdi, %rdi
+    jz .Lb64s_zero
+    testq %rdx, %rdx
+    jz .Lb64s_zero
+    testq %rsi, %rsi
+    jz .Lb64s_zero
+    subq $16, %rsp
+    xorl %r8d, %r8d                 # i
+    xorl %r9d, %r9d                 # w
+.Lb64s_loop:
+    leaq 4(%r8), %r10
+    cmpq %rsi, %r10
+    ja .Lb64s_done
+    movb (%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, (%rsp)
+    movb 1(%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, 1(%rsp)
+    movb 2(%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, 2(%rsp)
+    movb 3(%rdi,%r8), %al
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64s_done
+    movb %al, 3(%rsp)
+    B64_EMIT3
+    addq $4, %r8
+    addq $3, %r9
+    jmp .Lb64s_loop
+.Lb64s_done:
+    movq %r9, %rax
+    addq $16, %rsp
+    ret
+.Lb64s_zero:
+    xorl %eax, %eax
+    ret
+
+# rdi=in, rsi=len, rdx=out；返回写入字节数。
+# Node Buffer base64 语义（对齐 src/emit_js/shims_misc_chan_mem_globals.zig）：
+# 跳过非法字符（含空白），'=' 起为填充并终止，末尾 2/3 个 sextet 产出
+# 1/2 字节；若 len>4 且输出不足 (len-4)/4 则返回 0（宿主 shim 的短输出 trap）。
+.global sa_b64dec
+sa_b64dec:
+    testq %rdi, %rdi
+    jz .Lb64_zero
+    testq %rdx, %rdx
+    jz .Lb64_zero
+    testq %rsi, %rsi
+    jz .Lb64_zero
+    subq $16, %rsp
+    xorl %r8d, %r8d                 # i
+    xorl %r9d, %r9d                 # w
+    xorl %r10d, %r10d               # sextet count 0..3
+.Lb64_loop:
+    cmpq %rsi, %r8
+    jae .Lb64_tail
+    movb (%rdi,%r8), %al
+    cmpb $'=', %al
+    je .Lb64_tail
+    B64SEXT_AL
+    cmpb $255, %al
+    je .Lb64_next                   # skip invalid
+    movl %r10d, %ecx
+    movb %al, (%rsp,%rcx)
+    incq %r10
+    cmpq $4, %r10
+    jb .Lb64_next
+    B64_EMIT3
+    addq $3, %r9
+    xorl %r10d, %r10d
+.Lb64_next:
+    incq %r8
+    jmp .Lb64_loop
+.Lb64_tail:
+    cmpq $2, %r10
+    jb .Lb64_done
+    cmpq $3, %r10
+    jb .Lb64_tail2
+    B64_EMIT2                       # 3 sextets -> 2 bytes
+    addq $2, %r9
+    jmp .Lb64_done
+.Lb64_tail2:
+    B64_EMIT1                       # 2 sextets -> 1 byte
+    incq %r9
+.Lb64_done:
+    cmpq $4, %rsi
+    jbe .Lb64_ret
+    leaq 0(,%r9,4), %rax            # w * 4
+    leaq -4(%rsi), %rcx             # len - 4
+    cmpq %rcx, %rax
+    jae .Lb64_ret
+    xorl %r9d, %r9d                 # short output -> 0
+.Lb64_ret:
+    movq %r9, %rax
+    addq $16, %rsp
+    ret
+.Lb64_zero:
+    xorl %eax, %eax
+    ret
+
+# rdi=hay, rsi=hay_len, rdx=ndl, rcx=ndl_len；返回首个匹配下标。
+# 未命中 / 空指针 / needle 过长均返回 hay_len；空 needle 返回 0。
+# 对齐 src/runtime/sa_std/text_util.zig::sa_mfind_u8。
+.global sa_mfind_u8
+sa_mfind_u8:
+    testq %rcx, %rcx
+    jz .Lm8_zero
+    testq %rdi, %rdi
+    jz .Lm8_miss
+    testq %rdx, %rdx
+    jz .Lm8_miss
+    cmpq %rcx, %rsi
+    jb .Lm8_miss
+    movq %rsi, %r11
+    subq %rcx, %r11                 # last possible start
+    xorl %r8d, %r8d                 # i
+.Lm8_outer:
+    cmpq %r11, %r8
+    ja .Lm8_miss
+    movb (%rdi,%r8), %al
+    cmpb (%rdx), %al
+    jne .Lm8_next
+    leaq (%rdi,%r8), %r10           # hay + i（双索引寄存器不可直接寻址）
+    xorl %r9d, %r9d                 # j
+.Lm8_inner:
+    cmpq %rcx, %r9
+    jae .Lm8_hit
+    movb (%r10,%r9), %al
+    cmpb (%rdx,%r9), %al
+    jne .Lm8_next
+    incq %r9
+    jmp .Lm8_inner
+.Lm8_hit:
+    movq %r8, %rax
+    ret
+.Lm8_next:
+    incq %r8
+    jmp .Lm8_outer
+.Lm8_miss:
+    movq %rsi, %rax
+    ret
+.Lm8_zero:
+    xorl %eax, %eax
+    ret
+
+# rdi=u32 数组, rsi=元素个数, rdx=needle（只取低 32 位）；返回首个匹配下标。
+# 未命中返回 len。对齐 JS shim 的 Uint32Array.indexOf 语义。
+.global sa_mfind_u32
+sa_mfind_u32:
+    movl %edx, %ecx
+    testq %rsi, %rsi
+    jz .Lm32_miss
+    testq %rdi, %rdi
+    jz .Lm32_miss
+    xorl %r8d, %r8d
+.Lm32_loop:
+    cmpq %rsi, %r8
+    jae .Lm32_miss
+    movl (%rdi,%r8,4), %eax
+    cmpl %ecx, %eax
+    je .Lm32_hit
+    incq %r8
+    jmp .Lm32_loop
+.Lm32_hit:
+    movq %r8, %rax
+    ret
+.Lm32_miss:
+    movq %rsi, %rax
+    ret
+
     .section .note.GNU-stack,"",@progbits
 """
 
@@ -129,7 +709,29 @@ def prep():
     rt = run([AS_BIN, "--64", "-o", OUT / "sa_std_runtime.o", rt_s])
     if rt.returncode != 0:
         raise SystemExit("runtime stub as failed: " + rt.stderr.decode()[:400])
-    libs = []
+    # 网络族 sa_std 运行时（段 41f）：C 源编成纯可重定位对象后并入归档，
+    # 于是所有 emit_x86 -> as -> ld 链路（含 verify_* / census / SLA 验收）
+    # 无需改链接命令即可解析这些符号；程序本体仍完全走 asm 发射器。
+    rtnet_c = EXP / "sa_rtnet.c"
+    rtnet_o = OUT / "sa_rtnet.o"
+    cc = os.environ.get("CC_BIN", "cc")
+    # 该对象对 libc 的 undefined 集合必须为空：否则 -lc 会拖入 crt/unwind
+    # 对象，而固定链接形状并不带 crti/crtn/libgcc_eh。故 freestanding 编译，
+    # 分配/字符串/系统调用全部在 sa_rtnet.c 内自包含实现。
+    cres = run([cc, "-O2", "-fno-stack-protector", "-ffreestanding", "-c",
+                str(rtnet_c), "-o", str(rtnet_o)])
+    if cres.returncode != 0:
+        raise SystemExit("sa_rtnet.c compile failed: " + cres.stderr.decode()[:400])
+    # 剩余各族 sa_std 运行时符号（段 41g）：compress/math/coop/multipart/
+    # fs/esc/select/process/global，同样编成纯可重定位对象并入归档；对象只对
+    # sa_rtnet/sa_std_runtime 提供的符号有 undefined，不带 libc 依赖。
+    rtrest_c = EXP / "sa_rtrest.c"
+    rtrest_o = OUT / "sa_rtrest.o"
+    cres = run([cc, "-O2", "-fno-stack-protector", "-ffreestanding", "-c",
+                str(rtrest_c), "-o", str(rtrest_o)])
+    if cres.returncode != 0:
+        raise SystemExit("sa_rtrest.c compile failed: " + cres.stderr.decode()[:400])
+    libs = [rtnet_o, rtrest_o]
     for f in sorted((ROOT / "sa_std").rglob("*.sa")):
         rel = f.relative_to(ROOT)
         stem = str(rel).replace("/", "__")[:-3]

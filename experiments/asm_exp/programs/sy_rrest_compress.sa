@@ -1,0 +1,127 @@
+// compress 族 5 枚符号端到端验收（段 41g）。只走 asm 路。
+// gzip 编码 -> 解码 round trip，逐字节核对 magic / 长度 / 首尾字节。
+@extern sa_std_compress_supported(&flags: ptr) -> i32
+@extern sa_std_compress_encode(format: u32, &data: ptr, len: u64, &out_handle: ptr) -> i32
+@extern sa_std_compress_decode(format: u32, &data: ptr, len: u64, &out_handle: ptr) -> i32
+@extern sa_std_compress_buffer_data(handle: u64) -> ptr
+@extern sa_std_compress_buffer_len(handle: u64) -> u64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const DATA = utf8:"hello hello hello hello"
+@const NL = utf8:"\n"
+@const OK = utf8:"CMP_OK\n"
+@const BAD = utf8:"CMP_BAD\n"
+
+@print_u64(v: u64) -> void:
+L_ENTRY:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    !st
+    !n
+    !p
+    !v
+    return
+
+// 发射器怪癖：`load <ptr 变量>+0` 读的是槽本身；须先 ptr_add 再 load。
+@byte_at(p: ptr, i: u64) -> u64:
+L_ENTRY:
+    q = ptr_add p, i
+    b = load q+0 as u8
+    v = zext b as u64
+    !q
+    !b
+    !p
+    !i
+    return v
+
+@main() -> i32:
+L_ENTRY:
+    fs = stack_alloc 8
+    st = call @sa_std_compress_supported(&fs)
+    fl = load fs+0 as u64
+    su = st as u64
+    call @print_u64(su)
+    call @print_u64(fl)
+    bad0 = ne su, 0
+    bit = and fl, 1
+    nohas = eq bit, 0
+    bad0b = or bad0, nohas
+    nbad0 = eq bad0b, 0
+    br nbad0 -> L_ENC, L_FAIL
+
+L_ENC:
+    !nbad0
+    !bad0
+    !bad0b
+    !bit
+    !nohas
+    eh_slot = stack_alloc 8
+    st2 = call @sa_std_compress_encode(1, &DATA, 23, &eh_slot)
+    eh = load eh_slot+0 as u64
+    ep = call @sa_std_compress_buffer_data(eh)
+    el = call @sa_std_compress_buffer_len(eh)
+    m0 = call @byte_at(ep, 0)
+    m1 = call @byte_at(ep, 1)
+    su2 = st2 as u64
+    call @print_u64(su2)
+    call @print_u64(el)
+    call @print_u64(m0)
+    call @print_u64(m1)
+    b2 = ne su2, 0
+    b3 = eq m0, 31
+    b4 = eq m1, 139
+    b5 = and b3, b4
+    b5n = eq b5, 0
+    b6 = or b2, b5n
+    ok2 = eq b6, 0
+    br ok2 -> L_DEC, L_FAIL
+
+L_DEC:
+    !ok2
+    !b2
+    !b3
+    !b4
+    !b5
+    !b5n
+    !b6
+    dh_slot = stack_alloc 8
+    st3 = call @sa_std_compress_decode(1, ep, el, &dh_slot)
+    dh = load dh_slot+0 as u64
+    dp = call @sa_std_compress_buffer_data(dh)
+    dl = call @sa_std_compress_buffer_len(dh)
+    d0 = call @byte_at(dp, 0)
+    d22 = call @byte_at(dp, 22)
+    su3 = st3 as u64
+    call @print_u64(su3)
+    call @print_u64(dl)
+    call @print_u64(d0)
+    call @print_u64(d22)
+    b7 = ne su3, 0
+    b8 = ne dl, 23
+    b9 = ne d0, 104
+    b10 = ne d22, 111
+    ball = or b7, b8
+    ball2 = or b9, b10
+    ball3 = or ball, ball2
+    final_ok = eq ball3, 0
+    br final_ok -> L_OK, L_FAIL
+
+L_OK:
+    !final_ok
+    !ball
+    !ball2
+    !ball3
+    call @sa_print_bytes(&OK, 7)
+    return 0
+
+L_FAIL:
+    call @sa_print_bytes(&BAD, 8)
+    return 1

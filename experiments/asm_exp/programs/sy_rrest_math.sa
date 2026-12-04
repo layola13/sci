@@ -1,0 +1,85 @@
+// math 族 7 枚符号端到端验收（段 41g）。f64 语义逐枚核对。
+@extern sa_math_floor(x: f64) -> f64
+@extern sa_math_ceil(x: f64) -> f64
+@extern sa_math_sqrt(x: f64) -> f64
+@extern sa_math_sin(x: f64) -> f64
+@extern sa_math_cos(x: f64) -> f64
+@extern sa_math_pow(base: f64, exp: f64) -> f64
+@extern sa_math_random() -> f64
+@extern sa_fmt_u64(value: u64, base: u32) -> u64
+@extern sa_fmt_buffer_data(buffer: u64) -> &ptr
+@extern sa_fmt_buffer_len(buffer: u64) -> u64
+@extern sa_fmt_buffer_free(^buffer: u64) -> i32
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const NL = utf8:"\n"
+@const OK = utf8:"MATH_OK\n"
+@const BAD = utf8:"MATH_BAD\n"
+
+@print_u64(v: u64) -> void:
+    buf = call @sa_fmt_u64(v, 10)
+    p = call @sa_fmt_buffer_data(buf)
+    n = call @sa_fmt_buffer_len(buf)
+    call @sa_print_bytes(&p, n)
+    call @sa_print_bytes(&NL, 1)
+    st = call @sa_fmt_buffer_free(^buf)
+    return
+
+@yes_no(v: u64) -> void:
+    call @print_u64(v)
+    return
+
+@main() -> i32:
+    r1 = call @sa_math_floor(3.7)
+    r2 = call @sa_math_ceil(-3.7)
+    r3 = call @sa_math_sqrt(4.0)
+    r4 = call @sa_math_sin(0.0)
+    r5 = call @sa_math_cos(0.0)
+    r6 = call @sa_math_pow(2.0, 10.0)
+    r7 = call @sa_math_random()
+    c1 = fcmp_eq r1, 3.0
+    c2 = fcmp_eq r2, -3.0
+    c3 = fcmp_eq r3, 2.0
+    c4 = fcmp_eq r4, 0.0
+    c5 = fcmp_eq r5, 1.0
+    c6 = fcmp_eq r6, 1024.0
+    lo = fcmp_ge r7, 0.0
+    hi = fcmp_lt r7, 1.0
+    c7 = and lo, hi
+    v1 = zext c1 as u64
+    v2 = zext c2 as u64
+    v3 = zext c3 as u64
+    v4 = zext c4 as u64
+    v5 = zext c5 as u64
+    v6 = zext c6 as u64
+    v7 = zext c7 as u64
+    call @yes_no(v1)
+    call @yes_no(v2)
+    call @yes_no(v3)
+    call @yes_no(v4)
+    call @yes_no(v5)
+    call @yes_no(v6)
+    call @yes_no(v7)
+    b1 = eq v1, 0
+    b2 = eq v2, 0
+    b3 = eq v3, 0
+    b4 = eq v4, 0
+    b5 = eq v5, 0
+    b6 = eq v6, 0
+    b7 = eq v7, 0
+    x1 = or b1, b2
+    x2 = or b3, b4
+    x3 = or b5, b6
+    x4 = or x1, x2
+    x5 = or x3, x4
+    x6 = or x5, b7
+    good = eq x6, 0
+    br good -> L_OK, L_BAD
+
+L_OK:
+    call @sa_print_bytes(&OK, 8)
+    return 0
+
+L_BAD:
+    call @sa_print_bytes(&BAD, 9)
+    return 1
