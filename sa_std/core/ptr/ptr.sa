@@ -255,6 +255,14 @@
     memcpy %dst_ptr, %src_ptr, %n
 [END_MACRO]
 
+// Bulk byte-fill primitive: fill exactly %n bytes at %dst_ptr with the
+// u8 value %val. Emitted by the LLVM backend as the llvm.memset intrinsic
+// -- one block fill instead of a per-byte store loop. Distinct from the
+// portable scalar faces such as PTR_COPY_BYTES / @sa_mem_copy.
+[MACRO] PTR_MEMSET_BLOCK %dst_ptr, %val, %n
+    memset %dst_ptr, %val, %n
+[END_MACRO]
+
 [MACRO] PTR_WRITE_UNALIGNED_U8 %ptr_reg, %value
     store %ptr_reg+0, %value as u8
 [END_MACRO]

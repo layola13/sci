@@ -1424,6 +1424,18 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    cld\n    rep movsb\n");
             continue;
         }
+        // Bulk byte-fill primitive: emit one inline rep stosb block instead
+        // of a per-byte store loop. al = val, rdi = dst, rcx = count are all
+        // scratch registers in the frame layout used by this backend.
+        if (std.mem.startsWith(u8, line, "memset ")) {
+            const args = try splitOperandList(line[7..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rax");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
+            try writer.writeAll("    cld\n    rep stosb\n");
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "store ")) {
             const rest = line[6..];
             const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;

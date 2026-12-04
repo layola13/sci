@@ -1,0 +1,170 @@
+// Minimal regression for the SA memset primitive (task 52).
+// Compile and run: sa build-exe memset_min.sa -o memset_min && ./memset_min
+// rc=0: all three checks passed. rc=1: a byte differed from the oracle.
+@main() -> i32:
+L_ENTRY:
+    a0 = alloc 32
+    b0 = alloc 32
+    a1 = alloc 32
+    b1 = alloc 32
+    a2 = alloc 8192
+    b2 = alloc 8192
+    n0v = 60
+    i0 = 0
+    j0 = 0
+    more0 = 0
+    more20 = 0
+    p0 = 0 as ptr
+    pa0 = 0 as ptr
+    pb0 = 0 as ptr
+    va0 = 0
+    vb0 = 0
+    same0 = 0
+    i1 = 0
+    j1 = 0
+    more1 = 0
+    more21 = 0
+    p1 = 0 as ptr
+    pa1 = 0 as ptr
+    pb1 = 0 as ptr
+    va1 = 0
+    vb1 = 0
+    same1 = 0
+    i2 = 0
+    j2 = 0
+    more2 = 0
+    more22 = 0
+    p2 = 0 as ptr
+    pa2 = 0 as ptr
+    pb2 = 0 as ptr
+    va2 = 0
+    vb2 = 0
+    same2 = 0
+    r = 0
+// Case 0: n=0 no-op. Fill both 32-byte buffers with 0x3C via STORE,
+// then memset a0 with val=0x7E and n=0; all 32 bytes must stay 0x3C.
+L_INIT0:
+    more0 = ult i0, 32
+    br more0 -> L_INIT0_BODY, L_NOOP0
+L_INIT0_BODY:
+    p0 = ptr_add a0, i0
+    store p0+0, n0v as u8
+    q0 = ptr_add b0, i0
+    store q0+0, n0v as u8
+    !q0
+    i0 = add i0, 1
+    jmp L_INIT0
+L_NOOP0:
+    memset a0, 126, 0
+    j0 = 0
+L_CMP0_HEAD:
+    more20 = ult j0, 32
+    br more20 -> L_CMP0_BODY, L_CASE1
+L_CMP0_BODY:
+    pa0 = ptr_add a0, j0
+    pb0 = ptr_add b0, j0
+    va0 = load pa0+0 as u8
+    vb0 = load pb0+0 as u8
+    same0 = eq va0, vb0
+    br same0 -> L_CMP0_NEXT, L_BAD
+L_CMP0_NEXT:
+    j0 = add j0, 1
+    jmp L_CMP0_HEAD
+// Case 1: n=7 (non-aligned), val=0xA5, byte-by-byte oracle.
+L_CASE1:
+    memset a1, 165, 7
+    i1 = 0
+L_FILL1:
+    more1 = ult i1, 7
+    br more1 -> L_FILL1_BODY, L_CMP1
+L_FILL1_BODY:
+    p1 = ptr_add b1, i1
+    store p1+0, 165 as u8
+    i1 = add i1, 1
+    jmp L_FILL1
+L_CMP1:
+    j1 = 0
+L_CMP1_HEAD:
+    more21 = ult j1, 7
+    br more21 -> L_CMP1_BODY, L_OK1
+L_CMP1_BODY:
+    pa1 = ptr_add a1, j1
+    pb1 = ptr_add b1, j1
+    va1 = load pa1+0 as u8
+    vb1 = load pb1+0 as u8
+    same1 = eq va1, vb1
+    br same1 -> L_CMP1_NEXT, L_BAD
+L_CMP1_NEXT:
+    j1 = add j1, 1
+    jmp L_CMP1_HEAD
+L_OK1:
+// Case 2: n=8192, val=0, byte-by-byte oracle.
+    memset a2, 0, 8192
+    i2 = 0
+L_FILL2:
+    more2 = ult i2, 8192
+    br more2 -> L_FILL2_BODY, L_CMP2
+L_FILL2_BODY:
+    p2 = ptr_add b2, i2
+    store p2+0, 0 as u8
+    i2 = add i2, 1
+    jmp L_FILL2
+L_CMP2:
+    j2 = 0
+L_CMP2_HEAD:
+    more22 = ult j2, 8192
+    br more22 -> L_CMP2_BODY, L_OK2
+L_CMP2_BODY:
+    pa2 = ptr_add a2, j2
+    pb2 = ptr_add b2, j2
+    va2 = load pa2+0 as u8
+    vb2 = load pb2+0 as u8
+    same2 = eq va2, vb2
+    br same2 -> L_CMP2_NEXT, L_BAD
+L_CMP2_NEXT:
+    j2 = add j2, 1
+    jmp L_CMP2_HEAD
+L_OK2:
+    r = 0
+    jmp L_RELEASE
+L_BAD:
+    r = 1
+L_RELEASE:
+    !a0
+    !b0
+    !i0
+    !j0
+    !more0
+    !more20
+    !p0
+    !pa0
+    !pb0
+    !va0
+    !vb0
+    !same0
+    !a1
+    !b1
+    !i1
+    !j1
+    !more1
+    !more21
+    !p1
+    !pa1
+    !pb1
+    !va1
+    !vb1
+    !same1
+    !a2
+    !b2
+    !i2
+    !j2
+    !more2
+    !more22
+    !p2
+    !pa2
+    !pb2
+    !va2
+    !vb2
+    !same2
+    !n0v
+    return r

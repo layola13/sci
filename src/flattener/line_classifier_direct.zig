@@ -61,6 +61,24 @@ pub fn classifyDirect(line: *ClassifiedLine, trimmed: []const u8) bool {
         return true;
     }
 
+    // `memset <dst>, <val>, <n>` — bulk byte fill primitive. Fills exactly
+    // n bytes at dst with the u8 value val. Emitted as llvm.memset by the
+    // LLVM backend and rep stosb by the asm backend.
+    if (startsWithWord(trimmed, "memset")) {
+        const rest = std.mem.trimStart(u8, trimmed["memset".len..], " \t");
+        const triple = parseCommaTriple(rest) orelse return false;
+        const dst = std.mem.trim(u8, triple.first, " \t");
+        const val = std.mem.trim(u8, triple.second, " \t");
+        const n = std.mem.trim(u8, triple.third, " \t");
+        if (dst.len == 0 or val.len == 0 or n.len == 0) return false;
+        line.* = makeLine(.instruction, line.raw, line.trimmed);
+        line.inst_form = .memset;
+        addPart(line, 0, dst);
+        addPart(line, 1, val);
+        addPart(line, 2, n);
+        return true;
+    }
+
     if (startsWithWord(trimmed, "store")) {
         const rest = std.mem.trimStart(u8, trimmed["store".len..], " \t");
         const pair = parseCommaPair(rest) orelse return false;

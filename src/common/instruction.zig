@@ -318,6 +318,12 @@ pub const InstKind = enum(u8) {
     // kind as a raw byte, so existing values must not move. LLVM backend
     // emits the llvm.memcpy intrinsic; other backends are handled explicitly.
     memcpy,
+    // Bulk byte fill (memset primitive). `memset <dst>, <val>, <n>` fills
+    // exactly n bytes at dst with the u8 value val as one block. Appended
+    // after memcpy: SAB encodes the kind as a raw byte, so existing values
+    // must not move. LLVM emits the llvm.memset intrinsic; other backends
+    // are handled explicitly.
+    memset,
 };
 
 pub const Instruction = struct {

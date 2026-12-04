@@ -63,55 +63,28 @@ L_END:
     !dst
     return
 
+// Bulk fill now goes through the SA memset primitive (llvm.memset on the
+// LLVM path) instead of a per-byte store loop. The SLA frontend emits
+// `EXPAND SLA_ARRAY_FILL_U8 ...` -> `call @sa_mem_set(...)`, so this change
+// reaches the array-literal fill path without touching sa_plugin_sla.
+// Contract is unchanged: count == 0 is a no-op; null dst with nonzero
+// count panics 1703. PTR_MEMSET_BLOCK in core/ptr/ptr.sa is the macro
+// facade over the same instruction (raw.sa cannot import ptr.sa: ptr.sa
+// imports raw.sa, so the bare instruction is used here).
 @export sa_mem_set(&dst: ptr, val: u8, count: u64) -> void:
 L_ENTRY:
     nonzero = ne count, 0
-    br nonzero -> L_CHECK_DST, L_SET_INIT
+    br nonzero -> L_CHECK_DST, L_SET
 L_CHECK_DST:
     dst_null = eq dst, 0
-    br dst_null -> L_NULL_DST, L_SET_INIT_FROM_CHECK
+    br dst_null -> L_NULL_DST, L_SET_FROM_CHECK
 L_NULL_DST:
     panic(1703)
-L_SET_INIT_FROM_CHECK:
+L_SET_FROM_CHECK:
     !dst_null
-    jmp L_SET_INIT
-L_SET_INIT:
-    zero_slot = stack_alloc 8
-    one_slot = stack_alloc 8
-    offset_slot = stack_alloc 8
-    remaining_slot = stack_alloc 8
-    store zero_slot+0, 0 as i64
-    zero = load zero_slot+0 as i64
-    store one_slot+0, 1 as i64
-    one = load one_slot+0 as i64
-    store offset_slot+0, 0 as u64
-    store remaining_slot+0, count as u64
-    jmp L_LOOP
-L_LOOP:
-    offset = load offset_slot+0 as u64
-    remaining = load remaining_slot+0 as u64
-    done = eq remaining, zero
-    br done -> L_END, L_BODY
-L_BODY:
-    dst_ip = ptr_add dst, offset
-    store dst_ip+0, val as u8
-    next_offset = add offset, one
-    next_remaining = sub remaining, one
-    !dst_ip
-    !offset
-    !remaining
-    !done
-    store offset_slot+0, next_offset as u64
-    store remaining_slot+0, next_remaining as u64
-    !next_offset
-    !next_remaining
-    jmp L_LOOP
-L_END:
-    !done
-    !offset
-    !remaining
-    !one
-    !zero
+    jmp L_SET
+L_SET:
+    memset dst, val, count
     !nonzero
     !count
     !val
