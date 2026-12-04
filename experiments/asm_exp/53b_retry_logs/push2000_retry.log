@@ -1,0 +1,9 @@
+START 2026-12-05T01:34:49+08:00 SA=/media/vdb/sa_all/asm-exp-work/sci/experiments/asm_exp/53b_retry_fixed_prefix/bin/sa
+BINARY_MD5=539130df9f1f0f3157f0c89bef31ee26
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: run-rf228b46543524191856beb6ba2c8f7f1.scope; invocation ID: b646a411041d400892da5b0ea5680bbc
+LLVM ERROR: Instruction Combining seems stuck in an infinite loop after 1000 iterations.
+_: 第 2 行： 4046536 已中止               "$@"
+MEMEXT_ACCEPT_RC=134 MEMEXT_ACCEPT_PEAK_BYTES=753528832
+ACCEPT_RC=134
+END 2026-12-05T01:40:18+08:00

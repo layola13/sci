@@ -74,3 +74,13 @@ test "golden trap baseline regression stays stable" {
         try assertBuildExeTrap(case.path, case.out_name, case.trap, case.code, case.message);
     }
 }
+
+// 53b: backedge phi-state checks must survive verifier snapshot eviction.
+// Both programs are accepted (rc=0, no trap) on f5e8bebc and must trap here.
+test "backedge phi conflict: single backedge still trapped" {
+    try assertBuildExeTrap("demos/support/backedge_phi_conflict_single.sa", "backedge_single.out", "PhiStateConflict", 1015, "incoming control-flow states do not agree");
+}
+
+test "backedge phi conflict: multiple backedges still trapped" {
+    try assertBuildExeTrap("demos/support/backedge_phi_conflict_multi.sa", "backedge_multi.out", "PhiStateConflict", 1015, "incoming control-flow states do not agree");
+}

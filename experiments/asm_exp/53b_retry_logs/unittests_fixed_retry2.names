@@ -1,0 +1,7 @@
+cli_smoke.demos.test.wasm32 ptr slot convention: MAP_FAILED sentinel checks fire (DEF-WASM32-PTR-REPR)
+js_matrix_smoke.rosetta.test.js backend rosetta demos match expected output under node
+runner.macro_suite.test.native unit framework covers sa_std macro surface suites
+sa_ssh_test.test.ssh client vs system sshd: key auth, exec, sftp round trip
+sa_ssh_test.test.ssh server vs system ssh client: pubkey auth + exec
+std_smoke_core.primitives.test.sa_std core primitives are concrete and verifiable
+wasm_matrix_smoke.test.llvmc wasm rosetta and support demos match expected output with native sanity subset

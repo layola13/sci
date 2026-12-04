@@ -1,0 +1,18 @@
+START 2026-12-05T00:47:50+08:00 SA=/media/vdb/sa_all/asm-exp-work/sci/experiments/asm_exp/53b_retry_fixed_prefix/bin/sa MODE=fixed build-exe
+--- demos/support/backedge_phi_conflict_single.sa ---
+error[PhiStateConflict]: incoming control-flow states do not agree
+  in function @main() -> i32:
+  line 10 (expanded 9):     jmp L_HEAD
+  register: victim
+  state: expected Consumed, actual Active
+{"trap":"PhiStateConflict","trap_code":1015,"file":"demos/support/backedge_phi_conflict_single.sa","line":9,"source_line":10,"column":null,"source_text":"    jmp L_HEAD","original_text":"    jmp L_HEAD","bad_token":null,"context":[],"register":"victim","registers":[],"expected_mask":8,"actual_mask":1,"expected_mask_name":"Consumed","actual_mask_name":"Active","upstream_loc":null,"function":"@main() -> i32:","is_ffi_wrapper":false,"message":"incoming control-flow states do not agree","hint":"register 'victim' has mismatched path states:\n  - Path via 'L_BODY': Consumed\n  - Path via target 'L_HEAD': Active\nSelf-repair hint: Consume/release 'victim' on all paths (e.g. using '!victim'), or don't consume it on any path."}
+RC=1
+--- demos/support/backedge_phi_conflict_multi.sa ---
+error[PhiStateConflict]: incoming control-flow states do not agree
+  in function @main() -> i32:
+  line 11 (expanded 10):     jmp L_HEAD
+  register: victim
+  state: expected Consumed, actual Active
+{"trap":"PhiStateConflict","trap_code":1015,"file":"demos/support/backedge_phi_conflict_multi.sa","line":10,"source_line":11,"column":null,"source_text":"    jmp L_HEAD","original_text":"    jmp L_HEAD","bad_token":null,"context":[],"register":"victim","registers":[],"expected_mask":8,"actual_mask":1,"expected_mask_name":"Consumed","actual_mask_name":"Active","upstream_loc":null,"function":"@main() -> i32:","is_ffi_wrapper":false,"message":"incoming control-flow states do not agree","hint":"register 'victim' has mismatched path states:\n  - Path via 'L_A': Consumed\n  - Path via target 'L_HEAD': Active\nSelf-repair hint: Consume/release 'victim' on all paths (e.g. using '!victim'), or don't consume it on any path."}
+RC=1
+END 2026-12-05T00:47:50+08:00
