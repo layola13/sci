@@ -539,6 +539,13 @@ pub fn printUsage(writer: anytype) !void {
     try writer.writeAll("  daemon                         Run a persistent compile/verify server\n");
     try writer.writeAll("  help         [command]         Show this help message\n");
     try writer.writeAll("  version                        Print the SA toolchain version\n");
+    try writer.writeAll("\nBackends and caching:\n");
+    try writer.writeAll("  The build verb picks its backend by command: build and build-exe use\n");
+    try writer.writeAll("  LLVM, build-c emits portable C, and build-asm writes x86-64 assembly\n");
+    try writer.writeAll("  directly with no LLVM involved.\n");
+    try writer.writeAll("  Builds are cached by default. Pass --no-incremental to skip the cache\n");
+    try writer.writeAll("  for one run, run `sa cache clean` to drop expired entries, or set\n");
+    try writer.writeAll("  SLA_NO_FRESHNESS_CACHE=1 to force a fresh frontend compile.\n");
     try writer.writeAll("\nProject lifecycle:\n");
     try writer.writeAll("  Inside a project directory, the verbs build, build-exe, build-wasm,\n");
     try writer.writeAll("  build-js, build-c, test, check, and run act on the project. When the\n");
