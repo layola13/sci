@@ -284,3 +284,8 @@
 ## 10. 避让记录
 
 开工前查 beacon relay：G31 全量进程 16:31 起（PID 2179917），16:36 时其 `sa build-exe` 已退、`esa-check` CPU 0%，load ~2，无 HEAVY-RUN.lock；本段全程串行/分块，无并行发射器扫描。
+## 11. 提交与推送记录
+
+- 本地提交：`2bee00383460ba0ce6e2f1954207a852d814e857`（分支 `fn-size-guard`，基线 `112842a6`）。
+- 推送目标：`/media/vdb/sa_all/sci` 的 `refs/heads/fn-size-guard`，已验证远端 HEAD = `2bee0038`。该树 `.git/objects` 扇出目录 root 拥有，按既定绕行：本地 `git pack-objects --revs --stdout --no-thin` 生成 pack → 远端 `git index-pack --stdin` → 正常 push 仅更新 ref。
+- GitHub `origin`（`https://github.com/layola13/sci.git`）推送失败：`could not read Username for 'https://github.com'`，本会话无凭据；未做任何绕过或重试。
