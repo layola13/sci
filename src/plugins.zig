@@ -55,6 +55,9 @@ pub const listInstalled = @import("plugins/remote.zig").listInstalled;
 // --- fetch.zig ---
 pub const defaultPluginsHome = @import("plugins/fetch.zig").defaultPluginsHome;
 pub const pluginsHomePath = @import("plugins/fetch.zig").pluginsHomePath;
+pub const resolvePluginsHome = @import("plugins/fetch.zig").resolvePluginsHome;
+pub const dirExistsAbsolute = @import("plugins/util.zig").dirExistsAbsolute;
+pub const fileExistsAbsolute = @import("plugins/util.zig").fileExistsAbsolute;
 const manifest = @import("plugins/manifest.zig");
 const permissions = @import("plugins/permissions.zig");
 const util = @import("plugins/util.zig");

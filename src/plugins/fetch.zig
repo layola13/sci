@@ -477,6 +477,20 @@ pub fn confirmExternalUrl(stdout: anytype, url: []const u8) !bool {
     }
     return true;
 }
+/// Resolve a plugins-home root to an absolute path. An absolute input is
+/// used as-is; a relative input is resolved against the current working
+/// directory, the same rule pluginsHome applies to SA_PLUGINS_HOME. The
+/// result is always absolute, so callers can safely hand it to the
+/// *Absolute directory helpers (which panic on relative paths).
+/// DEF-RELHOME-PANIC: a relative HOME used to reach openDirAbsolute
+/// verbatim and panic (rc=134, std assert path.isAbsolute).
+pub fn resolvePluginsHome(allocator: std.mem.Allocator, home: []const u8) ![]u8 {
+    if (std.fs.path.isAbsolute(home)) return try allocator.dupe(u8, home);
+    const cwd = try sio.cwd().realpathAlloc(allocator, ".");
+    defer allocator.free(cwd);
+    return try std.fs.path.join(allocator, &.{ cwd, home });
+}
+
 pub fn defaultPluginsHome(allocator: std.mem.Allocator) ![]u8 {
     if (@import("builtin").os.tag == .windows) {
         const local_app_data = sio.getEnvVarOwned(allocator, "LOCALAPPDATA") catch |err| switch (err) {
@@ -511,7 +525,9 @@ pub fn defaultPluginsHome(allocator: std.mem.Allocator) ![]u8 {
         else => return err,
     };
     defer allocator.free(home);
-    return try std.fs.path.join(allocator, &.{ home, ".local", "share", "sa_plugins" });
+    const root = try resolvePluginsHome(allocator, home);
+    defer allocator.free(root);
+    return try std.fs.path.join(allocator, &.{ root, ".local", "share", "sa_plugins" });
 }
 pub fn pluginsHomePath(allocator: std.mem.Allocator) ![]u8 {
     return try pluginsHome(allocator);
@@ -522,10 +538,7 @@ pub fn pluginsHome(allocator: std.mem.Allocator) ![]u8 {
         else => return err,
     };
     defer allocator.free(configured);
-    if (std.fs.path.isAbsolute(configured)) return try allocator.dupe(u8, configured);
-    const cwd = try sio.cwd().realpathAlloc(allocator, ".");
-    defer allocator.free(cwd);
-    return try std.fs.path.join(allocator, &.{ cwd, configured });
+    return try resolvePluginsHome(allocator, configured);
 }
 pub fn parseSapManifest(allocator: std.mem.Allocator, input_path: []const u8) !SapManifest {
     const sap_path = if (std.mem.endsWith(u8, input_path, "sap.json"))

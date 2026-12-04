@@ -21,6 +21,7 @@ const parseSapManifest = @import("fetch.zig").parseSapManifest;
 const permissionsLockMatches = @import("remote.zig").permissionsLockMatches;
 const pluginDevMode = @import("util.zig").pluginDevMode;
 const pluginsHome = @import("fetch.zig").pluginsHome;
+const resolvePluginsHome = @import("fetch.zig").resolvePluginsHome;
 const renderPermissionsLock = @import("remote.zig").renderPermissionsLock;
 const verifyArtifactStaticPolicy = @import("permissions.zig").verifyArtifactStaticPolicy;
 const verifyAssetFiles = @import("manifest.zig").verifyAssetFiles;
@@ -358,7 +359,10 @@ pub fn installFromPathInternal(allocator: std.mem.Allocator, path: []const u8, s
         return 1;
     }
 
-    const home = if (options.home_path) |override| try allocator.dupe(u8, override) else try pluginsHome(allocator);
+    // DEF-RELHOME-PANIC: a relative home_path override used to flow into
+    // dirExistsAbsolute/openDirAbsolute verbatim and panic; normalize it
+    // the same way as HOME/SA_PLUGINS_HOME.
+    const home = if (options.home_path) |override| try resolvePluginsHome(allocator, override) else try pluginsHome(allocator);
     defer allocator.free(home);
     const installed_dir = try std.fs.path.join(allocator, &.{ home, "installed", manifest.name, "current" });
     defer allocator.free(installed_dir);
