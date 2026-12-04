@@ -51,10 +51,13 @@ pub const Filter = struct {
     partial: std.array_list.Managed(u8),
 
     /// One line of lookahead, copied into `held` so the caller's buffer can
-    /// be reused after the pair has been decided.
+    /// be reused after the pair has been decided. `held` is NOT emitted yet:
+    /// its emission is decided when the following line arrives (or at finish).
     held: [line_cap]u8 = undefined,
     held_len: usize = 0,
     has_held: bool = false,
+    /// Scratch for a rewritten lookahead line (store->load forwarding).
+    rewrite: [line_cap]u8 = undefined,
 
     /// label -> final target, built from source-level single-jump labels.
     forwarding: std.StringHashMap([]const u8),
@@ -134,40 +137,40 @@ pub const Filter = struct {
         if (start < bytes.len) try self.partial.appendSlice(bytes[start..]);
     }
 
-    fn processLine(self: *Filter, line: []const u8) !void {
-        if (!self.has_held) {
-            if (line.len <= line_cap) {
-                @memcpy(self.held[0..line.len], line);
-                self.held_len = line.len;
-                self.has_held = true;
-            } else {
-                // Long line: no lookahead possible, pass through verbatim.
-                try self.sink.writeAll(line);
-            }
-            return;
-        }
-        const prev = self.held[0..self.held_len];
-        try self.handlePair(prev, line);
-        self.has_held = false;
-        self.held_len = 0;
+    fn hold(self: *Filter, line: []const u8) !void {
         if (line.len <= line_cap) {
             @memcpy(self.held[0..line.len], line);
             self.held_len = line.len;
             self.has_held = true;
         } else {
-            try self.sink.writeAll(line);
+            // Long line: no lookahead possible, decide it immediately.
+            try self.emitDecided(line);
         }
     }
 
-    fn handlePair(self: *Filter, prev: []const u8, curr: []const u8) !void {
+    fn processLine(self: *Filter, line: []const u8) !void {
+        if (!self.has_held) {
+            try self.hold(line);
+            return;
+        }
+        const prev = self.held[0..self.held_len];
+        const next = try self.decidePrev(prev, line);
+        self.has_held = false;
+        self.held_len = 0;
+        if (next) |n| try self.hold(n); // null means the lookahead was dropped
+    }
+
+    /// Decide the emission of `prev` now that `curr` is visible. Returns the
+    /// line to keep as the next lookahead (possibly rewritten), or null when
+    /// `curr` was folded away. `curr` itself is never emitted here.
+    fn decidePrev(self: *Filter, prev: []const u8, curr: []const u8) !?[]const u8 {
         // (3) jmp to the immediately following label: fall-through is equal.
         if (self.opts.dead_jmp) {
             if (jmpTarget(prev)) |target| {
                 if (isLabelLine(curr, target)) {
-                    // The jmp ends a block; the label already does that.
+                    // Fall into the next label is equivalent: drop prev.
                     self.known_mem_len = 0;
-                    try self.emitDecided(curr);
-                    return;
+                    return curr;
                 }
             }
         }
@@ -177,15 +180,10 @@ pub const Filter = struct {
             if (parseMovRegToMem(prev)) |st| {
                 if (parseMovMemToReg(curr)) |ld| {
                     if (std.mem.eql(u8, st.mem, ld.mem)) {
-                        try self.emitDecided(prev);
-                        if (std.mem.eql(u8, st.reg, ld.reg)) return; // drop load
-                        var buf: [line_cap]u8 = undefined;
-                        const repl = std.fmt.bufPrint(&buf, "    movq %{s}, %{s}\n", .{ st.reg, ld.reg }) catch {
-                            try self.emitDecided(curr);
-                            return;
-                        };
-                        try self.emitDecided(repl);
-                        return;
+                        try self.emitDecided(prev); // store stays
+                        if (std.mem.eql(u8, st.reg, ld.reg)) return null; // drop load
+                        const repl = std.fmt.bufPrint(&self.rewrite, "    movq %{s}, %{s}\n", .{ st.reg, ld.reg }) catch return curr;
+                        return repl;
                     }
                 }
             }
@@ -195,11 +193,11 @@ pub const Filter = struct {
         // or a register. Memory duplicates are handled by the reload rule.
         if (self.opts.redundant_mov and std.mem.eql(u8, prev, curr) and dupSafeMov(curr)) {
             try self.emitDecided(prev);
-            return; // drop curr
+            return null; // drop curr
         }
 
         try self.emitDecided(prev);
-        try self.emitDecided(curr);
+        return curr;
     }
 
     fn emitDecided(self: *Filter, line_in: []const u8) !void {
