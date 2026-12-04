@@ -1,0 +1,25 @@
+{
+  "seed": 52052,
+  "files": [
+    {
+      "name": "objarr_1m.json",
+      "bytes": 1009501,
+      "sha256": "7d5ea76a72578fcd1107b8d2a97335beb7d5ddfcf58998e0e74a61770f1618a3"
+    },
+    {
+      "name": "objarr_10m.json",
+      "bytes": 10003988,
+      "sha256": "ad3acb98dfb8da075aeec3132ee9eeb873384318794aaba52e2bf60e93da4077"
+    },
+    {
+      "name": "deep_1m.json",
+      "bytes": 1000420,
+      "sha256": "407a9eafe39adb0e095cd23fa7ffcda0737e723af20ccf623e237eb8683d5dfd"
+    },
+    {
+      "name": "strings_1m.json",
+      "bytes": 1067136,
+      "sha256": "327de9361f77c54bdb0e208d9eba1e97737b77d06ad0cf10d611545bfd5233be"
+    }
+  ]
+}

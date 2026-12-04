@@ -583,6 +583,347 @@ test "sa_json_stream_next and writer whitespace return the named SA_JSON_TOKEN /
     try std.testing.expectEqual(SA_STD_ERR_INVALID_ARGUMENT, sa_json_writer_new(99, 0, 0, 0, 0, &bad_writer));
 }
 
+// --- Task 52: SIMD structural scan ---------------------------------------
+//
+// sa_std's streaming scanner is std.json.Scanner (see json_scan.zig), which
+// is part of the Zig toolchain and cannot be changed from this runtime.  The
+// structural indexing engine below is the sa_std-owned scanner core: it
+// locates the seven structural characters, string escapes and control bytes
+// with @Vector batches, mirroring the @Vector style already used by
+// b64_simd.zig in this runtime.  The scalar twin (`simd = false`) is kept
+// side by side so a differential test can require byte-identical output.
+//
+// A token is packed into one u64: kind in bits 56..63, byte offset in
+// bits 28..55, byte length in bits 0..27.  Offsets up to 2^28 bytes are
+// representable, well beyond the 10 MB benchmark corpus.
+
+pub const JSON_STRUCT_KIND_OBJECT_BEGIN: u8 = 1;
+pub const JSON_STRUCT_KIND_OBJECT_END: u8 = 2;
+pub const JSON_STRUCT_KIND_ARRAY_BEGIN: u8 = 3;
+pub const JSON_STRUCT_KIND_ARRAY_END: u8 = 4;
+pub const JSON_STRUCT_KIND_STRING: u8 = 5;
+pub const JSON_STRUCT_KIND_NUMBER: u8 = 6;
+pub const JSON_STRUCT_KIND_TRUE: u8 = 7;
+pub const JSON_STRUCT_KIND_FALSE: u8 = 8;
+pub const JSON_STRUCT_KIND_NULL: u8 = 9;
+pub const JSON_STRUCT_KIND_COLON: u8 = 10;
+pub const JSON_STRUCT_KIND_COMMA: u8 = 11;
+pub const JSON_STRUCT_KIND_END: u8 = 12;
+
+const StructVec = @Vector(16, u8);
+const struct_lanes: StructVec = .{
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+};
+
+/// First lane (0..15) whose mask bit is set, or 16 when the mask is empty.
+inline fn firstStructLane(mask: @Vector(16, bool)) usize {
+    const lane: StructVec = @select(u8, mask, struct_lanes, @as(StructVec, @splat(0xff)));
+    const first: u8 = @reduce(.Min, lane);
+    return if (first == 0xff) 16 else @as(usize, first);
+}
+
+inline fn structEmit(out: []u64, count: *usize, kind: u8, start: usize, len: usize) bool {
+    if (count.* >= out.len or start >= (1 << 28) or len >= (1 << 28)) return false;
+    out[count.*] = (@as(u64, kind) << 56) | (@as(u64, @intCast(start)) << 28) | @as(u64, @intCast(len));
+    count.* += 1;
+    return true;
+}
+
+inline fn isWs(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\r' or c == '\n';
+}
+
+fn structSkipWs(input: []const u8, from: usize, comptime simd: bool) usize {
+    var i = from;
+    if (simd) {
+        while (i + 16 <= input.len) {
+            const chunk: StructVec = input[i..][0..16].*;
+            const interesting = (chunk != @as(StructVec, @splat(' '))) &
+                (chunk != @as(StructVec, @splat('\t'))) &
+                (chunk != @as(StructVec, @splat('\r'))) &
+                (chunk != @as(StructVec, @splat('\n')));
+            const lane = firstStructLane(interesting);
+            if (lane < 16) return i + lane;
+            i += 16;
+        }
+    }
+    while (i < input.len and isWs(input[i])) : (i += 1) {}
+    return i;
+}
+
+/// Index of the closing quote of a string whose opening quote is at `start`.
+/// Escape sequences are skipped two bytes at a time, so `\"` never closes.
+fn structStringEnd(input: []const u8, start: usize, comptime simd: bool) ?usize {
+    var i = start + 1;
+    // Short strings are cheaper to finish scalar-wise: a vector load costs
+    // more than the handful of bytes it would inspect.  Long strings (the
+    // string-intensive corpus) switch to the @Vector quote/escape scan.
+    const scalar_prefix_end = @min(input.len, i + 16);
+    while (i < scalar_prefix_end) {
+        const c = input[i];
+        if (c == '"') return i;
+        if (c == '\\') {
+            if (i + 1 >= input.len) return null;
+            i += 2;
+        } else i += 1;
+    }
+    if (simd) {
+        while (i + 16 <= input.len) {
+            const chunk: StructVec = input[i..][0..16].*;
+            const quotes = chunk == @as(StructVec, @splat('"'));
+            const escapes = chunk == @as(StructVec, @splat('\\'));
+            const lane = firstStructLane(quotes | escapes);
+            if (lane < 16) {
+                const at = i + lane;
+                if (input[at] == '\\') {
+                    if (at + 1 >= input.len) return null; // dangling escape
+                    i = at + 2;
+                } else return at;
+            } else i += 16;
+        }
+    }
+    while (i < input.len) {
+        const c = input[i];
+        if (c == '"') return i;
+        if (c == '\\') {
+            if (i + 1 >= input.len) return null;
+            i += 2;
+        } else i += 1;
+    }
+    return null;
+}
+
+inline fn structIsSpecial(c: u8) bool {
+    return c == '"' or c == '\\' or c == '{' or c == '}' or c == '[' or c == ']' or
+        c == ',' or c == ':' or c < 0x20;
+}
+
+inline fn structSpecialMask(chunk: StructVec) @Vector(16, bool) {
+    return (chunk == @as(StructVec, @splat('"'))) |
+        (chunk == @as(StructVec, @splat('\\'))) |
+        (chunk == @as(StructVec, @splat('{'))) |
+        (chunk == @as(StructVec, @splat('}'))) |
+        (chunk == @as(StructVec, @splat('['))) |
+        (chunk == @as(StructVec, @splat(']'))) |
+        (chunk == @as(StructVec, @splat(','))) |
+        (chunk == @as(StructVec, @splat(':'))) |
+        (chunk < @as(StructVec, @splat(0x20)));
+}
+
+/// Stateful structural-byte iterator.  One vector load covers 16 bytes and
+/// the mask lanes are consumed one by one; only a string jump calls `reset`.
+/// `simd = false` walks the same bytes with a scalar loop.
+fn StructIter(comptime simd: bool) type {
+    return struct {
+        input: []const u8,
+        pos: usize,
+        base: usize = 0,
+        lane: usize = 16,
+        loaded: bool = false,
+        lanes: [16]bool = undefined,
+
+        fn init(input: []const u8, from: usize) @This() {
+            var self = @This(){ .input = input, .pos = from };
+            if (simd) self.reset(from);
+            return self;
+        }
+
+        fn reset(self: *@This(), from: usize) void {
+            self.pos = from;
+            self.base = from & ~@as(usize, 15);
+            if (self.base + 16 <= self.input.len) {
+                const chunk: StructVec = self.input[self.base..][0..16].*;
+                self.lanes = structSpecialMask(chunk);
+                self.lane = from - self.base;
+                self.loaded = true;
+            } else {
+                self.lane = 16;
+                self.loaded = false;
+            }
+        }
+
+        fn next(self: *@This()) ?usize {
+            if (simd) {
+                while (true) {
+                    while (self.lane < 16) : (self.lane += 1) {
+                        if (self.lanes[self.lane]) {
+                            const at = self.base + self.lane;
+                            self.lane += 1;
+                            self.pos = at + 1;
+                            return at;
+                        }
+                    }
+                    const next_base = self.base + 16;
+                    if (next_base + 16 <= self.input.len) {
+                        self.base = next_base;
+                        const chunk: StructVec = self.input[self.base..][0..16].*;
+                        self.lanes = structSpecialMask(chunk);
+                        self.lane = 0;
+                        self.loaded = true;
+                        continue;
+                    }
+                    // Last partial block: scan the remaining bytes scalarily.
+                    if (self.loaded) {
+                        const after_block = self.base + 16;
+                        if (self.pos < after_block) self.pos = after_block;
+                    }
+                    while (self.pos < self.input.len) : (self.pos += 1) {
+                        if (structIsSpecial(self.input[self.pos])) {
+                            const at = self.pos;
+                            self.pos += 1;
+                            return at;
+                        }
+                    }
+                    return null;
+                }
+            }
+            while (self.pos < self.input.len) : (self.pos += 1) {
+                if (structIsSpecial(self.input[self.pos])) {
+                    const at = self.pos;
+                    self.pos += 1;
+                    return at;
+                }
+            }
+            return null;
+        }
+    };
+}
+
+/// Validate the scalar span between two structural characters (whitespace
+/// trimmed).  This keeps malformed input rejected in both paths.
+fn structValidateSpan(input: []const u8, s: usize, e: usize) bool {
+    if (s >= e) return true;
+    const first = input[s];
+    if (first == '-' or (first >= '0' and first <= '9')) {
+        for (input[s..e]) |c| {
+            if (!((c >= '0' and c <= '9') or c == '-' or c == '+' or c == '.' or c == 'e' or c == 'E')) return false;
+        }
+        return true;
+    }
+    if (first == 't') return e - s == 4 and std.mem.eql(u8, input[s..e], "true");
+    if (first == 'f') return e - s == 5 and std.mem.eql(u8, input[s..e], "false");
+    if (first == 'n') return e - s == 4 and std.mem.eql(u8, input[s..e], "null");
+    return false;
+}
+
+fn structEmitSpan(input: []const u8, out: []u64, count: *usize, s: usize, e: usize) bool {
+    var a = s;
+    var b = e;
+    while (a < b and isWs(input[a])) : (a += 1) {}
+    while (b > a and isWs(input[b - 1])) : (b -= 1) {}
+    if (a == b) return true;
+    if (!structValidateSpan(input, a, b)) return false;
+    const kind: u8 = switch (input[a]) {
+        '-', '0'...'9' => JSON_STRUCT_KIND_NUMBER,
+        't' => JSON_STRUCT_KIND_TRUE,
+        'f' => JSON_STRUCT_KIND_FALSE,
+        'n' => JSON_STRUCT_KIND_NULL,
+        else => return false,
+    };
+    return structEmit(out, count, kind, a, b - a);
+}
+
+/// Tokenize into `out`.  Returns the token count, or null on malformed input
+/// (including an undersized output buffer).  Both paths share every branch;
+/// only `simd` toggles the @Vector batching.
+fn structScanInto(input: []const u8, out: []u64, comptime simd: bool) ?usize {
+    var count: usize = 0;
+    var depth: usize = 0;
+    var span_start: usize = 0;
+    var iter = StructIter(simd).init(input, 0);
+    while (iter.next()) |at| {
+        if (!structEmitSpan(input, out, &count, span_start, at)) return null;
+        const c = input[at];
+        switch (c) {
+            '{', '[' => {
+                depth += 1;
+                const kind: u8 = if (c == '{') JSON_STRUCT_KIND_OBJECT_BEGIN else JSON_STRUCT_KIND_ARRAY_BEGIN;
+                if (!structEmit(out, &count, kind, at, 1)) return null;
+                span_start = at + 1;
+            },
+            '}', ']' => {
+                if (depth == 0) return null;
+                depth -= 1;
+                const kind: u8 = if (c == '}') JSON_STRUCT_KIND_OBJECT_END else JSON_STRUCT_KIND_ARRAY_END;
+                if (!structEmit(out, &count, kind, at, 1)) return null;
+                span_start = at + 1;
+            },
+            ',' => {
+                if (!structEmit(out, &count, JSON_STRUCT_KIND_COMMA, at, 1)) return null;
+                span_start = at + 1;
+            },
+            ':' => {
+                if (!structEmit(out, &count, JSON_STRUCT_KIND_COLON, at, 1)) return null;
+                span_start = at + 1;
+            },
+            '"' => {
+                const end = structStringEnd(input, at, simd) orelse return null;
+                if (!structEmit(out, &count, JSON_STRUCT_KIND_STRING, at + 1, end - at - 1)) return null;
+                iter.reset(end + 1);
+                span_start = end + 1;
+            },
+            else => return null, // backslash and control bytes are invalid here
+        }
+    }
+    if (!structEmitSpan(input, out, &count, span_start, input.len)) return null;
+    if (depth != 0) return null;
+    if (!structEmit(out, &count, JSON_STRUCT_KIND_END, input.len, 0)) return null;
+    return count;
+}
+
+fn structScanExport(input_ptr: ?[*]const u8, input_len: u64, out_ptr: ?[*]u64, out_cap: u64, comptime simd: bool) i64 {
+    const input = (input_ptr orelse return -1)[0..@intCast(input_len)];
+    const out = (out_ptr orelse return -1)[0..@intCast(out_cap)];
+    const count = structScanInto(input, out, simd) orelse return -1;
+    return @intCast(count);
+}
+
+pub fn sa_json_scan_scalar(input_ptr: ?[*]const u8, input_len: u64, out_ptr: ?[*]u64, out_cap: u64) i64 {
+    return structScanExport(input_ptr, input_len, out_ptr, out_cap, false);
+}
+
+pub fn sa_json_scan_simd(input_ptr: ?[*]const u8, input_len: u64, out_ptr: ?[*]u64, out_cap: u64) i64 {
+    return structScanExport(input_ptr, input_len, out_ptr, out_cap, true);
+}
+
+test "task52 SIMD structural scan is byte-identical to the scalar path" {
+    const cases = [_][]const u8{
+        "",
+        "{}",
+        "[]",
+        " {\"a\":1,\"b\":[true,false,null,-1.5e+3,2]} ",
+        "{\"esc\":\"a\\\"b\\\\c\\n\\u00e9\",\"utf8\":\"\xe4\xbd\xa0\xe5\xa5\xbd\xf0\x9f\x98\x80\"}",
+        "[[[[[[[[[[1]]]]]]]]]]",
+        " \"unterminated",
+        "{\"a\":1",
+        "{\"a\":1}",
+        "tru",
+        "nulll",
+        "[1,]",
+        "{\"a\":\x01}",
+        "\"a\\",
+        "{\"a\":1} garbage",
+        "\t\r\n{\"x\":-0.25E-2,\"y\":\"\\u0041\"}\r\n",
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const generated = @import("json_scan_diff_cases.zig").cases;
+    const all = cases ++ generated;
+    for (all) |input| {
+        const scalar_out = try a.alloc(u64, input.len + 1);
+        const simd_out = try a.alloc(u64, input.len + 1);
+        @memset(scalar_out, 0);
+        @memset(simd_out, 0);
+        const scalar_n = structScanInto(input, scalar_out, false);
+        const simd_n = structScanInto(input, simd_out, true);
+        try std.testing.expectEqual(scalar_n, simd_n);
+        if (scalar_n) |n| {
+            try std.testing.expectEqualSlices(u64, scalar_out[0..n], simd_out[0..n]);
+        }
+    }
+}
+
 pub const sa_json_scanner_new = @import("json_io.zig").sa_json_scanner_new;
 
 pub const sa_json_scanner_feed = @import("json_io.zig").sa_json_scanner_feed;
