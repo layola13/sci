@@ -1412,6 +1412,18 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    movq %rdx, {d}(%rbp)", .{func.slotOffset(ok_dest)});
             continue;
         }
+        // Bulk byte-copy primitive: emit one inline rep movsb block instead
+        // of a per-byte store loop. dst->rdi, src->rsi, count->rcx are all
+        // scratch registers in the frame layout used by this backend.
+        if (std.mem.startsWith(u8, line, "memcpy ")) {
+            const args = try splitOperandList(line[7..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rsi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
+            try writer.writeAll("    cld\n    rep movsb\n");
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "store ")) {
             const rest = line[6..];
             const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;

@@ -64,6 +64,7 @@ pub const InstructionForm = enum {
     va_arg,
     va_end,
     transfer,
+    memcpy,
     unknown,
 };
 

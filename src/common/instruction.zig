@@ -312,6 +312,12 @@ pub const InstKind = enum(u8) {
     // as a live owned root. Runtime no-op (the preceding `store` does the
     // actual data movement).
     transfer,
+    // Bulk byte copy (memcpy primitive). `memcpy <dst>, <src>, <n>` copies
+    // exactly n bytes from src to dst as one block, with memcpy contract
+    // (non-overlapping regions, byte count). Appended last: SAB encodes the
+    // kind as a raw byte, so existing values must not move. LLVM backend
+    // emits the llvm.memcpy intrinsic; other backends are handled explicitly.
+    memcpy,
 };
 
 pub const Instruction = struct {

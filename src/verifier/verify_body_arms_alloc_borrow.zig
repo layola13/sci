@@ -118,6 +118,25 @@ pub fn armStore(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifi
     return null;
 }
 
+/// Bulk byte copy `memcpy <dst>, <src>, <n>`: writes n bytes through dst
+/// and reads n bytes through src. No ownership moves (both are pointers,
+/// the byte count is a scalar). Verifier effect mirrors a store into dst
+/// plus a read of src, including the locked_read -> locked_mut upgrade
+/// that store performs on a borrow-view destination.
+pub fn armMemcpy(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
+    if (writeCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags, vb.origins, vb.locks)) |tr| return tr;
+    if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[1], item.operands[1].reg, vb.state, vb.flags)) |tr| return tr;
+    const dst_idx: usize = @intCast(item.operands[0].reg);
+    if ((vb.state[dst_idx] & maskOf(.borrow_view)) != 0) {
+        const origin_id = vb.origins[dst_idx] orelse unreachable;
+        const origin_idx: usize = @intCast(origin_id);
+        if (origin_idx < vb.state.len and vb.state[origin_idx] == maskOf(.locked_read)) {
+            vb.state[origin_idx] = maskOf(.locked_mut);
+        }
+    }
+    return null;
+}
+
 pub fn armAtomicLoad(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
     if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[1], item.operands[1].reg, vb.state, vb.flags)) |tr| return tr;
     if (assignValue(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags, maskOf(.untracked), &vb.interior)) |tr| return tr;

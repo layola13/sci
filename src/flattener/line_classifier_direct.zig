@@ -4,6 +4,7 @@ const addPart = @import("line_classifier.zig").addPart;
 const makeLine = @import("line_classifier.zig").makeLine;
 const parseAddress = @import("line_classifier.zig").parseAddress;
 const parseCommaPair = @import("line_classifier.zig").parseCommaPair;
+const parseCommaTriple = @import("line_classifier.zig").parseCommaTriple;
 const splitIndirectSigSuffix = @import("line_classifier.zig").splitIndirectSigSuffix;
 const splitTrailingType = @import("line_classifier.zig").splitTrailingType;
 const startsWithWord = @import("line_classifier.zig").startsWithWord;
@@ -39,6 +40,24 @@ pub fn classifyDirect(line: *ClassifiedLine, trimmed: []const u8) bool {
         line.inst_form = .transfer;
         addPart(line, 0, container);
         addPart(line, 1, value);
+        return true;
+    }
+
+    // `memcpy <dst>, <src>, <n>` — bulk byte copy primitive (memcpy
+    // contract: exactly n bytes, non-overlapping). Emitted as llvm.memcpy
+    // by the LLVM backend.
+    if (startsWithWord(trimmed, "memcpy")) {
+        const rest = std.mem.trimStart(u8, trimmed["memcpy".len..], " \t");
+        const triple = parseCommaTriple(rest) orelse return false;
+        const dst = std.mem.trim(u8, triple.first, " \t");
+        const src = std.mem.trim(u8, triple.second, " \t");
+        const n = std.mem.trim(u8, triple.third, " \t");
+        if (dst.len == 0 or src.len == 0 or n.len == 0) return false;
+        line.* = makeLine(.instruction, line.raw, line.trimmed);
+        line.inst_form = .memcpy;
+        addPart(line, 0, dst);
+        addPart(line, 1, src);
+        addPart(line, 2, n);
         return true;
     }
 
