@@ -1,0 +1,309 @@
+const std = @import("std");
+const sio = @import("sio");
+const driver = @import("../driver/zigcc.zig");
+
+/// TASK 52 — the asm route's final stage (assemble + link) driver selection.
+///
+/// `system` reproduces the existing link model in
+/// experiments/asm_exp/link_model.py verbatim: `as --64` produces the objects
+/// and `ld -static` links them with the runtime stubs, the optional sa_std
+/// archive, -lc and libgcc. `zigcc` feeds the emitted `.s` straight to
+/// `zig cc` (one invocation assembles and links), with argv built by
+/// src/driver/zigcc.zig:argvForAsmExe and executed by driver.runProcess.
+pub const AsmDriver = enum { system, zigcc };
+
+pub fn parseAsmDriver(value: []const u8) !AsmDriver {
+    if (std.mem.eql(u8, value, "system")) return .system;
+    if (std.mem.eql(u8, value, "zigcc")) return .zigcc;
+    return error.InvalidAsmDriver;
+}
+
+pub fn asmDriverName(value: AsmDriver) []const u8 {
+    return switch (value) {
+        .system => "system",
+        .zigcc => "zigcc",
+    };
+}
+
+// Mirrors link_model.py:ENTRY_STUB. `main` is weak so the emitted program's
+// global `main` overrides it; the emitter's `_start` calls main and exits.
+const entry_stub =
+    \\.text
+    \\.weak main
+    \\main:
+    \\    xor %eax, %eax
+    \\    ret
+    \\
+    \\.section .note.GNU-stack,"",@progbits
+    \\
+;
+
+// The subset of link_model.py:RUNTIME_STUB that the emitter's host calls
+// need. A full 600-line copy lives in link_model.py; SA_ASM_RUNTIME_STUB can
+// point at that exact file when byte-for-byte parity is required.
+const runtime_stub =
+    \\.text
+    \\.global sa_mem_copy
+    \\.global sa_mem_copy_nonoverlapping
+    \\.global sa_mem_set
+    \\.global sa_mem_free
+    \\.global sa_mem_realloc
+    \\sa_mem_copy:
+    \\sa_mem_copy_nonoverlapping:
+    \\    movq %rdi, %rax
+    \\    testq %rdx, %rdx
+    \\    jz 1f
+    \\    pushq %rdi
+    \\    movq %rdi, %rcx
+    \\0:  movb (%rsi), %dl
+    \\    movb %dl, (%rcx)
+    \\    incq %rsi
+    \\    incq %rcx
+    \\    decq %rdx
+    \\    jnz 0b
+    \\    popq %rdi
+    \\1:  ret
+    \\sa_mem_set:
+    \\    movq %rdi, %rax
+    \\    movq %rsi, %rcx
+    \\1:  testq %rdx, %rdx
+    \\    jz 2f
+    \\    movb %cl, (%rdi)
+    \\    incq %rdi
+    \\    decq %rdx
+    \\    jmp 1b
+    \\2:  ret
+    \\sa_mem_free:
+    \\    ret
+    \\sa_mem_realloc:
+    \\    movq %rdi, %rax
+    \\    ret
+    \\
+    \\.section .note.GNU-stack,"",@progbits
+    \\
+;
+
+fn ensureParent(path: []const u8) !void {
+    const dir = std.fs.path.dirname(path) orelse return;
+    try sio.cwd().makePath(dir);
+}
+
+fn writeStub(path: []const u8, text: []const u8) !void {
+    try ensureParent(path);
+    var file = try sio.cwd().createFile(path, .{ .truncate = true });
+    defer file.close();
+    try file.writeAll(text);
+}
+
+fn stubPath(allocator: std.mem.Allocator, out_path: []const u8, name: []const u8) ![]const u8 {
+    const dir = std.fs.path.dirname(out_path) orelse ".";
+    return std.fmt.allocPrint(allocator, "{s}/{s}.{s}", .{ dir, name, std.fs.path.basename(out_path) });
+}
+
+fn externalStub(allocator: std.mem.Allocator, name: []const u8, fallback: []const u8) ![]const u8 {
+    const env_name = if (std.mem.eql(u8, name, "entry")) "SA_ASM_ENTRY_STUB" else "SA_ASM_RUNTIME_STUB";
+    if (sio.getEnvVarOwned(allocator, env_name)) |path| {
+        if (path.len > 0) return path;
+        allocator.free(path);
+    } else |_| {}
+    return allocator.dupe(u8, fallback);
+}
+
+fn envOr(allocator: std.mem.Allocator, key: []const u8, fallback: []const u8) []const u8 {
+    if (sio.getEnvVarOwned(allocator, key)) |p| {
+        if (p.len > 0) return p;
+        allocator.free(p);
+    } else |_| {}
+    return allocator.dupe(u8, fallback) catch fallback;
+}
+
+fn libgccPath(allocator: std.mem.Allocator) ?[]const u8 {
+    if (envOr(allocator, "SA_ASM_LIBGCC", "")) |p| {
+        if (p.len > 0) return p;
+        allocator.free(p);
+    }
+    // Same discovery as link_model.py:find_libgcc (highest version wins).
+    const gcc_root = "/usr/lib/gcc/x86_64-linux-gnu";
+    var dir = sio.cwd().openDir(gcc_root, .{ .iterate = true }) catch return null;
+    defer dir.close();
+    var it = dir.iterate();
+    var best: ?[]const u8 = null;
+    while (it.next() catch null) |entry| {
+        if (entry.kind != .directory or entry.name.len == 0) continue;
+        if (best) |old| {
+            if (std.mem.order(u8, entry.name, old) != .gt) continue;
+            allocator.free(old);
+            best = null;
+        }
+        const candidate = std.fmt.allocPrint(allocator, "{s}/{s}/libgcc.a", .{ gcc_root, entry.name }) catch continue;
+        sio.cwd().access(candidate, .{}) catch {
+            allocator.free(candidate);
+            continue;
+        };
+        allocator.free(candidate);
+        best = allocator.dupe(u8, entry.name) catch null;
+    }
+    if (best) |v| {
+        defer allocator.free(v);
+        return std.fmt.allocPrint(allocator, "{s}/{s}/libgcc.a", .{ gcc_root, v });
+    }
+    return null;
+}
+
+fn childOk(result: sio.Child.RunResult) bool {
+    return switch (result.term) {
+        .exited => |code| code == 0,
+        else => false,
+    };
+}
+
+fn reportChildFailure(writer: anytype, label: []const u8, argv: []const []const u8, result: sio.Child.RunResult) !void {
+    try writer.print("error[asm-link]: {s} failed", .{label});
+    for (argv) |arg| try writer.print(" {s}", .{arg});
+    try writer.writeByte('\n');
+    if (result.stderr.len > 0) try writer.writeAll(result.stderr);
+}
+
+fn assemble(allocator: std.mem.Allocator, as: []const u8, source: []const u8, object: []const u8, stderr: anytype) !bool {
+    const argv = [_][]const u8{ as, "--64", "-o", object, source };
+    const result = driver.runProcess(allocator, &argv) catch |err| {
+        try stderr.print("error[asm-link]: cannot launch {s}: {s}\n", .{ as, @errorName(err) });
+        return false;
+    };
+    if (!childOk(result)) {
+        try reportChildFailure(stderr, as, &argv, result);
+        return false;
+    }
+    return true;
+}
+
+/// Assemble + link the emitted `.s`. Returns true on success.
+pub fn linkAsmExe(
+    allocator: std.mem.Allocator,
+    asm_path: []const u8,
+    out_path: []const u8,
+    selected: AsmDriver,
+    stderr: anytype,
+) !bool {
+    const entry_s = try stubPath(allocator, out_path, "entry_stub.s");
+    defer allocator.free(entry_s);
+    const entry_src = try externalStub(allocator, "entry", entry_stub);
+    defer allocator.free(entry_src);
+    try writeStub(entry_s, entry_src);
+
+    const runtime_s = try stubPath(allocator, out_path, "sa_std_runtime.s");
+    defer allocator.free(runtime_s);
+    const runtime_src = try externalStub(allocator, "runtime", runtime_stub);
+    defer allocator.free(runtime_src);
+    try writeStub(runtime_s, runtime_src);
+
+    return switch (selected) {
+        .system => try linkSystem(allocator, asm_path, out_path, entry_s, runtime_s, stderr),
+        .zigcc => try linkZigcc(allocator, asm_path, out_path, entry_s, runtime_s, stderr),
+    };
+}
+
+fn linkSystem(
+    allocator: std.mem.Allocator,
+    asm_path: []const u8,
+    out_path: []const u8,
+    entry_s: []const u8,
+    runtime_s: []const u8,
+    stderr: anytype,
+) !bool {
+    const as = envOr(allocator, "AS_BIN", "as");
+    const asm_o = try std.fmt.allocPrint(allocator, "{s}.o", .{asm_path});
+    defer allocator.free(asm_o);
+    const entry_o = try std.fmt.allocPrint(allocator, "{s}.o", .{entry_s});
+    defer allocator.free(entry_o);
+    const runtime_o = try std.fmt.allocPrint(allocator, "{s}.o", .{runtime_s});
+    defer allocator.free(runtime_o);
+
+    if (!try assemble(allocator, as, asm_path, asm_o, stderr)) return false;
+    if (!try assemble(allocator, as, entry_s, entry_o, stderr)) return false;
+    if (!try assemble(allocator, as, runtime_s, runtime_o, stderr)) return false;
+
+    var argv = std.array_list.Managed([]const u8).init(allocator);
+    defer argv.deinit();
+    try argv.append(envOr(allocator, "LD_BIN", "ld"));
+    try argv.append("-static");
+    try argv.append("-o");
+    try argv.append(out_path);
+    try argv.append(entry_o);
+    try argv.append(runtime_o);
+    try argv.append(asm_o);
+    if (envOr(allocator, "SA_ASM_STD_ARCHIVE", "")) |archive| {
+        if (archive.len > 0) try argv.append(archive);
+    }
+    try argv.append("-lc");
+    if (libgccPath(allocator)) |libgcc| try argv.append(libgcc);
+    const result = driver.runProcess(allocator, argv.items) catch |err| {
+        try stderr.print("error[asm-link]: cannot launch ld: {s}\n", .{@errorName(err)});
+        return false;
+    };
+    if (!childOk(result)) {
+        try reportChildFailure(stderr, "ld", argv.items, result);
+        return false;
+    }
+    return true;
+}
+
+fn linkZigcc(
+    allocator: std.mem.Allocator,
+    asm_path: []const u8,
+    out_path: []const u8,
+    entry_s: []const u8,
+    runtime_s: []const u8,
+    stderr: anytype,
+) !bool {
+    var extra = std.array_list.Managed([]const u8).init(allocator);
+    defer extra.deinit();
+    if (envOr(allocator, "SA_ASM_STD_ARCHIVE", "")) |archive| {
+        if (archive.len > 0) try extra.append(archive);
+    }
+
+    // One zig cc invocation assembles all three .s inputs and links them.
+    // argv construction lives in src/driver/zigcc.zig, not here.
+    const asm_inputs = [_][]const u8{ asm_path, entry_s, runtime_s };
+    var argv = try driver.argvForAsmExe(allocator, &asm_inputs, out_path, .none, false, extra.items);
+    defer argv.deinit();
+    const result = driver.runProcess(allocator, argv.slice()) catch |err| {
+        try stderr.print("error[asm-link]: cannot launch zig cc: {s}\n", .{@errorName(err)});
+        return false;
+    };
+    if (!childOk(result)) {
+        try reportChildFailure(stderr, "zig cc", argv.slice(), result);
+        return false;
+    }
+    return true;
+}
+
+test "asm driver parsing accepts both modes and rejects everything else" {
+    try std.testing.expectEqual(AsmDriver.system, try parseAsmDriver("system"));
+    try std.testing.expectEqual(AsmDriver.zigcc, try parseAsmDriver("zigcc"));
+    try std.testing.expectError(error.InvalidAsmDriver, parseAsmDriver(""));
+    try std.testing.expectError(error.InvalidAsmDriver, parseAsmDriver("SYSTEM"));
+    try std.testing.expectError(error.InvalidAsmDriver, parseAsmDriver("ld"));
+    try std.testing.expectEqualStrings("system", asmDriverName(.system));
+    try std.testing.expectEqualStrings("zigcc", asmDriverName(.zigcc));
+}
+
+test "zigcc argv reuses the zig cc driver and keeps .s inputs in order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inputs = [_][]const u8{ "prog.s", "entry.s", "runtime.s" };
+    const extra = [_][]const u8{"lib.a"};
+    var argv = try driver.argvForAsmExe(a, &inputs, "prog.exe", .none, false, &extra);
+    defer argv.deinit();
+    const slice = argv.slice();
+    try std.testing.expectEqualStrings("cc", slice[1]);
+    try std.testing.expectEqualStrings("-fno-sanitize=all", slice[2]);
+    try std.testing.expectEqualStrings("-O0", slice[3]);
+    try std.testing.expectEqualStrings("prog.s", slice[4]);
+    try std.testing.expectEqualStrings("entry.s", slice[5]);
+    try std.testing.expectEqualStrings("runtime.s", slice[6]);
+    try std.testing.expectEqualStrings("lib.a", slice[7]);
+    try std.testing.expectEqualStrings("-o", slice[8]);
+    try std.testing.expectEqualStrings("prog.exe", slice[9]);
+}

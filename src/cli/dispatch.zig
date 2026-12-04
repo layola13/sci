@@ -15,6 +15,7 @@ const explainCommand = @import("help.zig").explainCommand;
 const printHelpTopic = @import("help.zig").printHelpTopic;
 const executeBuildC = @import("build_exe.zig").executeBuildC;
 const executeBuildAsm = @import("build_exe.zig").executeBuildAsm;
+const build_asm_link = @import("build_asm_link.zig");
 const executeBuildExe = @import("build_exe.zig").executeBuildExe;
 const executeBuildObj = @import("build_exe.zig").executeBuildObj;
 const executeBuildWasm = @import("build_exe.zig").executeBuildWasm;
@@ -590,9 +591,20 @@ pub fn executeWithWritersAndOptionsImpl(
             var source_path: ?[]const u8 = null;
             var out_path: ?[]const u8 = null;
             var lib_mode = false;
+            var asm_driver: ?build_asm_link.AsmDriver = null;
             var i: usize = 2;
             while (i < args.len) : (i += 1) {
                 if (try consumeCompileOption(args[i], args, &i, &compile_options)) continue;
+                if (std.mem.startsWith(u8, args[i], "--asm-driver=")) {
+                    // Unknown values must fail loudly — no silent fallback to
+                    // the system toolchain.
+                    const value = args[i]["--asm-driver=".len..];
+                    asm_driver = build_asm_link.parseAsmDriver(value) catch {
+                        try stderr.print("error: invalid --asm-driver '{s}' (expected 'system' or 'zigcc')\n", .{value});
+                        return 1;
+                    };
+                    continue;
+                }
                 if (std.mem.eql(u8, args[i], "--lib")) {
                     lib_mode = true;
                     continue;
@@ -614,10 +626,10 @@ pub fn executeWithWritersAndOptionsImpl(
             const owned_source_path = if (source_path) |_| null else try projectSourcePath(allocator, project_root, compile_options.package_name);
             defer if (owned_source_path) |path| allocator.free(path);
             const final_source_path = source_path orelse owned_source_path.?;
-            const owned_out = if (out_path) |p| p else try deriveOutputPath(allocator, final_source_path, ".s");
+            const owned_out = if (out_path) |p| p else try deriveOutputPath(allocator, final_source_path, if (asm_driver != null) ".exe" else ".s");
             defer if (out_path == null) allocator.free(owned_out);
             configureCompileDiagnostics(&compile_options, json_mode);
-            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, stderr, if (json_mode) .json else .human);
+            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, asm_driver, stderr, if (json_mode) .json else .human);
         },
         .bc2sa => {
             if (args.len < 3) return error.MissingSourcePath;

@@ -242,6 +242,44 @@ pub fn argvForObj(
     return argv;
 }
 
+/// TASK 52 — argv for the asm route's final stage (assemble + link).
+///
+/// `zig cc` accepts GNU as AT&T `.s` inputs directly and drives both the
+/// assembler and the linker from one command, so the emitted `.s` plus the
+/// entry/runtime stubs go in as `asm_inputs` and no separate `as` step is
+/// needed. This deliberately reuses this module's existing facilities
+/// (`zigExe`, `Argv`, `Optimization`, and the same cc preamble as
+/// `argvForExe`); it is not a second driver implementation.
+pub fn argvForAsmExe(
+    allocator: std.mem.Allocator,
+    asm_inputs: []const []const u8,
+    out_path: []const u8,
+    optimization: Optimization,
+    debug: bool,
+    extra_inputs: []const []const u8,
+) !Argv {
+    var argv = Argv{ .items = std.array_list.Managed([]const u8).init(allocator) };
+    errdefer argv.deinit();
+    try argv.items.append(zigExe());
+    try argv.items.append("cc");
+    // NOTE(Zig 0.17): same rationale as argvForExe — the driver's default
+    // UBSan set needs a runtime native glibc links do not provide.
+    try argv.items.append("-fno-sanitize=all");
+    if (debug) {
+        try argv.items.append("-g");
+    }
+    try argv.items.append(if (debug) "-O0" else switch (optimization) {
+        .none => "-O0",
+        .release_small => "-O1",
+        .release_fast => "-O3",
+    });
+    for (asm_inputs) |input| try argv.items.append(input);
+    for (extra_inputs) |input| try argv.items.append(input);
+    try argv.items.append("-o");
+    try argv.items.append(out_path);
+    return argv;
+}
+
 pub fn argvForRelocatableObj(
     allocator: std.mem.Allocator,
     out_path: []const u8,
