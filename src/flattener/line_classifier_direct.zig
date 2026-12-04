@@ -75,6 +75,10 @@ pub fn classifyDirect(line: *ClassifiedLine, trimmed: []const u8) bool {
         line.inst_form = .memset;
         addPart(line, 0, dst);
         addPart(line, 1, val);
+        addPart(line, 2, n);
+        return true;
+    }
+
     // `memmove <dst>, <src>, <n>` — overlap-safe bulk byte copy primitive
     // (C memmove contract: exactly n bytes, regions may overlap; result is
     // as if src were read into a temporary first). Emitted as llvm.memmove

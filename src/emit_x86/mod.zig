@@ -1435,6 +1435,8 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rax");
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
             try writer.writeAll("    cld\n    rep stosb\n");
+            continue;
+        }
         // Overlap-safe bulk byte-copy: unlike memcpy the two regions may
         // overlap, so the copy direction is chosen at run time. dst<=src
         // (including the identical case) or no overlap -> forward rep

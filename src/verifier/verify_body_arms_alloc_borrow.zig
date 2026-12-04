@@ -160,6 +160,8 @@ pub fn armMemset(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
         }
     }
     return null;
+}
+
 /// Overlap-safe bulk byte copy `memmove <dst>, <src>, <n>`. Its verifier
 /// effect is identical to memcpy: write n bytes through dst, read n bytes
 /// through src, and upgrade a borrow-view destination from locked_read to
