@@ -358,7 +358,15 @@ static void optimize_module_ir(EmitCtx *e, int opt_level) {
     /* DEF-BUILDEXE-MEM: see above. When the module holds an oversized
      * function, InstCombine would abort the build, so the whole
      * optimization below takes the light path (no InstCombine anywhere,
-     * including inside sa_rf_populate_* which adds it internally). */
+     * including inside sa_rf_populate_* which adds it internally).
+     *
+     * NOTE (2026-12-04): skipping ALL passes (including mem2reg) for
+     * oversized modules was tried and REJECTED -- it makes peak memory
+     * WORSE (demo_lit_96 5979MB vs 4410MB light-path; push4000
+     * 5937MB). The backend struggles more with unoptimized IR than
+     * mem2reg costs. Do not re-enable a skip-all path without new
+     * evidence. The committed fix keeps the light path (mem2reg +
+     * CFG simplification, no InstCombine/inliner/GVN/SCCP). */
     int oversized = module_has_oversized_function(e);
     if (level == 0) {
         if (!e->debug) run_level0_promotion_core(e, oversized);
