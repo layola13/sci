@@ -168,6 +168,16 @@ pub fn cliErrorInfo(err: anyerror) CliErrorInfo {
             .message = "unknown command",
             .hint = "use build, build-workspace, run, build-exe, build-wasm, build-js, build-c, build-obj, build-lib, pkg, cache, graph, layout, size, test, check, encode-fragment, explain, fix, skills, bc2sa, help, or version",
         },
+        error.MissingAsmOptMode => .{
+            .code = "SA-CLI-023",
+            .message = "missing mode after --asm-opt",
+            .hint = "use --asm-opt off or --asm-opt basic",
+        },
+        error.InvalidAsmOptMode => .{
+            .code = "SA-CLI-024",
+            .message = "invalid asm optimization mode",
+            .hint = "use --asm-opt off or --asm-opt basic (no silent fallback)",
+        },
         error.SabFragmentNotAProgram => .{
             .code = "SA-CLI-022",
             .message = "input is a SAB fragment (.safrag), not a program",

@@ -19,6 +19,27 @@ pub const DceMode = enum {
     }
 };
 
+/// CB 57 / asm-opt-basic. `off` is the default so every existing build-asm
+/// caller keeps the pre-change byte stream until the four-way equivalence run
+/// passes on the main session's box. Unknown spellings are rejected loudly.
+pub const AsmOptMode = enum {
+    off,
+    basic,
+
+    pub fn parse(text: []const u8) ?AsmOptMode {
+        if (std.mem.eql(u8, text, "off")) return .off;
+        if (std.mem.eql(u8, text, "basic")) return .basic;
+        return null;
+    }
+
+    pub fn name(self: AsmOptMode) []const u8 {
+        return switch (self) {
+            .off => "off",
+            .basic => "basic",
+        };
+    }
+};
+
 pub const EmitOptions = struct {
     debug: bool = false,
     wasm_compat: bool = false,

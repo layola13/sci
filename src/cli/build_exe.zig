@@ -550,6 +550,7 @@ pub fn executeBuildAsm(
     out_path: []const u8,
     lib_mode: bool,
     asm_driver: ?build_asm_link.AsmDriver,
+    asm_opt: emit_options.AsmOptMode,
     stderr: anytype,
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
@@ -580,7 +581,14 @@ pub fn executeBuildAsm(
     };
     var aw: std.Io.Writer.Allocating = .init(a);
     defer aw.deinit();
-    emit_x86.emitSourceEx(a, source, &aw.writer, !lib_mode) catch |err| {
+    emit_x86.emitSourceWithOpts(a, source, &aw.writer, !lib_mode, .{
+        .enabled = asm_opt == .basic,
+        .redundant_mov = true,
+        .store_load = true,
+        .dead_jmp = true,
+        .reload = true,
+        .const_fold = true,
+    }) catch |err| {
         try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
         return 1;
     };

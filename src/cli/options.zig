@@ -1,11 +1,13 @@
 const std = @import("std");
 const CompileOptions = @import("types.zig").CompileOptions;
 const DceMode = @import("../emit_options.zig").DceMode;
+const AsmOptMode = @import("../emit_options.zig").AsmOptMode;
 
 pub fn consumeCompileOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
     if (try consumeJobsOption(arg, args, index, options)) return true;
     if (try consumeFnSizeOption(arg, args, index, options)) return true;
     if (try consumeDceOption(arg, args, index, options)) return true;
+    if (try consumeAsmOptOption(arg, args, index, options)) return true;
     if (try consumePackageOption(arg, args, index, options)) return true;
     if (consumeProfileOption(arg, options)) return true;
     if (consumeMemReportOption(arg, options)) return true;
@@ -109,6 +111,26 @@ pub fn consumeDceOption(arg: []const u8, args: []const []const u8, index: *usize
         return true;
     }
     return false;
+}
+
+/// `--asm-opt=off|basic` / `--asm-opt off|basic`. A bare `--asm-opt` or an
+/// unknown spelling is an error, never a silent fallback (CB 57).
+pub fn consumeAsmOptOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
+    if (std.mem.startsWith(u8, arg, "--asm-opt=")) {
+        options.asm_opt = try parseAsmOptValue(arg["--asm-opt=".len..]);
+        return true;
+    }
+    if (std.mem.eql(u8, arg, "--asm-opt")) {
+        if (index.* + 1 >= args.len) return error.MissingAsmOptMode;
+        options.asm_opt = try parseAsmOptValue(args[index.* + 1]);
+        index.* += 1;
+        return true;
+    }
+    return false;
+}
+
+fn parseAsmOptValue(text: []const u8) !AsmOptMode {
+    return AsmOptMode.parse(text) orelse error.InvalidAsmOptMode;
 }
 
 pub fn consumePermissionSetOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {

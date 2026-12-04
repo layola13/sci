@@ -6,6 +6,7 @@ const flattener = @import("../flattener.zig");
 const fn_size_guard = @import("../fn_size_guard.zig");
 const std = @import("std");
 const DceMode = @import("../emit_options.zig").DceMode;
+const AsmOptMode = @import("../emit_options.zig").AsmOptMode;
 const trap = @import("../common/trap.zig");
 const test_meta = @import("../test_meta.zig");
 const driver = @import("../driver/zigcc.zig");
@@ -117,6 +118,8 @@ pub const CompileOptions = struct {
     /// Single-function flattened-instruction budget (51d). Monotonicity is
     /// checked at the guard call site so flag order does not matter.
     fn_size: fn_size_guard.Limits = .{},
+    /// asm backend peephole passes; off by default (see AsmOptMode).
+    asm_opt: AsmOptMode = .off,
 };
 
 pub const WasmTarget = struct {
