@@ -285,12 +285,52 @@ static int verify_emit_module(EmitCtx *e, char **out_error) {
  * slot form stays inspectable. The pass order is deliberate: it is the
  * prefix ladder used to bisect any test name-set drift (mem2reg alone,
  * + simplifycfg, + instcombine). */
-static void run_level0_promotion_core(EmitCtx *e) {
+/* DEF-BUILDEXE-MEM: LLVM 14's InstCombine aborts ("stuck in an infinite
+ * loop after 1000 iterations") on functions whose IR is dominated by a
+ * long chain of push operations. Each push reloads the Vec header through
+ * the i64 slot (ptrtoint/inttoptr round-trip) and InstCombine needs ~1
+ * iteration per push to simplify the chain, so a function with ~1000
+ * pushes exceeds the guard and build-exe dies (SIGABRT) at every opt
+ * level -- InstCombine runs even in the level-0 promotion core. The
+ * trigger is per-function push-chain length, not total size (5000 pushes
+ * split across 50 functions build fine). For such oversized functions we
+ * run only the cheap, converging passes (mem2reg + CFG simplification)
+ * and skip InstCombine entirely; the code stays correct, just less
+ * optimized, and the build succeeds within reasonable memory. Threshold
+ * is 20000 instructions: push100 (~5.6k) is unaffected, push875 (~49k)
+ * and push1000 (~56k) take the light path. */
+static unsigned long count_function_instructions(LLVMValueRef fn) {
+    unsigned long n = 0;
+    for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb != NULL; bb = LLVMGetNextBasicBlock(bb)) {
+        for (LLVMValueRef inst = LLVMGetFirstInstruction(bb); inst != NULL; inst = LLVMGetNextInstruction(inst)) {
+            n++;
+        }
+    }
+    return n;
+}
+
+#define DEF_BUILDEXE_MEM_INSN_THRESHOLD 20000UL
+
+static int module_has_oversized_function(EmitCtx *e) {
+    if (e == NULL || e->module == NULL) return 0;
+    for (LLVMValueRef fn = LLVMGetFirstFunction(e->module); fn != NULL; fn = LLVMGetNextFunction(fn)) {
+        if (LLVMCountBasicBlocks(fn) == 0) continue;
+        if (count_function_instructions(fn) > DEF_BUILDEXE_MEM_INSN_THRESHOLD) return 1;
+    }
+    return 0;
+}
+
+static void run_level0_promotion_core(EmitCtx *e, int oversized) {
     LLVMPassManagerRef fpm = LLVMCreateFunctionPassManagerForModule(e->module);
     if (fpm == NULL) return;
     LLVMAddPromoteMemoryToRegisterPass(fpm);
     LLVMAddCFGSimplificationPass(fpm);
-    LLVMAddInstructionCombiningPass(fpm);
+    /* DEF-BUILDEXE-MEM: skip InstCombine when the module holds an
+     * oversized function; it would exceed its 1000-iteration guard and
+     * abort the build. mem2reg + CFG simplification converge fine. */
+    if (!oversized) {
+        LLVMAddInstructionCombiningPass(fpm);
+    }
     LLVMInitializeFunctionPassManager(fpm);
     for (LLVMValueRef fn = LLVMGetFirstFunction(e->module); fn != NULL; fn = LLVMGetNextFunction(fn)) {
         if (LLVMCountBasicBlocks(fn) != 0) LLVMRunFunctionPassManager(fpm, fn);
@@ -315,8 +355,13 @@ static void optimize_module_ir(EmitCtx *e, int opt_level) {
     unsigned level = normalize_opt_level(opt_level);
     if (e == NULL || e->module == NULL) return;
     if (e->wasm_compat) return;
+    /* DEF-BUILDEXE-MEM: see above. When the module holds an oversized
+     * function, InstCombine would abort the build, so the whole
+     * optimization below takes the light path (no InstCombine anywhere,
+     * including inside sa_rf_populate_* which adds it internally). */
+    int oversized = module_has_oversized_function(e);
     if (level == 0) {
-        if (!e->debug) run_level0_promotion_core(e);
+        if (!e->debug) run_level0_promotion_core(e, oversized);
         return;
     }
 
@@ -324,11 +369,19 @@ static void optimize_module_ir(EmitCtx *e, int opt_level) {
     if (fpm != NULL) {
         LLVMAddScalarReplAggregatesPassSSA(fpm);
         LLVMAddPromoteMemoryToRegisterPass(fpm);
-        LLVMAddInstructionCombiningPass(fpm);
+        if (!oversized) {
+            LLVMAddInstructionCombiningPass(fpm);
+        }
         LLVMAddReassociatePass(fpm);
-        LLVMAddGVNPass(fpm);
+        /* DEF-BUILDEXE-MEM: GVN is memory-heavy on a 100k-instruction
+         * function; skip it on the light path. */
+        if (!oversized) {
+            LLVMAddGVNPass(fpm);
+        }
         LLVMAddCFGSimplificationPass(fpm);
-        sa_rf_populate_function_pm(fpm, level);
+        if (!oversized) {
+            sa_rf_populate_function_pm(fpm, level);
+        }
         LLVMInitializeFunctionPassManager(fpm);
         for (LLVMValueRef fn = LLVMGetFirstFunction(e->module); fn != NULL; fn = LLVMGetNextFunction(fn)) {
             if (LLVMCountBasicBlocks(fn) != 0) LLVMRunFunctionPassManager(fpm, fn);
@@ -340,16 +393,33 @@ static void optimize_module_ir(EmitCtx *e, int opt_level) {
     LLVMPassManagerRef mpm = LLVMCreatePassManager();
     if (mpm != NULL) {
         LLVMAddFunctionAttrsPass(mpm);
-        LLVMAddAlwaysInlinerPass(mpm);
+        /* DEF-BUILDEXE-MEM: skip the inliner for oversized modules too.
+         * AlwaysInliner duplicates the Vec grow logic into every push
+         * site (2000 copies for push2000), which is the main driver of
+         * the opt-3 memory blowup (5G peak even without InstCombine).
+         * Calls stay calls; the code is correct, just not inlined. */
+        if (!oversized) {
+            LLVMAddAlwaysInlinerPass(mpm);
+        }
         LLVMAddGlobalOptimizerPass(mpm);
-        if (level >= 2) LLVMAddIPSCCPPass(mpm);
-        sa_rf_populate_module_pm(mpm, level);
+        if (level >= 2 && !oversized) LLVMAddIPSCCPPass(mpm);
+        if (!oversized) {
+            sa_rf_populate_module_pm(mpm, level);
+        }
         LLVMAddScalarReplAggregatesPassSSA(mpm);
         LLVMAddPromoteMemoryToRegisterPass(mpm);
-        LLVMAddInstructionCombiningPass(mpm);
+        if (!oversized) {
+            LLVMAddInstructionCombiningPass(mpm);
+        }
         LLVMAddReassociatePass(mpm);
-        LLVMAddGVNPass(mpm);
-        LLVMAddSCCPPass(mpm);
+        /* DEF-BUILDEXE-MEM: GVN and SCCP are also memory-heavy on a
+         * 100k-instruction function; skip them on the light path. */
+        if (!oversized) {
+            LLVMAddGVNPass(mpm);
+        }
+        if (!oversized) {
+            LLVMAddSCCPPass(mpm);
+        }
         /* DEF-RF-DSE: no LLVMAddDeadStoreEliminationPass here anymore --
          * the release pipeline is DSE-free by construction (see above). */
         LLVMAddTailCallEliminationPass(mpm);
