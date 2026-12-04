@@ -2,8 +2,9 @@
 
 分支：SLA 插件仓 `file-lint`（自 `22a288d3` 开出，本地提交
 `702884107d51f956d985c0a8f1c23cf0b7d09a9e`）；sci 仓 `file-lint`
-（自 `b160abb4de4c11c3652c3cde47ee06ac7c911549` 开出，本 RESULT 文件）。
-用户 2026-12-04 16:33 亲定口径。
+（自 `b160abb4de4c11c3652c3cde47ee06ac7c911549` 开出，本 RESULT 文件；
+`sci` 的 `file-lint` 已推到本机共享仓 `/media/vdb/sa_all/sci`，本地提交
+`f039ae25`）。用户 2026-12-04 16:33 亲定口径。
 
 ## 1. 与 51d 的分工 / 最终形态
 
@@ -106,11 +107,14 @@ SLA 插件仓 `file-lint`（commit `702884107d51f956d985c0a8f1c23cf0b7d09a9e`）
 - `src/plugin_cli.zig`（usage/help）、`src/plugin_commands.zig`（`lint` 派发）、
   `src/local_cli.zig`（顶层命令登记）、`sap.json`（help 命令表）各登记新入口。
 
-**推送状态：本地提交完成，远端推送被环境凭据阻断，请主会话代推。**
-- HTTPS `origin=https://github.com/layola13/sa_plugin_sla`：
-  `fatal: could not read Username for 'https://github.com'`（无凭据/token）。
-- SSH `git@github.com:layola13/sa_plugin_sla.git`：`Permission denied (publickey)`。
-- 上述两种方式均为非交互失败；未改共享装机、未改任何凭据文件。
+**推送状态：`file-lint` 分支已推到本机两处共享插件仓；GitHub 远端需主会话代推。**
+- 已推：本机 `/home/ctyun/sa_all/sa_plugin_sla` 与 `/home/ctyun/sa_plugin_sla-build`
+  的 `file-lint`（均指向 `70288410`；用 pack 预置 `index-pack` 绕行后正常 push）。
+- GitHub 阻断：`origin=https://github.com/layola13/sa_plugin_sla` 报
+  `fatal: could not read Username for 'https://github.com'`（无凭据/token）；
+  SSH `git@github.com:layola13/sa_plugin_sla.git` 报 `Permission denied (publickey)`。
+  两种方式均为非交互失败，请主会话用其凭据推到 GitHub。
+- 未改共享装机、未改任何凭据文件。
 
 ## 8. 限制登记
 
