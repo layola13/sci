@@ -1,0 +1,12 @@
+.{
+    .name = .relhome_minim,
+    .version = "0.1.0",
+    .fingerprint = 0xf348d6059bf4c75a,
+    .minimum_zig_version = "0.17.1",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "sap.json",
+    },
+}

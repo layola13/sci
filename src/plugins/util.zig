@@ -283,6 +283,10 @@ pub fn buildPluginProject(allocator: std.mem.Allocator, root_dir: []const u8, st
     }
 }
 pub fn dirExistsAbsolute(path: []const u8) bool {
+    // DEF-RELHOME-PANIC: openDirAbsolute asserts path.isAbsolute, and the
+    // catch below cannot catch that panic. Answer false for relative input
+    // instead of crashing the process.
+    if (!std.fs.path.isAbsolute(path)) return false;
     var dir = sio.openDirAbsolute(path, .{}) catch return false;
     dir.close();
     return true;

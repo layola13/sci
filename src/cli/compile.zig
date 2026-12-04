@@ -456,6 +456,10 @@ pub fn freeOwnedStringSlice(allocator: std.mem.Allocator, items: []const []const
 }
 
 pub fn dirExistsAbsolute(path: []const u8) bool {
+    // DEF-RELHOME-PANIC: openDirAbsolute asserts path.isAbsolute, and the
+    // catch below cannot catch that panic. Answer false for relative input
+    // instead of crashing the process.
+    if (!std.fs.path.isAbsolute(path)) return false;
     var dir = sio.openDirAbsolute(path, .{}) catch return false;
     dir.close();
     return true;

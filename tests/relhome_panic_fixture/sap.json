@@ -1,0 +1,1 @@
+{"artifacts":{"linux-x86_64":{"path":"zig-out/lib/librelhome_minim.so"}},"dependencies":{},"interfaces":{},"name":"relhome-minim","permissions":{"env":[],"fs":[],"net":[],"process":{"exec":[],"spawn":false}},"schema":"sa.plugin/1","skills":[],"version":"0.1.0"}
