@@ -1958,6 +1958,16 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
              * dst = operand0, u8 value = operand1, byte count = operand2.
              * Emitted directly (LLVMBuildMemSet): no libc call, no loop. */
             case SA_OP_MEMSET: {
+                if (operand_value(e, &in->operand0, regs, reg_count, &v0, &t0) ||
+                    operand_value(e, &in->operand1, regs, reg_count, &v1, &t1) ||
+                    operand_value(e, &in->operand2, regs, reg_count, &v2, &t2)) { free(regs); free(labels); return 1; }
+                v0 = coerce(e, v0, t0, SA_T_PTR);
+                v1 = coerce(e, v1, t1, SA_T_I8);
+                v2 = coerce(e, v2, t2, SA_T_I64);
+                LLVMValueRef mset_dst = LLVMBuildPointerCast(e->builder, v0, LLVMPointerType(e->i8_ty, 0), "mset_dst");
+                LLVMBuildMemSet(e->builder, mset_dst, v1, v2, 1);
+                break;
+            }
             /* Overlap-safe bulk byte copy: llvm.memmove(dst, src, n).
              * Same operand layout as SA_OP_MEMCPY; LLVMBuildMemMove emits
              * the llvm.memmove intrinsic (read-all-before-write semantics),
@@ -1967,11 +1977,8 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                     operand_value(e, &in->operand1, regs, reg_count, &v1, &t1) ||
                     operand_value(e, &in->operand2, regs, reg_count, &v2, &t2)) { free(regs); free(labels); return 1; }
                 v0 = coerce(e, v0, t0, SA_T_PTR);
-                v1 = coerce(e, v1, t1, SA_T_I8);
-                v2 = coerce(e, v2, t2, SA_T_I64);
-                LLVMValueRef mset_dst = LLVMBuildPointerCast(e->builder, v0, LLVMPointerType(e->i8_ty, 0), "mset_dst");
-                LLVMBuildMemSet(e->builder, mset_dst, v1, v2, 1);
                 v1 = coerce(e, v1, t1, SA_T_PTR);
+                v2 = coerce(e, v2, t2, SA_T_I64);
                 LLVMValueRef mmv_dst = LLVMBuildPointerCast(e->builder, v0, LLVMPointerType(e->i8_ty, 0), "mmv_dst");
                 LLVMValueRef mmv_src = LLVMBuildPointerCast(e->builder, v1, LLVMPointerType(e->i8_ty, 0), "mmv_src");
                 LLVMBuildMemMove(e->builder, mmv_dst, 1, mmv_src, 1, v2);
