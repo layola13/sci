@@ -111,6 +111,7 @@ pub fn verifyBody(
         .atomic_history = std.AutoHashMap(u64, u8).init(allocator),
         .labels = std.AutoHashMap(u32, LabelSnapshot).init(allocator),
         .defined_labels = std.AutoHashMap(u32, void).init(allocator),
+        .backedge_labels = std.AutoHashMap(u32, void).init(allocator),
         .annotated = std.array_list.Managed(AnnotatedInstruction).init(allocator),
         .current_function_text = null,
         .current_is_ffi_wrapper = false,
@@ -152,6 +153,7 @@ pub fn verifyBody(
         vb.labels.deinit();
     }
     defer vb.defined_labels.deinit();
+    defer vb.backedge_labels.deinit();
     var completed = false;
     defer {
         if (!completed) {
@@ -386,6 +388,7 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
 
         vb.atomic_history.clearRetainingCapacity();
         vb.defined_labels.clearRetainingCapacity();
+        vb.backedge_labels.clearRetainingCapacity();
         if (vb.current_scope) |scope| {
             seedConstSymbols(vb.state, vb.flags, &scope, &vb.metadata.const_ids);
         }
@@ -423,6 +426,16 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
         }
         if (updateLabel(item, &vb.labels, vb.state, vb.origins, vb.locks, vb.flags, vb.interior_parent, vb.interior_first_child, vb.interior_next_sibling, vb.interior_root, vb.interior_offset, vb.interior_offset_known, vb.alloc_size, vb.alloc_size_known, vb.allocator, vb.current_function_text, vb.current_is_ffi_wrapper)) |tr| {
             return tr;
+        }
+        // MEM-EXT: the snapshot has now been restored into the live state.
+        // A label with no backward edge can never be branched to again past
+        // this point in the linear scan, so retain nothing for it; otherwise
+        // a push-unrolled function keeps one full register snapshot per
+        // branch (O(pushes^2) memory). Loop headers keep their snapshot.
+        if (!vb.backedge_labels.contains(item.operands[1].label)) {
+            if (vb.labels.fetchRemove(item.operands[1].label)) |removed| {
+                if (removed.value.changes.len != 0) vb.allocator.free(removed.value.changes);
+            }
         }
         vb.defined_labels.put(item.operands[1].label, {}) catch {
             return trapReport(.arena_oom, item, vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "unable to record label definition", null);

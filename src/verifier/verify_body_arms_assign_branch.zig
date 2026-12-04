@@ -178,7 +178,10 @@ pub fn armNative(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
 pub fn armJmp(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
     _ = classified;
     const target = item.operands[1].label;
-    if (vb.defined_labels.contains(target)) vb.has_unbounded_loop = true;
+    if (vb.defined_labels.contains(target)) {
+        vb.has_unbounded_loop = true;
+        vb.backedge_labels.put(target, {}) catch {};
+    }
     if (vb.labels.getPtr(target)) |entry| {
         if (vb.defined_labels.contains(target)) {
             if (!snapshotStatesCompatible(entry, vb.state)) {
@@ -241,7 +244,10 @@ pub fn armBr(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.
                 return trapReport(.arena_oom, item, vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "unable to record label state", null);
             };
         }
-        if (vb.defined_labels.contains(target)) vb.has_unbounded_loop = true;
+        if (vb.defined_labels.contains(target)) {
+            vb.has_unbounded_loop = true;
+            vb.backedge_labels.put(target, {}) catch {};
+        }
     }
     vb.terminated = true;
     return null;
@@ -278,7 +284,10 @@ pub fn armBrNull(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
                 return trapReport(.arena_oom, item, vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "unable to record label state", null);
             };
         }
-        if (vb.defined_labels.contains(target)) vb.has_unbounded_loop = true;
+        if (vb.defined_labels.contains(target)) {
+            vb.has_unbounded_loop = true;
+            vb.backedge_labels.put(target, {}) catch {};
+        }
     }
     vb.terminated = true;
     return null;

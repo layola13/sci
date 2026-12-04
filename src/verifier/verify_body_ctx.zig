@@ -34,6 +34,11 @@ pub const VerifyBodyCtx = struct {
     atomic_history: std.AutoHashMap(u64, u8),
     labels: std.AutoHashMap(u32, LabelSnapshot),
     defined_labels: std.AutoHashMap(u32, void),
+    /// MEM-EXT: labels that are the target of a backwards branch. Their
+    /// snapshots must stay live after the label is reached (loop-carried
+    /// state); forward-only labels can have their snapshot released as soon
+    /// as the label is reached in the linear scan.
+    backedge_labels: std.AutoHashMap(u32, void),
     annotated: std.array_list.Managed(AnnotatedInstruction),
     current_function_text: ?[]const u8,
     current_is_ffi_wrapper: bool,
