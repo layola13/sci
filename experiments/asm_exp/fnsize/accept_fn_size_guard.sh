@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 51d acceptance: three-tier single-function size guard.
+# 51d2: default error tier widened 5000 -> 10000; info/warn unchanged.
 # Serial only; no parallel corpus scans. Run from the sci tree root.
 set -uo pipefail
 
@@ -21,17 +22,18 @@ bad() { note "FAIL $1"; fail=$((fail + 1)); }
 gen() { python3 "$D/gen_minim.py" "$@" >/dev/null; }
 gen --count 2100 --out "$D/minim_info.sa"
 gen --count 3100 --out "$D/minim_warn.sa"
-gen --count 5100 --out "$D/minim_error.sa" --name fnsize_huge
+gen --count 9995 --out "$D/minim_pass.sa" --name fnsize_pass
+gen --count 9997 --out "$D/minim_error.sa" --name fnsize_huge
 gen --count 150 --out "$D/minim_custom.sa" --name fnsize_custom
 
 run() { "$SA" check "$@" 2>&1; }
 
-# 0) fail-before / pass-after pair: the pre-guard binary accepts 5104.
+# 0) fail-before / pass-after pair: the pre-guard binary accepts 10001.
 if [ -x "$BASE" ]; then
-    if "$BASE" check "$D/minim_error.sa" >"$D/base_5100.log" 2>&1; then
-        ok "fail-before: pre-guard binary accepts 5104-instruction function"
+    if "$BASE" check "$D/minim_error.sa" >"$D/base_10k.log" 2>&1; then
+        ok "fail-before: pre-guard binary accepts 10001-instruction function"
     else
-        bad "fail-before: pre-guard binary rejected 5104-instruction function"
+        bad "fail-before: pre-guard binary rejected 10001-instruction function"
     fi
 else
     note "SKIP fail-before: baseline binary not at $BASE"
@@ -59,17 +61,30 @@ else
     bad "3104 -> compile failed"
 fi
 
-# 3) 5104 instructions -> loud rejection with structured diagnostic.
-if run "$D/minim_error.sa" >"$D/minim_error.log" 2>&1; then
-    bad "5104 -> compile unexpectedly passed"
-else
-    if grep -q "FnSizeLimitExceeded" "$D/minim_error.log" &&
-       grep -q "function 'fnsize_huge' has 5104 instructions (limit 5000" "$D/minim_error.log" &&
-       grep -q "split the function" "$D/minim_error.log"; then
-        ok "5104 -> rejected with name/size/limit/repair-hint diagnostic"
-    else
-        bad "5104 -> rejection diagnostic incomplete"
+# 3) new default-error boundary pair: 9999 stays below 10000 and compiles
+#    (warning tier only); 10001 is rejected loudly with a structured report.
+boundary_ok=1
+if run "$D/minim_pass.sa" >"$D/minim_pass.log" 2>&1; then
+    if ! grep -q "fn-size-guard: warning: function 'fnsize_pass' has 9999 instructions (limit 3000" "$D/minim_pass.log" ||
+       grep -q "FnSizeLimitExceeded" "$D/minim_pass.log"; then
+        boundary_ok=0
     fi
+else
+    boundary_ok=0
+fi
+if run "$D/minim_error.sa" >"$D/minim_error.log" 2>&1; then
+    boundary_ok=0
+else
+    if ! grep -q "FnSizeLimitExceeded" "$D/minim_error.log" ||
+       ! grep -q "function 'fnsize_huge' has 10001 instructions (limit 10000" "$D/minim_error.log" ||
+       ! grep -q "split the function" "$D/minim_error.log"; then
+        boundary_ok=0
+    fi
+fi
+if [ "$boundary_ok" -eq 1 ]; then
+    ok "9999 compiles (warning tier) / 10001 rejected with name/size/10000-limit/repair hint"
+else
+    bad "10000 boundary pair (9999 pass / 10001 reject) incomplete"
 fi
 
 # 4) custom thresholds: error=100 rejects a 154-instruction function and
@@ -99,7 +114,7 @@ done
 
 # 6) environment variables must not bypass the guard.
 if FN_SIZE_ERROR=1 FN_SIZE_WARN=1 FN_SIZE_INFO=1 run "$D/minim_custom.sa" >"$D/env.log" 2>&1; then
-    ok "environment variables do not bypass the guard (154 < 5000 compiles)"
+    ok "environment variables do not bypass the guard (154 < 10000 compiles)"
 else
     bad "environment variables unexpectedly changed guard behavior"
 fi

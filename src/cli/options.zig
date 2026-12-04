@@ -160,7 +160,7 @@ pub fn consumeAllowOption(arg: []const u8, options: *CompileOptions) bool {
 }
 
 /// `--fn-size-info|warn|error N` (and the `=` form) override one tier of the
-/// 2000/3000/5000 defaults. Positivity is checked here; the monotonicity of
+/// 2000/3000/10000 defaults. Positivity is checked here; the monotonicity of
 /// the merged triple is checked by the guard itself so flag order is
 /// irrelevant and an illegal spec can never silently fall back to defaults.
 pub fn consumeFnSizeOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {

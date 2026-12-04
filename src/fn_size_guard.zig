@@ -17,7 +17,7 @@ const trap = @import("common/trap.zig");
 
 pub const DEFAULT_INFO: u32 = 2000;
 pub const DEFAULT_WARN: u32 = 3000;
-pub const DEFAULT_ERROR: u32 = 5000;
+pub const DEFAULT_ERROR: u32 = 10000;
 
 pub const FIX_HINT = "split the function into smaller units, or replace mechanical repetition with a loop or a shared helper";
 

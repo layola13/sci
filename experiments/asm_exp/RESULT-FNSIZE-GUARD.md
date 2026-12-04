@@ -289,3 +289,7 @@
 - 本地提交：`2bee00383460ba0ce6e2f1954207a852d814e857`（分支 `fn-size-guard`，基线 `112842a6`）。
 - 推送目标：`/media/vdb/sa_all/sci` 的 `refs/heads/fn-size-guard`，已验证远端 HEAD = `2bee0038`。该树 `.git/objects` 扇出目录 root 拥有，按既定绕行：本地 `git pack-objects --revs --stdout --no-thin` 生成 pack → 远端 `git index-pack --stdin` → 正常 push 仅更新 ref。
 - GitHub `origin`（`https://github.com/layola13/sci.git`）推送失败：`could not read Username for 'https://github.com'`，本会话无凭据；未做任何绕过或重试。
+
+## 12. 51d2 后续衔接（默认 error 5000 → 10000）
+
+用户 2026-12-04 17:47 裁定 / 主会话执行：默认 error 档由 5000 放宽到 10000（info 2000 / warning 3000 不变），以消除本 RESULT §7 中 26 个合法超 5000 函数里的 18 个。上面 §1/§5/§7/§9 是 5000 档当时的历史记录，保留不动；51d2 的改动清单、minim 9/9、名集零新增对照，以及剩余 8 个超 10000 函数的逐名定性/处置建议见同目录 `RESULT-FNSIZE-GUARD-10K.md`（§8）。本段未给测试 runner 开后门、未引入白名单豁免机制。
