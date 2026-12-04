@@ -1443,7 +1443,10 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
         // path, including n==0 (DF discipline matches seg-50 memcpy).
         if (std.mem.startsWith(u8, line, "memmove ")) {
             const args = try splitOperandList(line[8..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rsi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
             const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_mmv_{d}", .{ func.name, func.mmv_seq });
             func.mmv_seq += 1;
             const fwd_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_fwd", .{suffix});
@@ -1456,6 +1459,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jbe {s}", .{fwd_label});
             // dst>src: forward is still safe when n <= dst-src (no overlap).
             try writer.writeAll("    cmpq %rax, %rcx\n");
+            try encoder.line(writer, "    jbe {s}", .{fwd_label});
             // dst>src and dst<src+n: overlapping upward move, copy high->low.
             // With DF=1 rep movsb decrements the pointers AFTER each byte, so
             // it still starts at the low end; aim rdi/rsi at the last byte

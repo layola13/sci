@@ -81,9 +81,14 @@ pub fn classifyDirect(line: *ClassifiedLine, trimmed: []const u8) bool {
     // by the LLVM backend, direction-aware rep movsb by the asm backend.
     if (startsWithWord(trimmed, "memmove")) {
         const rest = std.mem.trimStart(u8, trimmed["memmove".len..], " \t");
+        const triple = parseCommaTriple(rest) orelse return false;
+        const dst = std.mem.trim(u8, triple.first, " \t");
         const src = std.mem.trim(u8, triple.second, " \t");
+        const n = std.mem.trim(u8, triple.third, " \t");
         if (dst.len == 0 or src.len == 0 or n.len == 0) return false;
+        line.* = makeLine(.instruction, line.raw, line.trimmed);
         line.inst_form = .memmove;
+        addPart(line, 0, dst);
         addPart(line, 1, src);
         addPart(line, 2, n);
         return true;

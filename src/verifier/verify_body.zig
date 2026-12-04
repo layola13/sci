@@ -523,6 +523,7 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
         },
         .memset => {
             if (try armMemset(vb, item, classified)) |r| return r;
+        },
         .memmove => {
             if (try armMemmove(vb, item, classified)) |r| return r;
         },
