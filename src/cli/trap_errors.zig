@@ -431,6 +431,12 @@ pub fn trapFromFlattenError(source_path: []const u8, source: []const u8, err: an
             report.repair_hint = "reduce recursive expansion depth or inline the macro body";
             report.repair_confidence = "medium";
         },
+        .fn_size_limit_exceeded => {
+            report.repair_action = "split-function";
+            report.repair_hint = "split the function into smaller units, or replace mechanical repetition with a loop or a shared helper";
+            report.repair_confidence = "high";
+            setRepairAlternatives(&report, &.{ "split-function", "loop", "shared-helper" });
+        },
         .invalid_atomic_ordering => {
             report.repair_action = "adjust-ordering";
             report.repair_hint = "use a success ordering that is not weaker than the failure ordering";

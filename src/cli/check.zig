@@ -26,6 +26,7 @@ const manifestDependencies = @import("compile.zig").manifestDependencies;
 const manifestPluginImportRoots = @import("compile.zig").manifestPluginImportRoots;
 const manifest = @import("../pkg/manifest.zig");
 const flattener = @import("../flattener.zig");
+const fn_size_guard = @import("../fn_size_guard.zig");
 const reportPluginImportDiagnostic = @import("compile.zig").reportPluginImportDiagnostic;
 const trapFromFlattenError = @import("trap_errors.zig").trapFromFlattenError;
 const incr_verify = @import("../incr_verify.zig");
@@ -97,6 +98,11 @@ pub fn compileSourceForCheck(allocator: std.mem.Allocator, source_path: []const 
     };
     errdefer flat.deinit(allocator);
     const flatten_ns = if (flatten_start) |start| elapsedNs(start) else 0;
+
+    if (try fn_size_guard.check(allocator, &flat, source_path, options.fn_size, options.diagnostic_writer)) |size_trap| {
+        flat.deinit(allocator);
+        return .{ .trap = size_trap };
+    }
 
     const content_hash = incr_verify.hashInstructionsMode(flat.instructions, verifyModeByte(options.default_immutable));
     const verify_start = if (options.profile) std.Io.Clock.awake.now(sio.io()) else null;

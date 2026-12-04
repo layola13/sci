@@ -3,6 +3,7 @@ const manifest = @import("../pkg/manifest.zig");
 const builtin = @import("builtin");
 const referee = @import("../referee.zig");
 const flattener = @import("../flattener.zig");
+const fn_size_guard = @import("../fn_size_guard.zig");
 const std = @import("std");
 const DceMode = @import("../emit_options.zig").DceMode;
 const trap = @import("../common/trap.zig");
@@ -113,6 +114,9 @@ pub const CompileOptions = struct {
     /// EXPERIMENTAL: mark LLVM fadd/fmul/fsub/fdiv with 'fast' math flags
     /// so FP reductions vectorize (matmul ~2.5x). Opt-in; changes FP semantics.
     fast_math: bool = false,
+    /// Single-function flattened-instruction budget (51d). Monotonicity is
+    /// checked at the guard call site so flag order does not matter.
+    fn_size: fn_size_guard.Limits = .{},
 };
 
 pub const WasmTarget = struct {
