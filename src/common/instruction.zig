@@ -324,6 +324,13 @@ pub const InstKind = enum(u8) {
     // must not move. LLVM emits the llvm.memset intrinsic; other backends
     // are handled explicitly.
     memset,
+    // Overlap-safe bulk byte copy (memmove primitive). `memmove <dst>, <src>,
+    // <n>` copies exactly n bytes from src to dst as if src were first read
+    // into a temporary (C memmove contract, overlapping regions allowed).
+    // Appended last so existing raw-byte SAB kind values stay fixed. LLVM
+    // backend emits the llvm.memmove intrinsic; asm backend is direction
+    // aware; other backends are handled explicitly.
+    memmove,
 };
 
 pub const Instruction = struct {

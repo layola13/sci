@@ -18,6 +18,7 @@ const Func = struct {
     fallible: bool = false,
     rmw_seq: usize = 0,
     ui_seq: usize = 0,
+    mmv_seq: usize = 0,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -1434,6 +1435,37 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rax");
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
             try writer.writeAll("    cld\n    rep stosb\n");
+        // Overlap-safe bulk byte-copy: unlike memcpy the two regions may
+        // overlap, so the copy direction is chosen at run time. dst<=src
+        // (including the identical case) or no overlap -> forward rep
+        // movsb; dst>src AND overlapping (dst < src+n) -> std + rep movsb
+        // (backward) then cld. A leading cld guarantees DF=0 on every exit
+        // path, including n==0 (DF discipline matches seg-50 memcpy).
+        if (std.mem.startsWith(u8, line, "memmove ")) {
+            const args = try splitOperandList(line[8..], func.var_offsets.allocator);
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rsi");
+            const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_mmv_{d}", .{ func.name, func.mmv_seq });
+            func.mmv_seq += 1;
+            const fwd_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_fwd", .{suffix});
+            const end_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_end", .{suffix});
+            try writer.writeAll("    cld\n    testq %rcx, %rcx\n");
+            try encoder.line(writer, "    jz {s}", .{end_label});
+            // rax = dst - src (unsigned). jbe covers dst<=src and the
+            // underflow case dst<src, both of which want a forward copy.
+            try writer.writeAll("    movq %rdi, %rax\n    subq %rsi, %rax\n");
+            try encoder.line(writer, "    jbe {s}", .{fwd_label});
+            // dst>src: forward is still safe when n <= dst-src (no overlap).
+            try writer.writeAll("    cmpq %rax, %rcx\n");
+            // dst>src and dst<src+n: overlapping upward move, copy high->low.
+            // With DF=1 rep movsb decrements the pointers AFTER each byte, so
+            // it still starts at the low end; aim rdi/rsi at the last byte
+            // (dst+n-1 / src+n-1) to get a true high-to-low copy.
+            try writer.writeAll("    addq %rcx, %rdi\n    addq %rcx, %rsi\n    decq %rdi\n    decq %rsi\n");
+            try writer.writeAll("    std\n    rep movsb\n    cld\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
+            try encoder.label(writer, fwd_label);
+            try writer.writeAll("    rep movsb\n");
+            try encoder.label(writer, end_label);
             continue;
         }
         if (std.mem.startsWith(u8, line, "store ")) {

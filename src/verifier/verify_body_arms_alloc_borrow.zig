@@ -160,6 +160,13 @@ pub fn armMemset(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
         }
     }
     return null;
+/// Overlap-safe bulk byte copy `memmove <dst>, <src>, <n>`. Its verifier
+/// effect is identical to memcpy: write n bytes through dst, read n bytes
+/// through src, and upgrade a borrow-view destination from locked_read to
+/// locked_mut. Overlap-safety is a codegen concern (read-all-before-write),
+/// not a borrow-state one. No ownership moves.
+pub fn armMemmove(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
+    return armMemcpy(vb, item, classified);
 }
 
 pub fn armAtomicLoad(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {

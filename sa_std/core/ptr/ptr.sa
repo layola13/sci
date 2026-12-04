@@ -261,6 +261,13 @@
 // portable scalar faces such as PTR_COPY_BYTES / @sa_mem_copy.
 [MACRO] PTR_MEMSET_BLOCK %dst_ptr, %val, %n
     memset %dst_ptr, %val, %n
+// Overlap-safe bulk byte-copy primitive (C memmove contract: exactly %n
+// bytes, the two regions may overlap; result is as if src were first read
+// into a temporary). LLVM backend emits llvm.memmove; asm backend picks
+// the copy direction at run time (std/rep movsb/cld for dst>src overlap,
+// forward rep movsb otherwise) and always leaves DF cleared.
+[MACRO] PTR_MEMMOVE_BLOCK %dst_ptr, %src_ptr, %n
+    memmove %dst_ptr, %src_ptr, %n
 [END_MACRO]
 
 [MACRO] PTR_WRITE_UNALIGNED_U8 %ptr_reg, %value

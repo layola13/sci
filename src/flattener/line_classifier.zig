@@ -66,6 +66,7 @@ pub const InstructionForm = enum {
     transfer,
     memcpy,
     memset,
+    memmove,
     unknown,
 };
 

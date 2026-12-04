@@ -75,6 +75,16 @@ pub fn classifyDirect(line: *ClassifiedLine, trimmed: []const u8) bool {
         line.inst_form = .memset;
         addPart(line, 0, dst);
         addPart(line, 1, val);
+    // `memmove <dst>, <src>, <n>` — overlap-safe bulk byte copy primitive
+    // (C memmove contract: exactly n bytes, regions may overlap; result is
+    // as if src were read into a temporary first). Emitted as llvm.memmove
+    // by the LLVM backend, direction-aware rep movsb by the asm backend.
+    if (startsWithWord(trimmed, "memmove")) {
+        const rest = std.mem.trimStart(u8, trimmed["memmove".len..], " \t");
+        const src = std.mem.trim(u8, triple.second, " \t");
+        if (dst.len == 0 or src.len == 0 or n.len == 0) return false;
+        line.inst_form = .memmove;
+        addPart(line, 1, src);
         addPart(line, 2, n);
         return true;
     }

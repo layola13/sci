@@ -4065,33 +4065,26 @@ L_VEC_PNWC_END_%out_ok:
 
 L_VEC_IWC_SHIFT_SETUP_%out_ok:
     __vec_iwc_ptr_%out_ok = load __vec_iwc_view_%out_ok+Vec_ptr as ptr
-    __vec_iwc_pos_slot_%out_ok = stack_alloc 8
-    store __vec_iwc_pos_slot_%out_ok+0, __vec_iwc_len_%out_ok as u64
-    jmp L_VEC_IWC_SHIFT_HEAD_%out_ok
-
-L_VEC_IWC_SHIFT_HEAD_%out_ok:
-    __vec_iwc_pos_%out_ok = load __vec_iwc_pos_slot_%out_ok+0 as u64
-    __vec_iwc_more_%out_ok = ugt __vec_iwc_pos_%out_ok, %index
-    br __vec_iwc_more_%out_ok -> L_VEC_IWC_SHIFT_BODY_%out_ok, L_VEC_IWC_STORE_%out_ok
-
-L_VEC_IWC_SHIFT_BODY_%out_ok:
-    __vec_iwc_prev_%out_ok = sub __vec_iwc_pos_%out_ok, 1
-    __vec_iwc_prev_off_%out_ok = mul __vec_iwc_prev_%out_ok, %elem_size
-    __vec_iwc_pos_off_%out_ok = mul __vec_iwc_pos_%out_ok, %elem_size
-    __vec_iwc_prev_ptr_%out_ok = ptr_add __vec_iwc_ptr_%out_ok, __vec_iwc_prev_off_%out_ok
-    __vec_iwc_pos_ptr_%out_ok = ptr_add __vec_iwc_ptr_%out_ok, __vec_iwc_pos_off_%out_ok
-    __vec_iwc_move_value_%out_ok = load __vec_iwc_prev_ptr_%out_ok+0 as u64
-    store __vec_iwc_pos_ptr_%out_ok+0, __vec_iwc_move_value_%out_ok as u64
-    store __vec_iwc_pos_slot_%out_ok+0, __vec_iwc_prev_%out_ok as u64
-    !__vec_iwc_move_value_%out_ok
-    !__vec_iwc_pos_ptr_%out_ok
-    !__vec_iwc_prev_ptr_%out_ok
-    !__vec_iwc_pos_off_%out_ok
-    !__vec_iwc_prev_off_%out_ok
-    !__vec_iwc_prev_%out_ok
-    !__vec_iwc_more_%out_ok
-    !__vec_iwc_pos_%out_ok
-    jmp L_VEC_IWC_SHIFT_HEAD_%out_ok
+    // The shift-up is one overlapping block move: src = buf+index*elem_size,
+    // dst = buf+(index+1)*elem_size, n = (len-index)*elem_size. dst>src and
+    // n>elem_size means overlap -- exactly the memmove contract; n==0 when
+    // appending at the end. Replaces the old per-element scalar shift loop.
+    __vec_iwc_shift_n_%out_ok = sub __vec_iwc_len_%out_ok, %index
+    __vec_iwc_shift_bytes_%out_ok = mul __vec_iwc_shift_n_%out_ok, %elem_size
+    __vec_iwc_src_off_%out_ok = mul %index, %elem_size
+    __vec_iwc_src_ptr_%out_ok = ptr_add __vec_iwc_ptr_%out_ok, __vec_iwc_src_off_%out_ok
+    __vec_iwc_dst_idx_%out_ok = add %index, 1
+    __vec_iwc_dst_off_%out_ok = mul __vec_iwc_dst_idx_%out_ok, %elem_size
+    __vec_iwc_dst_ptr_%out_ok = ptr_add __vec_iwc_ptr_%out_ok, __vec_iwc_dst_off_%out_ok
+    EXPAND PTR_MEMMOVE_BLOCK __vec_iwc_dst_ptr_%out_ok, __vec_iwc_src_ptr_%out_ok, __vec_iwc_shift_bytes_%out_ok
+    !__vec_iwc_shift_bytes_%out_ok
+    !__vec_iwc_shift_n_%out_ok
+    !__vec_iwc_dst_ptr_%out_ok
+    !__vec_iwc_dst_off_%out_ok
+    !__vec_iwc_dst_idx_%out_ok
+    !__vec_iwc_src_ptr_%out_ok
+    !__vec_iwc_src_off_%out_ok
+    jmp L_VEC_IWC_STORE_%out_ok
 
 L_VEC_IWC_STORE_%out_ok:
     __vec_iwc_index_off_%out_ok = mul %index, %elem_size
@@ -4103,8 +4096,6 @@ L_VEC_IWC_STORE_%out_ok:
     !__vec_iwc_next_len_%out_ok
     !__vec_iwc_index_ptr_%out_ok
     !__vec_iwc_index_off_%out_ok
-    !__vec_iwc_more_%out_ok
-    !__vec_iwc_pos_%out_ok
     !__vec_iwc_ptr_%out_ok
     !__vec_iwc_ok_all_%out_ok
     !__vec_iwc_has_room_%out_ok

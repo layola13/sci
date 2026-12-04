@@ -34,6 +34,7 @@ const armLoad = @import("verify_body_arms_alloc_borrow.zig").armLoad;
 const armStore = @import("verify_body_arms_alloc_borrow.zig").armStore;
 const armMemcpy = @import("verify_body_arms_alloc_borrow.zig").armMemcpy;
 const armMemset = @import("verify_body_arms_alloc_borrow.zig").armMemset;
+const armMemmove = @import("verify_body_arms_alloc_borrow.zig").armMemmove;
 const armAtomicLoad = @import("verify_body_arms_alloc_borrow.zig").armAtomicLoad;
 const armAtomicStore = @import("verify_body_arms_alloc_borrow.zig").armAtomicStore;
 const armCmpxchg = @import("verify_body_arms_alloc_borrow.zig").armCmpxchg;
@@ -486,6 +487,8 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
         },
         .memset => {
             if (try armMemset(vb, item, classified)) |r| return r;
+        .memmove => {
+            if (try armMemmove(vb, item, classified)) |r| return r;
         },
         .atomic_load => {
             if (try armAtomicLoad(vb, item, classified)) |r| return r;
