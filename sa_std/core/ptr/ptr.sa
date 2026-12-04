@@ -246,6 +246,15 @@
     store %ptr_reg+0, %value as u8
 [END_MACRO]
 
+// Bulk byte-copy primitive (memcpy contract: exactly %n bytes, the two
+// regions must not overlap). Emitted by the LLVM backend as the
+// llvm.memcpy intrinsic -- one block copy instead of a per-byte
+// load/store loop. Distinct from PTR_COPY_BYTES / @sa_mem_copy, which
+// is the portable scalar-loop face and stays byte-at-a-time.
+[MACRO] PTR_MEMCPY_BLOCK %dst_ptr, %src_ptr, %n
+    memcpy %dst_ptr, %src_ptr, %n
+[END_MACRO]
+
 [MACRO] PTR_WRITE_UNALIGNED_U8 %ptr_reg, %value
     store %ptr_reg+0, %value as u8
 [END_MACRO]

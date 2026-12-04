@@ -151,9 +151,10 @@ fn sa_vec_export_packed_f64(v: &Vec<f64>, dst: ptr, dst_cap: u64) -> (i32, u64) 
 // stride the destination image is the packed image itself; the
 // append grows geometrically through @sa_vec_reserve_grow (the
 // GAP-BULKAPPEND primitive -- no exact-fit reserve, no whole-buffer
-// memset per growth) and stores each byte at its own offset, so
-// every element in the grown range is written and no uninitialized
-// element is ever observable.
+// memset per growth). The grown range is then filled by one bulk
+// memcpy (PTR_MEMCPY_BLOCK -> llvm.memcpy), so every element in the
+// grown range is written and no uninitialized element is ever
+// observable.
 fn sa_vec_u8_extend_packed(v: Vec<u8>, src: ptr, n: u64) -> Vec<u8> {
     if n == 0 {
         return v;
@@ -162,14 +163,8 @@ fn sa_vec_u8_extend_packed(v: Vec<u8>, src: ptr, n: u64) -> Vec<u8> {
     VEC_RESERVE_GROW(v, n, 1);
     VEC_SET_LEN(v, base + n);
     let buf: ptr = VEC_AS_PTR(v);
-    let i: u64 = 0;
-    while i < n {
-        let byte: u8 = PTR_BYTE_AT(src, i);
-        let soff: u64 = base + i;
-        let sp: ptr = PTR_BYTE_ADD(buf, soff);
-        PTR_WRITE_U8(sp, byte);
-        i = i + 1;
-    }
+    let dptr: ptr = PTR_BYTE_ADD(buf, base);
+    PTR_MEMCPY_BLOCK(dptr, src, n);
     return v;
 }
 

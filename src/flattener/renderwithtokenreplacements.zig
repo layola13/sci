@@ -550,6 +550,7 @@ pub fn mapInstKind(form: InstructionForm) InstKind {
         .va_arg => .va_arg,
         .va_end => .va_end,
         .transfer => .transfer,
+        .memcpy => .memcpy,
         .unknown => .native,
     };
 }
