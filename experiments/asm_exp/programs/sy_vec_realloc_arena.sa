@@ -1,0 +1,36 @@
+@import "sa_std/vec.sa"
+
+// Minimal repro for the t100k asm-route SIGSEGV (segment 52).
+// Incremental sa_vec_push growth allocates 4+8+...+16384 u64 slots via
+// sa_mem_realloc; the cumulative demand (~256 KiB) exceeds the 64 KiB
+// realloc arena in the asm runtime. Before the fix, sa_mem_realloc returns
+// NULL on exhaustion and sa_vec_push stores through write_ptr = NULL+off,
+// so the asm-route binary dies with SIGSEGV (rc 139). LLVM route exits 42.
+@main() -> i32:
+L_ENTRY:
+    v = call @sa_vec_new()
+    hslot = stack_alloc 8
+    store hslot+0, v as ptr
+    !v
+    islot = stack_alloc 8
+    store islot+0, 0 as u64
+    jmp L_HEAD
+L_HEAD:
+    i = load islot+0 as u64
+    done = uge i, 16384
+    br done -> L_FIN, L_BODY
+L_BODY:
+    h = load hslot+0 as ptr
+    h2 = call @sa_vec_push(^h, i, 8)
+    store hslot+0, h2 as ptr
+    i2 = add i, 1
+    store islot+0, i2 as u64
+    !h2
+    !i2
+    !i
+    !done
+    jmp L_HEAD
+L_FIN:
+    !i
+    !done
+    return 42
