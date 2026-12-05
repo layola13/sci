@@ -9,6 +9,7 @@ const stdFlattenCacheDir = @import("../cli/cache.zig").stdFlattenCacheDir;
 const writeFileAtomic = @import("../cli/cache.zig").writeFileAtomic;
 const enforceStdFlattenCacheBudget = @import("../cli/cache.zig").enforceStdFlattenCacheBudget;
 const buildExpandedImportDiskKey = @import("importexpansion.zig").buildExpandedImportDiskKey;
+const warm_cache_bypass = @import("../pkg/warm_cache_bypass.zig");
 const ConstDecl = @import("../common/const_decl.zig").ConstDecl;
 const DefDict = @import("def_dict.zig").DefDict;
 const ForbiddenHit = @import("forbidden.zig").ForbiddenHit;
@@ -741,6 +742,11 @@ fn writeExpandedImportDiskEntry(
     files: []const []u8,
     layout_versions: []const LayoutVersion,
 ) void {
+    // Contract §3 rule 7: under the warm-cache bypass stores are
+    // skipped, so a bypassed run leaves no entry behind for later
+    // (non-bypassed) builds to hit. The memory store in the caller is
+    // unaffected: it only holds entries computed in this process.
+    if (warm_cache_bypass.warmCacheBypassed()) return;
     if (source.len > expanded_disk_max_bytes) return;
     if (line_count > expanded_disk_max_bytes) return;
     if (std.mem.indexOf(u8, source, "// @target-begin") != null) return;
@@ -891,6 +897,9 @@ fn parseExpandedImportDiskEntryInner(bytes: []const u8) !ExpandedImportCacheEntr
 }
 
 fn loadExpandedImportDiskEntry(cache_key: []const u8) ?ExpandedImportCacheEntry {
+    // Contract §3 rule 7: under the warm-cache bypass every lookup is
+    // a miss, so the caller re-expands the import from source.
+    if (warm_cache_bypass.warmCacheBypassed()) return null;
     const alloc = std.heap.page_allocator;
     const key_hex = expandedDiskKeyHex(cache_key);
     const path = expandedDiskPath(alloc, key_hex) orelse return null;

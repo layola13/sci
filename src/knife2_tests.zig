@@ -17,6 +17,7 @@ const std = @import("std");
 const sio = @import("sio");
 const build_options = @import("build_options");
 const tree_digest_cache = @import("pkg/tree_digest_cache.zig");
+const warm_cache_bypass = @import("pkg/warm_cache_bypass.zig");
 const packageTreeHash = @import("pkg/resolver.zig").packageTreeHash;
 const stdTreeDigest = @import("cli/source_tree.zig").stdTreeDigest;
 const source_tree = @import("cli/source_tree.zig");
@@ -356,4 +357,45 @@ test "knife2: cache dir is a toolchain dir outside the clean set" {
     try std.testing.expectEqualStrings(expect_dir, dir);
     try std.testing.expect(!std.mem.containsAtLeast(u8, dir, 1, "frontend"));
     try std.testing.expect(!std.mem.containsAtLeast(u8, dir, 1, ".sa_cache"));
+}
+
+test "knife2: warm-cache bypass (contract §3 rule 7) misses lookups and skips stores" {
+    const allocator = std.testing.allocator;
+    var cache_dir = try TestTreeDigestCacheDir.init(allocator);
+    defer cache_dir.deinit(allocator);
+
+    const tree = try knife2TreePath(allocator, &cache_dir.tmp, "tree-bypass");
+    defer allocator.free(tree);
+    try knife2WriteTreeFile(allocator, tree, "a.sa", "one\n");
+
+    // Populate the disk entry first (no bypass): the second call can
+    // only hit via disk (packageTreeHash has no in-process memo).
+    const d1 = try packageTreeHash(allocator, tree);
+    const d1b = try packageTreeHash(allocator, tree);
+    try std.testing.expectEqualSlices(u8, &d1, &d1b);
+
+    // Under the bypass the disk layer must miss even though a valid
+    // entry sits on disk — the digest still comes back correct
+    // (recomputed from contents), with no lookup hit and no store.
+    warm_cache_bypass.setWarmCacheBypass();
+    defer warm_cache_bypass.bypassed.store(false, .release);
+    const hits0 = knife2LookupHits();
+    const stores0 = knife2Stores();
+    const d2 = try packageTreeHash(allocator, tree);
+    try std.testing.expectEqualSlices(u8, &d1, &d2);
+    try std.testing.expectEqual(knife2LookupHits(), hits0);
+    try std.testing.expectEqual(knife2Stores(), stores0);
+
+    // A compute under the bypass must leave nothing behind: delete the
+    // entry, recompute under the bypass, then the entry file is still
+    // absent (and no store was counted).
+    const root_real = try sio.cwd().realpathAlloc(allocator, tree);
+    defer allocator.free(root_real);
+    const entry_path = tree_digest_cache.treeDigestEntryPath(allocator, tree_digest_cache.tree_digest_namespace_package, root_real).?;
+    defer allocator.free(entry_path);
+    try sio.cwd().deleteFile(entry_path);
+    const d3 = try packageTreeHash(allocator, tree);
+    try std.testing.expectEqualSlices(u8, &d1, &d3);
+    try std.testing.expectError(error.FileNotFound, sio.cwd().openFile(entry_path, .{}));
+    try std.testing.expectEqual(knife2Stores(), stores0);
 }

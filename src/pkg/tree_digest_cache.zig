@@ -42,6 +42,7 @@
 // 树目膨胀再补 LRU。
 const std = @import("std");
 const sio = @import("sio");
+const warm_cache_bypass = @import("warm_cache_bypass.zig");
 
 /// One file of a tree fingerprint: root-relative path (the walker's
 /// spelling, borrowed from the caller's file list) + stat pair. The
@@ -133,6 +134,9 @@ pub fn treeDigestDiskLookup(
     root_real: []const u8,
     files: []const TreeDigestFileStat,
 ) ?[32]u8 {
+    // Contract §3 rule 7: under the warm-cache bypass every lookup is
+    // a miss, so the caller recomputes the digest from file contents.
+    if (warm_cache_bypass.warmCacheBypassed()) return null;
     const entry_path = treeDigestEntryPath(allocator, namespace, root_real) orelse return null;
     defer allocator.free(entry_path);
     const bytes = sio.cwd().readFileAlloc(allocator, entry_path, tree_digest_max_entry_bytes) catch return null;
@@ -152,6 +156,10 @@ pub fn treeDigestDiskStore(
     files: []const TreeDigestFileStat,
     digest: [32]u8,
 ) void {
+    // Contract §3 rule 7: under the warm-cache bypass stores are
+    // skipped, so a bypassed run leaves no entry behind for later
+    // (non-bypassed) builds to hit.
+    if (warm_cache_bypass.warmCacheBypassed()) return;
     const entry_path = treeDigestEntryPath(allocator, namespace, root_real) orelse return;
     defer allocator.free(entry_path);
     const bytes = serializeTreeDigestEntry(allocator, files, digest) catch return;

@@ -5,6 +5,7 @@ const cacheCompilerVersion = @import("cli/cache_hash.zig").cacheCompilerVersion;
 const stdFlattenCacheDir = @import("cli/cache.zig").stdFlattenCacheDir;
 const writeFileAtomic = @import("cli/cache.zig").writeFileAtomic;
 const enforceStdFlattenCacheBudget = @import("cli/cache.zig").enforceStdFlattenCacheBudget;
+const warm_cache_bypass = @import("pkg/warm_cache_bypass.zig");
 
 // Incremental-verification cache.
 //
@@ -129,6 +130,9 @@ fn verdictDiskPath(allocator: std.mem.Allocator, key_hex: [64]u8) ?[]u8 {
 }
 
 fn loadPersistedVerdict(stream_hash: [32]u8, pipeline_tag: []const u8) bool {
+    // Contract §3 rule 7: under the warm-cache bypass every lookup is
+    // a miss, so the caller re-verifies the stream.
+    if (warm_cache_bypass.warmCacheBypassed()) return false;
     const key = persistentVerdictKey(stream_hash, pipeline_tag, cacheCompilerVersion());
     const path = verdictDiskPath(std.heap.page_allocator, key) orelse return false;
     defer std.heap.page_allocator.free(path);
@@ -139,6 +143,10 @@ fn loadPersistedVerdict(stream_hash: [32]u8, pipeline_tag: []const u8) bool {
 }
 
 fn persistVerifiedDisk(stream_hash: [32]u8, pipeline_tag: []const u8) void {
+    // Contract §3 rule 7: under the warm-cache bypass stores are
+    // skipped, so a bypassed run leaves no marker behind for later
+    // (non-bypassed) builds to hit.
+    if (warm_cache_bypass.warmCacheBypassed()) return;
     const key = persistentVerdictKey(stream_hash, pipeline_tag, cacheCompilerVersion());
     const path = verdictDiskPath(std.heap.page_allocator, key) orelse return;
     defer std.heap.page_allocator.free(path);
@@ -221,6 +229,17 @@ pub fn stats() struct { hits: u64, misses: u64, disk_hits: u64, disk_misses: u64
 }
 
 test "verdict cache records and detects by content hash" {
+    // Isolate disk writes: recordVerified persists a marker under the
+    // flatten cache dir, and a marker leaked into the real dir would make
+    // this test's opening !isVerified fail on every repeat run.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+    const cache_dir = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setFlattenCacheDirForTest(std.testing.allocator, cache_dir);
+    defer restoreFlattenCacheDirForTest(std.testing.allocator, old_env);
+
     clear();
     const a = hashStream("instr-stream-A");
     const b = hashStream("instr-stream-B");
@@ -403,4 +422,43 @@ test "persistent verdict cache separates compiler versions on disk" {
     const k_old = persistentVerdictKey(h, "build-exe", "0.1.11-test");
     const k_new = persistentVerdictKey(h, "build-exe", "0.1.12-test");
     try std.testing.expect(!std.mem.eql(u8, &k_old, &k_new));
+}
+
+test "persistent verdict cache honors the warm-cache bypass (contract §3 rule 7)" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+    const cache_dir = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setFlattenCacheDirForTest(std.testing.allocator, cache_dir);
+    defer restoreFlattenCacheDirForTest(std.testing.allocator, old_env);
+
+    clear();
+    const a = hashStream("bypass-A");
+    recordVerified(a, "build-exe");
+    // Drop memory: the marker on disk makes the next lookup a disk hit.
+    clear();
+    try std.testing.expect(isVerified(a, "build-exe"));
+    try std.testing.expectEqual(@as(u64, 1), stats().disk_hits);
+
+    // Under the bypass the same lookup must miss (and not count a hit),
+    // even though the marker is still on disk.
+    warm_cache_bypass.setWarmCacheBypass();
+    defer warm_cache_bypass.bypassed.store(false, .release);
+    clear();
+    try std.testing.expect(!isVerified(a, "build-exe"));
+    try std.testing.expectEqual(@as(u64, 0), stats().disk_hits);
+    try std.testing.expectEqual(@as(u64, 1), stats().disk_misses);
+
+    // A record under the bypass must leave no marker behind: delete the
+    // marker, record under the bypass, then a plain lookup (bypass
+    // lifted, memory dropped) must still miss.
+    const path = try verdictDiskPathForTest(std.testing.allocator, a, "build-exe");
+    defer std.testing.allocator.free(path);
+    try sio.cwd().deleteFile(path);
+    recordVerified(a, "build-exe");
+    try std.testing.expectError(error.FileNotFound, sio.cwd().openFile(path, .{}));
+    warm_cache_bypass.bypassed.store(false, .release);
+    clear();
+    try std.testing.expect(!isVerified(a, "build-exe"));
 }

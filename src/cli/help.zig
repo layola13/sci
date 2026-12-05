@@ -133,6 +133,9 @@ pub fn printCacheHelp(writer: anytype, args: []const []const u8) !void {
         try writer.writeAll("  --dry-run                      Report removals without deleting files\n");
         try writer.writeAll("  --max-age-days <n>             Remove complete entries older than n days (default: 30)\n");
         try writer.writeAll("  -h, --help                     Show this help message\n");
+        try writer.writeAll("\nThe toolchain warm caches (~/.cache/sa/std-flatten and ~/.cache/sa/tree-digest)\n");
+        try writer.writeAll("are deliberately not removed by cache clean. Pass --no-incremental to bypass them\n");
+        try writer.writeAll("for a single build instead (contract §3 rule 7).\n");
         return;
     }
 

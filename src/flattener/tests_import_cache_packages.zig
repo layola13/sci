@@ -643,6 +643,7 @@ test "flattenFile rejects import cycles" {
 // the real ~/.cache and no two tests share disk state.
 
 const buildExpandedImportDiskKey = @import("importexpansion.zig").buildExpandedImportDiskKey;
+const warm_cache_bypass = @import("../pkg/warm_cache_bypass.zig");
 
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern "c" fn unsetenv(name: [*:0]const u8) c_int;
@@ -1141,4 +1142,97 @@ test "expanded import disk cache misses when a sai sibling changes" {
     try std.testing.expectEqual(@as(usize, 0), importexpansion.test_expanded_import_disk_hits);
     try std.testing.expect(isFunctionSigDeclared(second.function_sigs, "sa_db_tx_insert_rows"));
     try std.testing.expect(isFunctionSigDeclared(second.function_sigs, "sa_db_other"));
+}
+
+test "expanded import disk cache honors the warm-cache bypass (contract §3 rule 7)" {
+    clearImportSourceCacheForTest();
+    defer clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    defer clearExpandedImportCacheForTest();
+
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+    var tdir: sio.Dir = .{ .inner = tmp.dir };
+
+    const tmp_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(tmp_root);
+    const cache_dir = try std.fmt.allocPrint(std.testing.allocator, "{s}/disk-cache", .{tmp_root});
+    defer std.testing.allocator.free(cache_dir);
+    const old_env = try setDiskCacheDirForTest(cache_dir);
+    defer restoreDiskCacheDirForTest(old_env);
+
+    try tdir.makePath("sa_std/core");
+    {
+        var file = try tdir.createFile("sa_std/core/cache_bypass.sai", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll("#def EXPANDED_CACHE_VALUE = 7\n");
+    }
+    const main_source =
+        \\@import "sa_std/core/cache_bypass.sai"
+        \\@main() -> i32:
+        \\return EXPANDED_CACHE_VALUE
+        \\
+    ;
+    {
+        var file = try tdir.createFile("main_a.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(main_source);
+    }
+    {
+        var file = try tdir.createFile("main_b.sa", .{ .truncate = true });
+        defer file.close();
+        try file.writeAll(main_source);
+    }
+
+    const project_root = try tdir.realpathAlloc(std.testing.allocator, ".");
+    defer std.testing.allocator.free(project_root);
+    const std_root = try tdir.realpathAlloc(std.testing.allocator, "sa_std");
+    defer std.testing.allocator.free(std_root);
+    const resolve_ctx = ResolveContext{ .options = .{ .project_root = project_root, .std_root = std_root } };
+
+    // Populate the disk entry first (no bypass).
+    const source_a = try tdir.readFileAlloc(std.testing.allocator, "main_a.sa", 4096);
+    defer std.testing.allocator.free(source_a);
+    const source_path_a = try tdir.realpathAlloc(std.testing.allocator, "main_a.sa");
+    defer std.testing.allocator.free(source_path_a);
+    var first = try flattenFileWithPackages(std.testing.allocator, source_path_a, source_a, resolve_ctx);
+    defer first.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("7", first.def_dict.get("EXPANDED_CACHE_VALUE").?);
+    try std.testing.expect(importexpansion.test_expanded_import_disk_stores > 0);
+    try std.testing.expectEqual(@as(usize, 1), countExpandedDiskFiles(tdir));
+
+    // Drop only the memory caches. Under the bypass the second flatten
+    // must recompute (no disk hit, no new store) yet still return the
+    // same value, even though a valid disk entry sits on disk.
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    const hits0 = importexpansion.test_expanded_import_disk_hits;
+    const stores0 = importexpansion.test_expanded_import_disk_stores;
+    warm_cache_bypass.setWarmCacheBypass();
+    defer warm_cache_bypass.bypassed.store(false, .release);
+    const source_b = try tdir.readFileAlloc(std.testing.allocator, "main_b.sa", 4096);
+    defer std.testing.allocator.free(source_b);
+    const source_path_b = try tdir.realpathAlloc(std.testing.allocator, "main_b.sa");
+    defer std.testing.allocator.free(source_path_b);
+    var second = try flattenFileWithPackages(std.testing.allocator, source_path_b, source_b, resolve_ctx);
+    defer second.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("7", second.def_dict.get("EXPANDED_CACHE_VALUE").?);
+    try std.testing.expectEqual(importexpansion.test_expanded_import_disk_hits, hits0);
+    try std.testing.expectEqual(importexpansion.test_expanded_import_disk_stores, stores0);
+    try std.testing.expectEqual(@as(usize, 1), countExpandedDiskFiles(tdir));
+
+    // A flatten under the bypass must leave nothing behind: delete the
+    // disk file, drop memory, flatten again — no file may reappear.
+    const name = (try firstExpandedDiskFileName(tdir)).?;
+    defer std.testing.allocator.free(name);
+    const disk_path = try std.fmt.allocPrint(std.testing.allocator, "{s}/expanded/{s}", .{ cache_dir, name });
+    defer std.testing.allocator.free(disk_path);
+    try sio.cwd().deleteFile(disk_path);
+    clearImportSourceCacheForTest();
+    clearExpandedImportCacheForTest();
+    var third = try flattenFileWithPackages(std.testing.allocator, source_path_b, source_b, resolve_ctx);
+    defer third.deinit(std.testing.allocator);
+    try std.testing.expectEqualStrings("7", third.def_dict.get("EXPANDED_CACHE_VALUE").?);
+    try std.testing.expectEqual(@as(usize, 0), countExpandedDiskFiles(tdir));
+    try std.testing.expectEqual(importexpansion.test_expanded_import_disk_stores, stores0);
 }
