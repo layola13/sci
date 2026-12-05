@@ -100,7 +100,7 @@ tzcnt r10d, r9d
 
 1. 新增 `structMaskBits`（`json.zig:618`）：`@bitCast(@Vector(16,bool), u16)`，bit i == lane i；LLVM 把 bool 向量放在单个 GPR 中，因此是一次寄存器移动。
 2. 重写 `firstStructLane`（`json.zig:624`）：改为 `@ctz(structMaskBits(mask))`，空 mask 仍返回 16，语义逐位等价。
-3. 重写 `StructIter` 的 SIMD 状态（`json.zig:722-792`）：`lanes: [16]bool` + `lane: usize` 改为 `mask: u16`；`next()` 用 `@ctz` + `mask &= mask -% 1` 消费 lane，去掉栈上数组和逐 lane 上界比较。
+3. 重写 `StructIter` 的 SIMD 状态（`json.zig:722-798`）：`lanes: [16]bool` + `lane: usize` 改为 `mask: u16`；`next()` 用 `@ctz` + `mask &= mask -% 1` 消费 lane，去掉栈上数组和逐 lane 上界比较。
 4. `reset()`（`json.zig:736`）增加同块快路径：若 `from` 仍落在已装载的 16 字节块内，只做 `mask &= (~0) << skip` 丢掉已消费 lane，不再重载和重建 9 比较 mask；跨块时才重载。尾部标量扫描、块对齐判断、`<0x20` 命中集、字符串跳读与错误返回全部保持原样。
 5. 导出与开关不变：`sa_json_scan_scalar` / `sa_json_scan_simd` 两个入口、`scanStructOnce` 的 mode 2/3 选择原样保留。
 
@@ -117,4 +117,4 @@ tzcnt r10d, r9d
 
 ## 6. 微基准脚手架
 
-`experiments/asm_exp/json_bench/micro_scan.py`：只取现有 bench runtime 的 mode 2（scan-scalar）与 mode 3（scan-simd），同一语料、固定迭代数，交错重复，输出两种路径的 MB/s、中位 ns 与校验和，并在校验和不一致时以非零码退出。它不测 parse、不测既有 `std.json.Scanner`。本段未运行它超过 2 分钟冒烟，实际跑分由主会话在 25024 执行。
+`experiments/asm_exp/json_bench/micro_scan.py`：只取现有 bench runtime 的 mode 2（scan-scalar）与 mode 3（scan-simd），同一语料、固定迭代数，交错重复，输出两种路径的 MB/s、中位 ns 与校验和；加 `--assert-faster` 后，校验和不一致或 SIMD 未更快时以非零码退出。它不测 parse、不测既有 `std.json.Scanner`。本段未运行它超过 2 分钟冒烟，实际跑分由主会话在 25024 执行。
