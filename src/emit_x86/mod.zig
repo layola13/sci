@@ -1,7 +1,14 @@
 const std = @import("std");
 const encoder = @import("encoder.zig");
+const peephole = @import("peephole.zig");
 
 pub const Buffer = encoder.Buffer;
+
+/// CB 57 / asm-opt-basic. The asm backend emits one function at a time on a
+/// single thread (build-asm has no parallel emission), so the active pass set
+/// lives here for the emitter helpers. `emitSourceWithOpts` resets it on every
+/// entry; the legacy wrappers always pass `.{}` (all passes off).
+var opt_config: peephole.Options = .{};
 
 const Operand = union(enum) {
     imm: i64,
@@ -18,6 +25,7 @@ const Func = struct {
     fallible: bool = false,
     rmw_seq: usize = 0,
     ui_seq: usize = 0,
+    mmv_seq: usize = 0,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -639,7 +647,24 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
     if (expandDest(line)) |dest| {
-        if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
+        // seg-63 pointer builtins write their result into the FIRST macro
+        // argument, not into a slot named after the macro. Reserving the
+        // macro name leaves the real dest at offset 0 (%rbp), where a
+        // PTR_BYTE_AT write would clobber the saved frame pointer.
+        // expandDest returns the macro name plus its first operand ("PTR_X
+        // tmp"), so match on the macro-name prefix.
+        const ptr_builtin = std.mem.startsWith(u8, dest, "PTR_WRITE_U64 ") or
+            std.mem.startsWith(u8, dest, "PTR_READ_U64 ") or
+            std.mem.startsWith(u8, dest, "PTR_BYTE_ADD ") or
+            std.mem.startsWith(u8, dest, "PTR_BYTE_AT ");
+        if (ptr_builtin) {
+            const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+            const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+            const tail = std.mem.trimStart(u8, rest[sp..], " \t");
+            const end = std.mem.indexOfScalar(u8, tail, ',') orelse tail.len;
+            const out_name = plainName(std.mem.trim(u8, tail[0..end], " \t"));
+            if (out_name.len > 0 and isIdentChar(out_name[0])) _ = try func.reserve(out_name, 8);
+        } else if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
         return;
     }
     if (std.mem.startsWith(u8, line, "store ")) {
@@ -992,7 +1017,150 @@ fn operandsUnsigned(func: *Func, args: []const []const u8) bool {
     return false;
 }
 
+fn storeResult(writer: *std.Io.Writer, func: *Func, dest: []const u8) !void {
+    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+}
+
+fn immOf(op: Operand) ?i64 {
+    return switch (op) {
+        .imm => |v| v,
+        else => null,
+    };
+}
+
+fn isOp(name: []const u8, comptime candidates: []const []const u8) bool {
+    inline for (candidates) |c| {
+        if (std.mem.eql(u8, name, c)) return true;
+    }
+    return false;
+}
+
+/// log2 of a positive i64 power of two, or null. 2^0 is excluded: multiplying
+/// by one is left alone so the two-fold path stays byte-identical there.
+fn pow2Shift(v: i64) ?u6 {
+    if (v <= 0) return null;
+    const u: u64 = @intCast(v);
+    if ((u & (u -% 1)) != 0) return null;
+    var n: u6 = 0;
+    var cur = u;
+    while (cur > 1) : (n += 1) cur >>= 1;
+    if (n == 0) return null;
+    return n;
+}
+
+fn shiftMnemonic(func: *Func, op_name: []const u8, args: []const []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, op_name, "shl")) return "shlq";
+    if (std.mem.eql(u8, op_name, "lshr")) return "shrq";
+    if (std.mem.eql(u8, op_name, "ashr")) return "sarq";
+    if (std.mem.eql(u8, op_name, "shr")) return if (operandsUnsigned(func, args)) "shrq" else "sarq";
+    return null;
+}
+
+/// Fold a literal-only binary/unary operation into one immediate move.
+/// Division/remainder are intentionally NOT folded: the emitted idiv traps on
+/// divide-by-zero / overflow and folding would erase that trap.
+fn foldConstBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !bool {
+    if (args.len == 1) {
+        const a = immOf(parseOperand(args[0])) orelse return false;
+        const r: i64 = if (std.mem.eql(u8, op_name, "neg")) -%a else if (std.mem.eql(u8, op_name, "not")) ~a else return false;
+        try encoder.line(writer, "    movq ${d}, %rax", .{r});
+        try storeResult(writer, func, dest);
+        return true;
+    }
+    if (args.len < 2) return false;
+    const op0 = parseOperand(args[0]);
+    const op1 = parseOperand(args[1]);
+    const a = immOf(op0) orelse return false;
+    const b = immOf(op1) orelse return false;
+
+    var result: ?i64 = null;
+    if (std.mem.eql(u8, op_name, "add")) result = a +% b else if (std.mem.eql(u8, op_name, "sub")) result = a -% b else if (std.mem.eql(u8, op_name, "mul")) result = a *% b else if (std.mem.eql(u8, op_name, "and")) result = a & b else if (std.mem.eql(u8, op_name, "or")) result = a | b else if (std.mem.eql(u8, op_name, "xor")) result = a ^ b;
+    if (result == null) {
+        // Shifts: hardware masks the count to 6 bits.
+        const n: u6 = @intCast(b & 63);
+        if (std.mem.eql(u8, op_name, "shl")) {
+            result = @as(i64, @bitCast(@as(u64, @bitCast(a)) << n));
+        } else if (std.mem.eql(u8, op_name, "lshr") or (std.mem.eql(u8, op_name, "shr") and operandsUnsigned(func, args))) {
+            result = @as(i64, @bitCast(@as(u64, @bitCast(a)) >> n));
+        } else if (std.mem.eql(u8, op_name, "ashr") or std.mem.eql(u8, op_name, "shr")) {
+            result = a >> n;
+        } else {
+            // Comparisons: `cmpq %rcx, %rax; setcc %al; movzbq %al, %rax`
+            // yields 0/1. With literal operands operandWidth is i64, so
+            // operandsUnsigned() is false and the signed setcc is selected.
+            if (operandsUnsigned(func, args)) return false;
+            const ua: u64 = @bitCast(a);
+            const ub: u64 = @bitCast(b);
+            const cond: ?bool = if (std.mem.eql(u8, op_name, "eq")) a == b else if (std.mem.eql(u8, op_name, "ne")) a != b else if (std.mem.eql(u8, op_name, "slt") or std.mem.eql(u8, op_name, "lt")) a < b else if (std.mem.eql(u8, op_name, "sle") or std.mem.eql(u8, op_name, "le")) a <= b else if (std.mem.eql(u8, op_name, "sgt") or std.mem.eql(u8, op_name, "gt")) a > b else if (std.mem.eql(u8, op_name, "sge") or std.mem.eql(u8, op_name, "ge")) a >= b else if (std.mem.eql(u8, op_name, "ult")) ua < ub else if (std.mem.eql(u8, op_name, "ule")) ua <= ub else if (std.mem.eql(u8, op_name, "ugt")) ua > ub else if (std.mem.eql(u8, op_name, "uge")) ua >= ub else null;
+            if (cond == null) return false;
+            result = if (cond.?) @as(i64, 1) else @as(i64, 0);
+        }
+    }
+    try encoder.line(writer, "    movq ${d}, %rax", .{result.?});
+    try storeResult(writer, func, dest);
+    return true;
+}
+
+/// Propagate a literal operand directly into an ALU instruction instead of
+/// first materializing it in %rcx. Only immediate forms the assembler can
+/// encode (imm32 for ALU, imm8 for shifts) are used.
+fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !bool {
+    if (args.len < 2) return false;
+    const op0 = parseOperand(args[0]);
+    const op1 = parseOperand(args[1]);
+    if (immOf(op0) != null and immOf(op1) != null) return false; // both-fold path
+
+    // `mul` by a positive power of two -> left shift (low 64 bits agree).
+    if (std.mem.eql(u8, op_name, "mul")) {
+        if (immOf(op1)) |b| {
+            if (pow2Shift(b)) |n| {
+                try evalOperand(writer, func, op0, "rax");
+                try encoder.line(writer, "    shlq ${d}, %rax", .{n});
+                try storeResult(writer, func, dest);
+                return true;
+            }
+        }
+        if (immOf(op0)) |a| {
+            if (pow2Shift(a)) |n| {
+                try evalOperand(writer, func, op1, "rcx");
+                try encoder.line(writer, "    shlq ${d}, %rcx", .{n});
+                try writer.writeAll("    movq %rcx, %rax\n");
+                try storeResult(writer, func, dest);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    const b = immOf(op1) orelse return false;
+    if (isOp(op_name, &.{ "add", "sub", "and", "or", "xor" })) {
+        if (b < -2147483648 or b > 2147483647) return false;
+        try evalOperand(writer, func, op0, "rax");
+        try encoder.line(writer, "    {s}q ${d}, %rax", .{ op_name, b });
+        try storeResult(writer, func, dest);
+        return true;
+    }
+    if (shiftMnemonic(func, op_name, args)) |mnem| {
+        // `shr` on a u32-typed value has a trailing zero-extension in the
+        // original emission; leave that path untouched.
+        if (std.mem.eql(u8, op_name, "shr") and operandsUnsigned(func, args)) {
+            const w = operandWidth(func, args[0]);
+            if (std.mem.eql(u8, w, "i32") or std.mem.eql(u8, w, "u32")) return false;
+        }
+        const n: u6 = @intCast(b & 63);
+        try evalOperand(writer, func, op0, "rax");
+        try encoder.line(writer, "    {s} ${d}, %rax", .{ mnem, n });
+        try storeResult(writer, func, dest);
+        return true;
+    }
+    return false;
+}
+
 fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
+    if (opt_config.const_fold) {
+        if (try foldConstBinary(writer, func, dest, op_name, args)) return;
+        if (try foldImmOperand(writer, func, dest, op_name, args)) return;
+    }
     try evalOperand(writer, func, parseOperand(args[0]), "rax");
     if (std.mem.eql(u8, op_name, "neg")) {
         try writer.writeAll("    negq %rax\n");
@@ -1294,6 +1462,45 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{dest_off});
             continue;
         }
+        // seg-63: builtin expansions for the sa_std/ptr.sa macros used by
+        // SLA-emitted parsers. The asm backend does not resolve imported
+        // .sa macros (same layering gap as the seg-62 thread macros), so
+        // without these the EXPAND lines are silently skipped and the DOM
+        // writes vanish. Keep the expansions byte-level and backend-local.
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_WRITE_U64 ")) {
+            const args = try splitOperandList(line["EXPAND PTR_WRITE_U64 ".len..], func.var_offsets.allocator);
+            if (args.items.len < 2) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[0]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rax");
+            try writer.writeAll("    movq %rax, 0(%r10)\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_READ_U64 ")) {
+            const args = try splitOperandList(line["EXPAND PTR_READ_U64 ".len..], func.var_offsets.allocator);
+            if (args.items.len < 2) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try writer.writeAll("    movq 0(%r10), %rax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_BYTE_ADD ")) {
+            const args = try splitOperandList(line["EXPAND PTR_BYTE_ADD ".len..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    addq %rax, %r10\n");
+            try encoder.line(writer, "    movq %r10, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_BYTE_AT ")) {
+            const args = try splitOperandList(line["EXPAND PTR_BYTE_AT ".len..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    addq %rax, %r10\n    movzbl 0(%r10), %eax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
         if (expandDest(line) != null) continue;
         if (std.mem.endsWith(u8, line, ":")) {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
@@ -1422,6 +1629,55 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rsi");
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
             try writer.writeAll("    cld\n    rep movsb\n");
+            continue;
+        }
+        // Bulk byte-fill primitive: emit one inline rep stosb block instead
+        // of a per-byte store loop. al = val, rdi = dst, rcx = count are all
+        // scratch registers in the frame layout used by this backend.
+        if (std.mem.startsWith(u8, line, "memset ")) {
+            const args = try splitOperandList(line[7..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rax");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
+            try writer.writeAll("    cld\n    rep stosb\n");
+            continue;
+        }
+        // Overlap-safe bulk byte-copy: unlike memcpy the two regions may
+        // overlap, so the copy direction is chosen at run time. dst<=src
+        // (including the identical case) or no overlap -> forward rep
+        // movsb; dst>src AND overlapping (dst < src+n) -> std + rep movsb
+        // (backward) then cld. A leading cld guarantees DF=0 on every exit
+        // path, including n==0 (DF discipline matches seg-50 memcpy).
+        if (std.mem.startsWith(u8, line, "memmove ")) {
+            const args = try splitOperandList(line[8..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rsi");
+            try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
+            const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_mmv_{d}", .{ func.name, func.mmv_seq });
+            func.mmv_seq += 1;
+            const fwd_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_fwd", .{suffix});
+            const end_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_end", .{suffix});
+            try writer.writeAll("    cld\n    testq %rcx, %rcx\n");
+            try encoder.line(writer, "    jz {s}", .{end_label});
+            // rax = dst - src (unsigned). jbe covers dst<=src and the
+            // underflow case dst<src, both of which want a forward copy.
+            try writer.writeAll("    movq %rdi, %rax\n    subq %rsi, %rax\n");
+            try encoder.line(writer, "    jbe {s}", .{fwd_label});
+            // dst>src: forward is still safe when n <= dst-src (no overlap).
+            try writer.writeAll("    cmpq %rax, %rcx\n");
+            try encoder.line(writer, "    jbe {s}", .{fwd_label});
+            // dst>src and dst<src+n: overlapping upward move, copy high->low.
+            // With DF=1 rep movsb decrements the pointers AFTER each byte, so
+            // it still starts at the low end; aim rdi/rsi at the last byte
+            // (dst+n-1 / src+n-1) to get a true high-to-low copy.
+            try writer.writeAll("    addq %rcx, %rdi\n    addq %rcx, %rsi\n    decq %rdi\n    decq %rsi\n");
+            try writer.writeAll("    std\n    rep movsb\n    cld\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
+            try encoder.label(writer, fwd_label);
+            try writer.writeAll("    rep movsb\n");
+            try encoder.label(writer, end_label);
             continue;
         }
         if (std.mem.startsWith(u8, line, "store ")) {
@@ -1876,6 +2132,19 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // Same import blindness for the thread facade: `@import "sa_std/thread.sa"`
+    // defines THREAD_SPAWN / THREAD_JOIN_STATUS / THREAD_DROP, but this
+    // backend never resolves imports, so the EXPAND lines were dropped by
+    // emitFunction and their outputs read uninitialised stack slots (rc=17
+    // panic in the spawn42 shape). Mirror the sa_std bodies here; callers
+    // already pass `*cell` for the out pointer, which parseOperand lowers to
+    // the pointer value in the slot.
+    if (std.mem.indexOf(u8, source, "EXPAND THREAD_SPAWN ") != null)
+        try addBuiltinMacro(allocator, &macros, "THREAD_SPAWN", &[_][]const u8{ "%out_handle", "%entry_ptr", "%arg_ptr" }, &[_][]const u8{"    %out_handle = call @pthread_spawn(%entry_ptr, %arg_ptr)"});
+    if (std.mem.indexOf(u8, source, "EXPAND THREAD_JOIN_STATUS ") != null)
+        try addBuiltinMacro(allocator, &macros, "THREAD_JOIN_STATUS", &[_][]const u8{ "%out_status", "%handle", "%out_ptr" }, &[_][]const u8{"    %out_status = call @sa_pthread_join(%handle, %out_ptr)"});
+    if (std.mem.indexOf(u8, source, "EXPAND THREAD_DROP ") != null)
+        try addBuiltinMacro(allocator, &macros, "THREAD_DROP", &[_][]const u8{"%handle"}, &[_][]const u8{"    call @pthread_drop(%handle)"});
     return macros;
 }
 
@@ -2007,7 +2276,7 @@ fn expandDefs(allocator: std.mem.Allocator, source: []const u8, defs: *std.Strin
 /// Default entry behavior: emit the `.global _start / call main` stub so a
 /// single module links as a standalone static executable (T2–T5 harness).
 pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer) !void {
-    return emitSourceEx(allocator, source, writer, true);
+    return emitSourceWithOpts(allocator, source, writer, true, .{});
 }
 
 /// Link-model variant. When `emit_start` is false the `_start` stub is omitted
@@ -2015,6 +2284,63 @@ pub fn emitSource(allocator: std.mem.Allocator, source: []const u8, writer: *std
 /// (see experiments/asm_exp/link_model.py). Function labels and `@export`
 /// symbols keep their normal global visibility.
 pub fn emitSourceEx(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer, emit_start: bool) !void {
+    return emitSourceWithOpts(allocator, source, writer, emit_start, .{});
+}
+
+/// CB 57 entry point. With `opts.enabled == false` this emits through the
+/// original writer with every pass off, byte-for-byte identical to the
+/// pre-change backend. With it on, a streaming peephole filter sits between
+/// the emitter and `writer`; all decisions stay within one function.
+pub fn emitSourceWithOpts(
+    allocator: std.mem.Allocator,
+    source: []const u8,
+    writer: *std.Io.Writer,
+    emit_start: bool,
+    opts: peephole.Options,
+) !void {
+    opt_config = .{
+        .enabled = opts.enabled,
+        .redundant_mov = opts.enabled and opts.redundant_mov,
+        .store_load = opts.enabled and opts.store_load,
+        .dead_jmp = opts.enabled and opts.dead_jmp,
+        .reload = opts.enabled and opts.reload,
+        .const_fold = opts.enabled and opts.const_fold,
+    };
+    if (!opts.enabled) {
+        try emitSourceInner(allocator, source, writer, emit_start, null);
+        return;
+    }
+    var filter = try peephole.Filter.init(allocator, writer, opt_config);
+    defer filter.deinit();
+    try emitSourceInner(allocator, source, filter.writer(), emit_start, &filter.forwarding);
+    try filter.finish();
+}
+
+/// Collect labels whose entire body is one unconditional `jmp`. These are the
+/// only forwarding targets the peephole layer is allowed to thread through:
+/// the source-level scan keeps targets inside the same function and never
+/// depends on emitted labels from a different unit.
+fn buildForwardingMap(funcs: []const Func, map: *std.StringHashMap([]const u8)) !void {
+    for (funcs) |func| {
+        var i: usize = 0;
+        while (i + 1 < func.body.items.len) : (i += 1) {
+            const line = stripComment(func.body.items[i]);
+            if (line.len == 0 or line[line.len - 1] != ':') continue;
+            const next = stripComment(func.body.items[i + 1]);
+            if (!std.mem.startsWith(u8, next, "jmp")) continue;
+            // The jmp must be the whole block: a following source label (or
+            // the end of the function) closes it.
+            const target_name = std.mem.trim(u8, next[3..], " \t");
+            if (target_name.len == 0) continue;
+            const label = std.mem.trimEnd(u8, line, ":");
+            const key = try std.fmt.allocPrint(map.allocator, "{s}_{s}", .{ func.name, label });
+            const value = try std.fmt.allocPrint(map.allocator, "{s}_{s}", .{ func.name, target_name });
+            try map.put(key, value);
+        }
+    }
+}
+
+fn emitSourceInner(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer, emit_start: bool, forwarding: ?*std.StringHashMap([]const u8)) !void {
     var macros = try collectMacros(allocator, source);
     var seq: usize = 0;
     const expanded_source = if (macros.count() == 0) source else try expandMacros(allocator, source, &macros, &seq);
@@ -2033,6 +2359,7 @@ pub fn emitSourceEx(allocator: std.mem.Allocator, source: []const u8, writer: *s
     }
     const final_source = if (defs.count() == 0) expanded_source else try expandDefs(allocator, expanded_source, &defs);
     const funcs = try parseFuncs(allocator, final_source);
+    if (forwarding) |map| try buildForwardingMap(funcs.items, map);
     try writer.writeAll("    .text\n");
     var lines = std.mem.splitScalar(u8, final_source, '\n');
     while (lines.next()) |raw| {

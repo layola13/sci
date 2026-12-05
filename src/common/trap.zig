@@ -9,6 +9,7 @@ pub const Trap = enum(u8) {
     unsupported_type,
     import_resolution_failed,
     macro_recursion_limit,
+    fn_size_limit_exceeded,
     register_redefinition,
     unknown_register,
     borrow_conflict,
@@ -122,6 +123,7 @@ pub fn trapName(trap: Trap) []const u8 {
         .unsupported_type => "UnsupportedType",
         .import_resolution_failed => "ImportResolutionFailed",
         .macro_recursion_limit => "MacroRecursionLimit",
+        .fn_size_limit_exceeded => "FnSizeLimitExceeded",
         .register_redefinition => "RegisterRedefinition",
         .unknown_register => "UnknownRegister",
         .borrow_conflict => "BorrowConflict",
@@ -245,6 +247,7 @@ pub fn trapCode(trap: Trap) u32 {
         .undefined_macro => 1060,
         .transfer_into_borrow => 1061,
         .transfer_into_immutable => 1062,
+        .fn_size_limit_exceeded => 1063,
     };
 }
 

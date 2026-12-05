@@ -24,6 +24,7 @@ const flattener = @import("../flattener.zig");
 const emit_js = @import("../emit_js.zig");
 const emit_c = @import("../emit_c.zig");
 const emit_x86 = @import("../emit_x86/mod.zig");
+const build_asm_link = @import("build_asm_link.zig");
 const emit_llvm_llvmc = @import("../emit_llvm_llvmc.zig");
 const emit_options = @import("../emit_options.zig");
 const driver = @import("../driver/zigcc.zig");
@@ -548,10 +549,24 @@ pub fn executeBuildAsm(
     source_path: []const u8,
     out_path: []const u8,
     lib_mode: bool,
+    asm_driver: ?build_asm_link.AsmDriver,
+    asm_opt: emit_options.AsmOptMode,
     stderr: anytype,
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
     _ = diagnostics_mode;
+    if (lib_mode and asm_driver != null) {
+        try stderr.writeAll("error: --asm-driver cannot be combined with --lib (a module object has no entry point to link)\n");
+        return 1;
+    }
+    // When a末段 driver is selected, `out_path` is the executable and the
+    // emitted assembly goes to a sibling intermediate file. Without it the
+    // command keeps its original behaviour: emit `.s` and stop.
+    const asm_path: []const u8 = if (asm_driver != null)
+        try std.fmt.allocPrint(allocator, "{s}.s", .{out_path})
+    else
+        out_path;
+    defer if (asm_driver != null) allocator.free(asm_path);
     // emit_x86 allocates arena-style (macros, defs, per-function tables).
     // Keep those allocations in a local arena so the CLI's GPA stays clean.
     var arena = std.heap.ArenaAllocator.init(allocator);
@@ -566,20 +581,35 @@ pub fn executeBuildAsm(
     };
     var aw: std.Io.Writer.Allocating = .init(a);
     defer aw.deinit();
-    emit_x86.emitSourceEx(a, source, &aw.writer, !lib_mode) catch |err| {
+    emit_x86.emitSourceWithOpts(a, source, &aw.writer, !lib_mode, .{
+        .enabled = asm_opt == .basic,
+        .redundant_mov = true,
+        .store_load = true,
+        .dead_jmp = true,
+        .reload = true,
+        .const_fold = true,
+    }) catch |err| {
         try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
         return 1;
     };
-    try ensureParentDir(out_path);
-    const file = sio.cwd().createFile(out_path, .{ .truncate = true }) catch |err| {
-        try stderr.print("error: cannot create {s}: {s}\n", .{ out_path, @errorName(err) });
+    try ensureParentDir(asm_path);
+    const file = sio.cwd().createFile(asm_path, .{ .truncate = true }) catch |err| {
+        try stderr.print("error: cannot create {s}: {s}\n", .{ asm_path, @errorName(err) });
         return 1;
     };
     defer file.close();
     file.writeAll(aw.writer.buffered()) catch |err| {
-        try stderr.print("error: cannot write {s}: {s}\n", .{ out_path, @errorName(err) });
+        try stderr.print("error: cannot write {s}: {s}\n", .{ asm_path, @errorName(err) });
         return 1;
     };
+    if (asm_driver) |selected| {
+        const linked = build_asm_link.linkAsmExe(allocator, asm_path, out_path, selected, stderr) catch |err| {
+            try stderr.print("error: asm link failed: {s}\n", .{@errorName(err)});
+            return 1;
+        };
+        if (!linked) return 1;
+        try makeExecutable(out_path);
+    }
     return 0;
 }
 

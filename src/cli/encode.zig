@@ -14,6 +14,7 @@ const stdRootFromEnv = @import("cache.zig").stdRootFromEnv;
 const defaultStableImportRoots = @import("compile.zig").defaultStableImportRoots;
 const freeOwnedStringSlice = @import("compile.zig").freeOwnedStringSlice;
 const flattener = @import("../flattener.zig");
+const fn_size_guard = @import("../fn_size_guard.zig");
 const reportPluginImportDiagnostic = @import("compile.zig").reportPluginImportDiagnostic;
 const trapFromFlattenError = @import("trap_errors.zig").trapFromFlattenError;
 const printTrapReport = @import("errors.zig").printTrapReport;
@@ -107,6 +108,11 @@ pub fn executeEncodeFragment(
         return 1;
     };
     defer flat.deinit(allocator);
+
+    if (try fn_size_guard.check(allocator, &flat, source_path, compile_options.fn_size, compile_options.diagnostic_writer)) |size_trap| {
+        try printTrapReport(if (json_mode) stdout else stderr, size_trap, if (json_mode) .json else .human);
+        return 1;
+    }
 
     var validation = try sab_fragment.validateContract(allocator, &flat, &parsed.contract, parsed.stripped_source);
     defer validation.deinit(allocator);

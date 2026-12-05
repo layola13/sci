@@ -1,0 +1,7 @@
+START 2026-12-05T01:40:41+08:00 SA=/media/vdb/sa_all/asm-exp-work/sci/experiments/asm_exp/53b_retry_fixed_prefix/bin/sa
+Scope command line contains environment variable, which is not expanded by default for now, but will be expanded by default in the future. Use --expand-environment=yes/no to explicitly control it as needed.
+Running as unit: run-r4c3ee44bdf9e473690db2c12efc7871c.scope; invocation ID: ad94eff8c91449babe1b65e7d59c63ae
+check ok: instructions=57952 compile_tokens=115945 verdict_cache=miss
+PUSH2000_CHECK_RC=0 PUSH2000_CHECK_PEAK_BYTES=125403136
+ACCEPT_RC=0
+END 2026-12-05T01:42:33+08:00

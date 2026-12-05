@@ -33,6 +33,8 @@ const armStackAlloc = @import("verify_body_arms_alloc_borrow.zig").armStackAlloc
 const armLoad = @import("verify_body_arms_alloc_borrow.zig").armLoad;
 const armStore = @import("verify_body_arms_alloc_borrow.zig").armStore;
 const armMemcpy = @import("verify_body_arms_alloc_borrow.zig").armMemcpy;
+const armMemset = @import("verify_body_arms_alloc_borrow.zig").armMemset;
+const armMemmove = @import("verify_body_arms_alloc_borrow.zig").armMemmove;
 const armAtomicLoad = @import("verify_body_arms_alloc_borrow.zig").armAtomicLoad;
 const armAtomicStore = @import("verify_body_arms_alloc_borrow.zig").armAtomicStore;
 const armCmpxchg = @import("verify_body_arms_alloc_borrow.zig").armCmpxchg;
@@ -160,6 +162,40 @@ pub fn verifyBody(
             freeAnnotated(allocator, &vb.annotated);
         }
     }
+
+    // MEM-EXT soundness (53b): the eviction of forward-only label snapshots
+    // must not evict loop headers. `backedge_labels` cannot be discovered by
+    // the main single-pass walk: a backedge branch sits *after* its target
+    // label definition in the linear stream, so at definition time the set
+    // was always empty and every loop header snapshot was released — the
+    // backedge then created a fresh snapshot with no compatibility check.
+    // Pre-scan the whole module once: a branch target whose label definition
+    // occurs earlier in the stream is a backedge. Label ids are interned
+    // module-wide, so the set stays valid across function boundaries (do not
+    // clear it on a function boundary below).
+    {
+        var label_pos = std.AutoHashMap(u32, usize).init(allocator);
+        defer label_pos.deinit();
+        for (instructions, 0..) |item, idx| {
+            if (item.kind == .label) {
+                const target = item.operands[1].label;
+                if (!label_pos.contains(target)) try label_pos.put(target, idx);
+            }
+        }
+        for (instructions, 0..) |item, idx| {
+            const targets: []const u32 = switch (item.kind) {
+                .jmp => &.{item.operands[1].label},
+                .br, .br_null => &.{ item.operands[1].label, item.operands[3].label },
+                else => &.{},
+            };
+            for (targets) |target| {
+                if (label_pos.get(target)) |def_idx| {
+                    if (def_idx < idx) try vb.backedge_labels.put(target, {});
+                }
+            }
+        }
+    }
+
     const call_depth: u16 = 0;
     for (vb.instructions, 0..) |raw_item, inst_idx| {
         if (try verifyBodyStep(&vb, raw_item, inst_idx)) |r| return r;
@@ -388,7 +424,9 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
 
         vb.atomic_history.clearRetainingCapacity();
         vb.defined_labels.clearRetainingCapacity();
-        vb.backedge_labels.clearRetainingCapacity();
+        // Do NOT clear backedge_labels here: 53b pre-scans it for the whole
+        // module above. Label ids are module-wide interned, so entries for
+        // later functions cannot collide with this function's labels.
         if (vb.current_scope) |scope| {
             seedConstSymbols(vb.state, vb.flags, &scope, &vb.metadata.const_ids);
         }
@@ -482,6 +520,12 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
         },
         .memcpy => {
             if (try armMemcpy(vb, item, classified)) |r| return r;
+        },
+        .memset => {
+            if (try armMemset(vb, item, classified)) |r| return r;
+        },
+        .memmove => {
+            if (try armMemmove(vb, item, classified)) |r| return r;
         },
         .atomic_load => {
             if (try armAtomicLoad(vb, item, classified)) |r| return r;

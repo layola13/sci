@@ -111,7 +111,12 @@ sa_mem_free:
 # 与 JS 宿主 __sa_realloc 对 foreign 指针的纪律一致；free 在 bump 堆上仍是
 # no-op，旧块不回收但不会被复用，避免悬垂别名。
 # size==0 仍返回有效块（sa_std 包装层对 NULL 会 panic(1704)）。
-.lcomm __sa_realloc_arena, 65536
+#
+# 段 52 t100k 修复：竞技场原为 64 KiB，SLA 10 万行语料（sla_t100k）的
+# 增量 Vec 增长累计申请 ~292 KiB，耗尽后本函数返回 NULL，而发射出的
+# sa_vec_push 不检查返回值，直接写 write_ptr = NULL + off -> SIGSEGV。
+# 与发射器 __sa_heap 同量级提到 8 MiB（实测需求的 ~27 倍余量）。
+.lcomm __sa_realloc_arena, 8388608
 .lcomm __sa_realloc_off, 8
 .text
 .global sa_mem_realloc
@@ -135,7 +140,7 @@ sa_mem_realloc:
     andq $-8, %rax
     movq %rax, %rbx                # aligned base offset
     leaq 8(%rbx,%r14), %r15        # new arena offset
-    cmpq $65536, %r15
+    cmpq $8388608, %r15
     ja 9f                          # oom -> NULL（native 包装层会 panic(1704)）
     leaq __sa_realloc_arena(%rip), %rdx
     movq $0x5a414c4c00000000, %rax
@@ -148,7 +153,7 @@ sa_mem_realloc:
     leaq __sa_realloc_arena(%rip), %rax
     cmpq %rax, %r12
     jb 3f
-    leaq __sa_realloc_arena+65536(%rip), %rax
+    leaq __sa_realloc_arena+8388608(%rip), %rax
     cmpq %rax, %r12
     jae 3f
     movq -8(%r12), %rax

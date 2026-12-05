@@ -14,6 +14,7 @@ const steps_net = @import("build/steps_net.zig");
 const steps_aggregate = @import("build/steps_aggregate.zig");
 const steps_demos = @import("build/steps_demos.zig");
 const steps_bench = @import("build/steps_bench.zig");
+const steps_fnsize = @import("build/steps_fnsize.zig");
 
 /// Build entry point. The implementation lives in build/steps_*.zig,
 /// one step function per section of the original build.zig body,
@@ -34,4 +35,5 @@ pub fn build(b: *std.Build) void {
     steps_aggregate.buildAggregateSteps(&ctx);
     steps_demos.buildDemos(&ctx);
     steps_bench.buildBench(&ctx);
+    steps_fnsize.buildFnSize(&ctx);
 }

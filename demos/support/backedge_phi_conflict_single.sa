@@ -1,0 +1,13 @@
+@main() -> i32:
+victim = alloc 8
+jmp L_HEAD
+L_HEAD:
+    cond = eq 1, 2
+    br cond -> L_BODY, L_EXIT
+L_BODY:
+    !victim
+    jmp L_HEAD
+L_EXIT:
+    !victim
+    !cond
+    return 0

@@ -143,7 +143,36 @@ pub fn jsonResolvePath(document: *JsonDocumentHandle, path: []const JsonPathSegm
     return target.*;
 }
 
+/// Fast path: build the std.json.Value tree from the fused structural scan.
+/// Returns null on ANY doubt (malformed escape/number, duplicate key,
+/// allocation failure, ...), leaving accept/reject and error semantics to the
+/// original std.json.parseFromSlice below.  The resulting Value tree is the
+/// same type std.json produces, so every caller and the benchmark checksum are
+/// unaffected.
+fn fastDocumentFromSlice(allocator: std.mem.Allocator, input: []const u8) ?*JsonDocumentHandle {
+    if (!@import("json_config.zig").fast_dom) return null;
+    const arena = allocator.create(std.heap.ArenaAllocator) catch return null;
+    arena.* = std.heap.ArenaAllocator.init(allocator);
+    const value = @import("json_dom_fast.zig").tryParseValue(arena.allocator(), input) orelse {
+        arena.deinit();
+        allocator.destroy(arena);
+        return null;
+    };
+    const document = allocator.create(JsonDocumentHandle) catch {
+        arena.deinit();
+        allocator.destroy(arena);
+        return null;
+    };
+    document.* = .{
+        .allocator = allocator,
+        .parsed = .{ .arena = arena, .value = value },
+        .ref_count = std.atomic.Value(usize).init(1),
+    };
+    return document;
+}
+
 pub fn jsonDocumentFromSlice(allocator: std.mem.Allocator, input: []const u8) !*JsonDocumentHandle {
+    if (fastDocumentFromSlice(allocator, input)) |document| return document;
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, input, .{});
     errdefer parsed.deinit();
     const document = try allocator.create(JsonDocumentHandle);

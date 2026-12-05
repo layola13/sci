@@ -137,6 +137,40 @@ pub fn armMemcpy(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
     return null;
 }
 
+/// Bulk byte fill `memset <dst>, <val>, <n>`: writes n bytes through dst.
+/// No ownership moves (dst is a pointer, val/n are scalars). Verifier effect
+/// mirrors a store into dst, including the locked_read -> locked_mut upgrade
+/// that store performs on a borrow-view destination; a register-held val is
+/// read-checked like store's value operand.
+pub fn armMemset(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
+    if (writeCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags, vb.origins, vb.locks)) |tr| return tr;
+    const dst_idx: usize = @intCast(item.operands[0].reg);
+    if ((vb.state[dst_idx] & maskOf(.borrow_view)) != 0) {
+        const origin_id = vb.origins[dst_idx] orelse unreachable;
+        const origin_idx: usize = @intCast(origin_id);
+        if (origin_idx < vb.state.len and vb.state[origin_idx] == maskOf(.locked_read)) {
+            vb.state[origin_idx] = maskOf(.locked_mut);
+        }
+    }
+    if (item.operands[1] == .text and isIdentLike(item.operands[1].text)) {
+        if (vb.current_scope) |scope| {
+            if (resolveScopedRegId(&scope, &vb.metadata.symbols, item.operands[1].text)) |value_id| {
+                if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, item.operands[1].text, value_id, vb.state, vb.flags)) |tr| return tr;
+            }
+        }
+    }
+    return null;
+}
+
+/// Overlap-safe bulk byte copy `memmove <dst>, <src>, <n>`. Its verifier
+/// effect is identical to memcpy: write n bytes through dst, read n bytes
+/// through src, and upgrade a borrow-view destination from locked_read to
+/// locked_mut. Overlap-safety is a codegen concern (read-all-before-write),
+/// not a borrow-state one. No ownership moves.
+pub fn armMemmove(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
+    return armMemcpy(vb, item, classified);
+}
+
 pub fn armAtomicLoad(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
     if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[1], item.operands[1].reg, vb.state, vb.flags)) |tr| return tr;
     if (assignValue(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags, maskOf(.untracked), &vb.interior)) |tr| return tr;

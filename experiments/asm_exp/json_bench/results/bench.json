@@ -1,0 +1,458 @@
+[
+  {
+    "corpus": "objarr_1m",
+    "engine": "sa_std/parse-dom",
+    "bytes": 1009501,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 904987801,
+    "MB_per_s": 11.15,
+    "checksums": [
+      336700958
+    ],
+    "all_ns": [
+      904987801,
+      816463011,
+      890123901,
+      907498477,
+      905521147
+    ]
+  },
+  {
+    "corpus": "objarr_1m",
+    "engine": "sa_std/scan-std",
+    "bytes": 1009501,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 194653295,
+    "MB_per_s": 51.86,
+    "checksums": [
+      7992853
+    ],
+    "all_ns": [
+      189748989,
+      195752594,
+      194653295,
+      199435640,
+      112064104
+    ]
+  },
+  {
+    "corpus": "objarr_1m",
+    "engine": "sa_std/scan-scalar",
+    "bytes": 1009501,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 104624851,
+    "MB_per_s": 96.49,
+    "checksums": [
+      11008759544448112895
+    ],
+    "all_ns": [
+      84839609,
+      101559996,
+      114984194,
+      111236052,
+      104624851
+    ]
+  },
+  {
+    "corpus": "objarr_1m",
+    "engine": "sa_std/scan-simd",
+    "bytes": 1009501,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 114460199,
+    "MB_per_s": 88.2,
+    "checksums": [
+      11008759544448112895
+    ],
+    "all_ns": [
+      106788637,
+      109546457,
+      114848024,
+      183414066,
+      114460199
+    ]
+  },
+  {
+    "corpus": "objarr_1m",
+    "engine": "go-stdlib/parse",
+    "bytes": 1009501,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 2279224051,
+    "MB_per_s": 4.43,
+    "checksums": [
+      336700958
+    ],
+    "all_ns": [
+      1999095581,
+      2380870018,
+      2279224051,
+      2381788840,
+      2099591485
+    ]
+  },
+  {
+    "corpus": "objarr_1m",
+    "engine": "go-stdlib/scan",
+    "bytes": 1009501,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 575652802,
+    "MB_per_s": 17.54,
+    "checksums": [
+      7104020
+    ],
+    "all_ns": [
+      583045727,
+      504982811,
+      574256256,
+      575652802,
+      605064176
+    ]
+  },
+  {
+    "corpus": "objarr_10m",
+    "engine": "sa_std/parse-dom",
+    "bytes": 10003988,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 8400225525,
+    "MB_per_s": 11.91,
+    "checksums": [
+      31497251390
+    ],
+    "all_ns": [
+      8092114227,
+      8419509219,
+      8410515282,
+      7917008012,
+      8400225525
+    ]
+  },
+  {
+    "corpus": "objarr_10m",
+    "engine": "sa_std/scan-std",
+    "bytes": 10003988,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 1395949568,
+    "MB_per_s": 71.66,
+    "checksums": [
+      79445696
+    ],
+    "all_ns": [
+      1402846497,
+      1388799201,
+      1395949568,
+      1316203701,
+      1408467531
+    ]
+  },
+  {
+    "corpus": "objarr_10m",
+    "engine": "sa_std/scan-scalar",
+    "bytes": 10003988,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 1199331938,
+    "MB_per_s": 83.41,
+    "checksums": [
+      6671991727889069788
+    ],
+    "all_ns": [
+      1079787759,
+      1108759942,
+      1199331938,
+      1202984055,
+      1282281116
+    ]
+  },
+  {
+    "corpus": "objarr_10m",
+    "engine": "sa_std/scan-simd",
+    "bytes": 10003988,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 1374271748,
+    "MB_per_s": 72.79,
+    "checksums": [
+      6671991727889069788
+    ],
+    "all_ns": [
+      1199710870,
+      1418048664,
+      1374271748,
+      1389784663,
+      1308735032
+    ]
+  },
+  {
+    "corpus": "objarr_10m",
+    "engine": "go-stdlib/parse",
+    "bytes": 10003988,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 21191846133,
+    "MB_per_s": 4.72,
+    "checksums": [
+      31497251390
+    ],
+    "all_ns": [
+      20589296436,
+      23597574255,
+      21007139960,
+      21494007297,
+      21191846133
+    ]
+  },
+  {
+    "corpus": "objarr_10m",
+    "engine": "go-stdlib/scan",
+    "bytes": 10003988,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 4904677348,
+    "MB_per_s": 20.4,
+    "checksums": [
+      69856017
+    ],
+    "all_ns": [
+      4612145088,
+      5298258899,
+      5206150973,
+      4883685685,
+      4904677348
+    ]
+  },
+  {
+    "corpus": "deep_1m",
+    "engine": "sa_std/parse-dom",
+    "bytes": 1000420,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 992851851,
+    "MB_per_s": 10.08,
+    "checksums": [
+      802889824
+    ],
+    "all_ns": [
+      992851851,
+      1002071193,
+      919186565,
+      918599357,
+      1089766100
+    ]
+  },
+  {
+    "corpus": "deep_1m",
+    "engine": "sa_std/scan-std",
+    "bytes": 1000420,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 189731292,
+    "MB_per_s": 52.73,
+    "checksums": [
+      8240760
+    ],
+    "all_ns": [
+      114772896,
+      192699542,
+      189731292,
+      186318235,
+      194143509
+    ]
+  },
+  {
+    "corpus": "deep_1m",
+    "engine": "sa_std/scan-scalar",
+    "bytes": 1000420,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 185279417,
+    "MB_per_s": 54.0,
+    "checksums": [
+      12377712351993851116
+    ],
+    "all_ns": [
+      118056470,
+      185279417,
+      188649598,
+      109598347,
+      190174477
+    ]
+  },
+  {
+    "corpus": "deep_1m",
+    "engine": "sa_std/scan-simd",
+    "bytes": 1000420,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 193645221,
+    "MB_per_s": 51.66,
+    "checksums": [
+      12377712351993851116
+    ],
+    "all_ns": [
+      189837592,
+      194904921,
+      193645221,
+      187722802,
+      196825931
+    ]
+  },
+  {
+    "corpus": "deep_1m",
+    "engine": "go-stdlib/parse",
+    "bytes": 1000420,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 3207532682,
+    "MB_per_s": 3.12,
+    "checksums": [
+      802889824
+    ],
+    "all_ns": [
+      3113639731,
+      3305963855,
+      3386283045,
+      3198764294,
+      3207532682
+    ]
+  },
+  {
+    "corpus": "deep_1m",
+    "engine": "go-stdlib/scan",
+    "bytes": 1000420,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 679703370,
+    "MB_per_s": 14.72,
+    "checksums": [
+      5561072
+    ],
+    "all_ns": [
+      597627111,
+      679703370,
+      699407093,
+      689031980,
+      603870444
+    ]
+  },
+  {
+    "corpus": "strings_1m",
+    "engine": "sa_std/parse-dom",
+    "bytes": 1067136,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 204753802,
+    "MB_per_s": 52.12,
+    "checksums": [
+      10639211
+    ],
+    "all_ns": [
+      179870608,
+      211057056,
+      204753802,
+      199820787,
+      260212610
+    ]
+  },
+  {
+    "corpus": "strings_1m",
+    "engine": "sa_std/scan-std",
+    "bytes": 1067136,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 100860060,
+    "MB_per_s": 105.8,
+    "checksums": [
+      11228074
+    ],
+    "all_ns": [
+      99905012,
+      100860060,
+      105001142,
+      100382381,
+      101971845
+    ]
+  },
+  {
+    "corpus": "strings_1m",
+    "engine": "sa_std/scan-scalar",
+    "bytes": 1067136,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 84833503,
+    "MB_per_s": 125.79,
+    "checksums": [
+      16086861826522896956
+    ],
+    "all_ns": [
+      83999670,
+      87068719,
+      84833503,
+      85959660,
+      14101724
+    ]
+  },
+  {
+    "corpus": "strings_1m",
+    "engine": "sa_std/scan-simd",
+    "bytes": 1067136,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 11541283,
+    "MB_per_s": 924.63,
+    "checksums": [
+      16086861826522896956
+    ],
+    "all_ns": [
+      11032017,
+      11541283,
+      82817652,
+      11317848,
+      80735855
+    ]
+  },
+  {
+    "corpus": "strings_1m",
+    "engine": "go-stdlib/parse",
+    "bytes": 1067136,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 404530937,
+    "MB_per_s": 26.38,
+    "checksums": [
+      10639211
+    ],
+    "all_ns": [
+      384964445,
+      475748349,
+      408532171,
+      402802124,
+      404530937
+    ]
+  },
+  {
+    "corpus": "strings_1m",
+    "engine": "go-stdlib/scan",
+    "bytes": 1067136,
+    "iters": 10,
+    "runs": 5,
+    "median_ns": 213236771,
+    "MB_per_s": 50.04,
+    "checksums": [
+      10729763
+    ],
+    "all_ns": [
+      197829036,
+      186194616,
+      213236771,
+      219293825,
+      292987375
+    ]
+  }
+]

@@ -2,10 +2,13 @@ const std = @import("std");
 const CompileOptions = @import("types.zig").CompileOptions;
 const DceMode = @import("../emit_options.zig").DceMode;
 const warm_cache_bypass = @import("../pkg/warm_cache_bypass.zig");
+const AsmOptMode = @import("../emit_options.zig").AsmOptMode;
 
 pub fn consumeCompileOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
     if (try consumeJobsOption(arg, args, index, options)) return true;
+    if (try consumeFnSizeOption(arg, args, index, options)) return true;
     if (try consumeDceOption(arg, args, index, options)) return true;
+    if (try consumeAsmOptOption(arg, args, index, options)) return true;
     if (try consumePackageOption(arg, args, index, options)) return true;
     if (consumeProfileOption(arg, options)) return true;
     if (consumeMemReportOption(arg, options)) return true;
@@ -117,6 +120,26 @@ pub fn consumeDceOption(arg: []const u8, args: []const []const u8, index: *usize
     return false;
 }
 
+/// `--asm-opt=off|basic` / `--asm-opt off|basic`. A bare `--asm-opt` or an
+/// unknown spelling is an error, never a silent fallback (CB 57).
+pub fn consumeAsmOptOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
+    if (std.mem.startsWith(u8, arg, "--asm-opt=")) {
+        options.asm_opt = try parseAsmOptValue(arg["--asm-opt=".len..]);
+        return true;
+    }
+    if (std.mem.eql(u8, arg, "--asm-opt")) {
+        if (index.* + 1 >= args.len) return error.MissingAsmOptMode;
+        options.asm_opt = try parseAsmOptValue(args[index.* + 1]);
+        index.* += 1;
+        return true;
+    }
+    return false;
+}
+
+fn parseAsmOptValue(text: []const u8) !AsmOptMode {
+    return AsmOptMode.parse(text) orelse error.InvalidAsmOptMode;
+}
+
 pub fn consumePermissionSetOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
     if (std.mem.startsWith(u8, arg, "--permission-set=")) {
         options.permission_set = arg["--permission-set=".len..];
@@ -160,6 +183,40 @@ pub fn consumeAllowOption(arg: []const u8, options: *CompileOptions) bool {
     }
     if (std.mem.eql(u8, arg, "--allow-run") or std.mem.startsWith(u8, arg, "--allow-run=")) {
         options.allow_run_requested = true;
+        return true;
+    }
+    return false;
+}
+
+/// `--fn-size-info|warn|error N` (and the `=` form) override one tier of the
+/// 2000/3000/10000 defaults. Positivity is checked here; the monotonicity of
+/// the merged triple is checked by the guard itself so flag order is
+/// irrelevant and an illegal spec can never silently fall back to defaults.
+pub fn consumeFnSizeOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
+    const fields = [_]struct { flag: []const u8, which: u8 }{
+        .{ .flag = "--fn-size-info", .which = 0 },
+        .{ .flag = "--fn-size-warn", .which = 1 },
+        .{ .flag = "--fn-size-error", .which = 2 },
+    };
+    for (fields) |field| {
+        var value: ?[]const u8 = null;
+        if (std.mem.eql(u8, arg, field.flag)) {
+            if (index.* + 1 >= args.len) return error.MissingFnSizeThreshold;
+            index.* += 1;
+            value = args[index.*];
+        } else if (arg.len > field.flag.len and std.mem.startsWith(u8, arg, field.flag) and arg[field.flag.len] == '=') {
+            value = arg[field.flag.len + 1 ..];
+        } else {
+            continue;
+        }
+        const parsed = std.fmt.parseInt(u32, value.?, 10) catch return error.InvalidFnSizeThreshold;
+        if (parsed == 0) return error.InvalidFnSizeThreshold;
+        switch (field.which) {
+            0 => options.fn_size.info = parsed,
+            1 => options.fn_size.warn = parsed,
+            else => options.fn_size.err = parsed,
+        }
+        options.fn_size.custom = true;
         return true;
     }
     return false;

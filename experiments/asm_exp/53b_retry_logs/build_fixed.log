@@ -1,0 +1,4 @@
+START 2026-12-05T00:07:19+08:00 MODE=fixed HEAD=ac0b6505
+sa-runtime-bundle: artifacts/sa_std/wasm32-wasi/libsa_std.a missing; skipping wasm cache prewarm (build it with: zig build -Dtarget=wasm32-wasi sa-std-static)
+BUILD_RC=0
+END 2026-12-05T00:08:09+08:00

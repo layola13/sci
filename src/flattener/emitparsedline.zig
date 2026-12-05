@@ -300,9 +300,17 @@ pub fn emitParsedLine(
                     inst.operands[0] = .{ .reg = container };
                     inst.operands[1] = .{ .reg = value };
                 },
-                .memcpy => {
+                .memcpy, .memmove => {
                     // Bulk byte copy: operands are dst ptr, src ptr, byte count.
                     // Each may be a register or an immediate (e.g. a literal n).
+                    // memmove differs only in its overlap-safe semantics.
+                    inst.operands[0] = try resolveOperandText(allocator, dict, owned_text, symbols, classified.parts[0]);
+                    inst.operands[1] = try resolveOperandText(allocator, dict, owned_text, symbols, classified.parts[1]);
+                    inst.operands[2] = try resolveOperandText(allocator, dict, owned_text, symbols, classified.parts[2]);
+                },
+                .memset => {
+                    // Bulk byte fill: operands are dst ptr, u8 value, byte count.
+                    // Each may be a register or an immediate (e.g. a literal val/n).
                     inst.operands[0] = try resolveOperandText(allocator, dict, owned_text, symbols, classified.parts[0]);
                     inst.operands[1] = try resolveOperandText(allocator, dict, owned_text, symbols, classified.parts[1]);
                     inst.operands[2] = try resolveOperandText(allocator, dict, owned_text, symbols, classified.parts[2]);

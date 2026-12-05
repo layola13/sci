@@ -180,7 +180,7 @@ pub fn collectMetadata(
             .va_end => {
                 _ = try symbols.intern(classified.parts[0]);
             },
-            .move_, .release, .raw_cast, .assume_safe, .assume_borrow, .transfer, .memcpy => {
+.move_, .release, .raw_cast, .assume_safe, .assume_borrow, .transfer, .memcpy, .memset, .memmove => {
                 _ = try symbols.intern(classified.parts[0]);
                 if (classified.part_count > 1 and isIdentLike(classified.parts[1])) {
                     _ = try symbols.intern(classified.parts[1]);

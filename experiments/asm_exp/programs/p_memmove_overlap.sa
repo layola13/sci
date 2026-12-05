@@ -1,0 +1,102 @@
+// memmove overlap differential corpus (task 53).
+// Six configurations against the same 64-byte buffer; each dumps the FULL
+// 64 bytes as raw binary (one line per case) so a Python temp-buffer oracle
+// can compare them byte for byte:
+//   1 dst<src overlap      dst=8,  src=12, n=16
+//   2 dst>src overlap      dst=12, src=8,  n=16   (core regression case)
+//   3 identical            dst=8,  src=8,  n=16
+//   4 non-overlap          dst=32, src=8,  n=16
+//   5 n=0                  dst=8,  src=32, n=0
+//   6 n=1                  dst=16, src=8,  n=1
+// Buffer is re-prepared to byte[i]=i before every case.
+
+@import "sa_std/io/print.sai"
+@import "sa_std/core/ptr/ptr.sa"
+
+@const NL = utf8:"\n"
+
+@prep(buf: ptr) -> void:
+L_ENTRY:
+    i = 0
+L_PREP_HEAD:
+    more = ult i, 64
+    br more -> L_PREP_BODY, L_PREP_END
+L_PREP_BODY:
+    bp = ptr_add buf, i
+    store bp+0, i as u8
+    !bp
+    i = add i, 1
+    !more
+    jmp L_PREP_HEAD
+L_PREP_END:
+    !i
+    !buf
+    return
+
+@dump(buf: ptr) -> void:
+L_ENTRY:
+    call @sa_print_bytes(&buf, 64)
+    call @sa_print_bytes(&NL, 1)
+    !buf
+    return
+
+@main() -> i32:
+L_ENTRY:
+    buf = alloc 64
+
+    // 1: dst<src overlap
+    call @prep(buf)
+    d1 = ptr_add buf, 8
+    s1 = ptr_add buf, 12
+    memmove d1, s1, 16
+    call @dump(buf)
+    !d1
+    !s1
+
+    // 2: dst>src overlap (core regression shape)
+    call @prep(buf)
+    d2 = ptr_add buf, 12
+    s2 = ptr_add buf, 8
+    memmove d2, s2, 16
+    call @dump(buf)
+    !d2
+    !s2
+
+    // 3: identical src/dst
+    call @prep(buf)
+    d3 = ptr_add buf, 8
+    s3 = ptr_add buf, 8
+    memmove d3, s3, 16
+    call @dump(buf)
+    !d3
+    !s3
+
+    // 4: disjoint
+    call @prep(buf)
+    d4 = ptr_add buf, 32
+    s4 = ptr_add buf, 8
+    memmove d4, s4, 16
+    call @dump(buf)
+    !d4
+    !s4
+
+    // 5: n=0
+    call @prep(buf)
+    d5 = ptr_add buf, 8
+    s5 = ptr_add buf, 32
+    memmove d5, s5, 0
+    call @dump(buf)
+    !d5
+    !s5
+
+    // 6: n=1
+    call @prep(buf)
+    d6 = ptr_add buf, 16
+    s6 = ptr_add buf, 8
+    memmove d6, s6, 1
+    call @dump(buf)
+    !d6
+    !s6
+
+    !buf
+    return 0

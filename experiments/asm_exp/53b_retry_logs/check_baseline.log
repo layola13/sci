@@ -1,0 +1,16 @@
+START 2026-12-04T22:58:22+08:00 SA=/media/vdb/sa_all/asm-exp-work/sci/experiments/asm_exp/53b_retry_prefix/bin/sa MODE=baseline
+--- demos/support/backedge_phi_conflict_single.sa ---
+check ok: instructions=13 compile_tokens=27 verdict_cache=miss
+RC=0
+--- demos/support/backedge_phi_conflict_multi.sa ---
+check ok: instructions=20 compile_tokens=41 verdict_cache=miss
+RC=0
+--- demos/support/phi_conflict.sa ---
+error[PhiStateConflict]: incoming control-flow states do not agree
+  in function @main() -> i32:
+  line 10 (expanded 9):     jmp L_JOIN
+  register: victim
+  state: expected Active, actual Consumed
+{"trap":"PhiStateConflict","trap_code":1015,"file":"demos/support/phi_conflict.sa","line":9,"source_line":10,"column":null,"source_text":"    jmp L_JOIN","original_text":"    jmp L_JOIN","bad_token":null,"context":[],"register":"victim","registers":[],"expected_mask":1,"actual_mask":8,"expected_mask_name":"Active","actual_mask_name":"Consumed","upstream_loc":null,"function":"@main() -> i32:","is_ffi_wrapper":false,"message":"incoming control-flow states do not agree","hint":"register 'victim' has mismatched path states:\n  - Path via 'L_RIGHT': Active\n  - Path via target 'L_JOIN': Consumed\nSelf-repair hint: Consume/release 'victim' on all paths (e.g. using '!victim'), or don't consume it on any path."}
+RC=1
+END 2026-12-04T22:58:23+08:00

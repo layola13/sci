@@ -4,6 +4,7 @@ const CompileResult = @import("types.zig").CompileResult;
 const CompileMemoryMetrics = @import("types.zig").CompileMemoryMetrics;
 const MemoryStageReporterContext = @import("types.zig").MemoryStageReporterContext;
 const flattener = @import("../flattener.zig");
+const fn_size_guard = @import("../fn_size_guard.zig");
 const incr_verify = @import("../incr_verify.zig");
 const manifest = @import("../pkg/manifest.zig");
 const pkg_resolver = @import("../pkg/resolver.zig");
@@ -50,6 +51,10 @@ pub fn compileSource(allocator: std.mem.Allocator, source_path: []const u8, opti
         const prune_start = if (options.profile) std.Io.Clock.awake.now(sio.io()) else null;
         try pruneSabFlatToSelectedTests(allocator, &flat, options.sab_selected_test_names);
         const prune_ns = if (prune_start) |start| elapsedNs(start) else null;
+        if (try fn_size_guard.check(allocator, &flat, source_path, options.fn_size, options.diagnostic_writer)) |size_trap| {
+            flat.deinit(allocator);
+            return .{ .trap = size_trap };
+        }
         const verify_start = if (options.profile) std.Io.Clock.awake.now(sio.io()) else null;
         if (options.sab_skip_verify and options.sab_selected_test_names.len != 0) {
             const trusted = try trustedSabVerifyOk(allocator, &flat);
@@ -176,6 +181,12 @@ pub fn compileSource(allocator: std.mem.Allocator, source_path: []const u8, opti
     if (memory_metrics) |*memory| {
         memory.recordAfterFlatten();
         try writeMemoryStageSampleForOptions(options, "after_flatten", memory.after_flatten_rss_bytes, memory.after_setup_rss_bytes);
+    }
+
+    // Loud rejection before hashing/verification/emission (51d).
+    if (try fn_size_guard.check(allocator, &flat, source_path, options.fn_size, options.diagnostic_writer)) |size_trap| {
+        flat.deinit(allocator);
+        return .{ .trap = size_trap };
     }
 
     var null_buf: [64]u8 = undefined;
