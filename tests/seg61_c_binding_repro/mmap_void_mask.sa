@@ -1,0 +1,10 @@
+// SEG61 C-emitter repro: mmap binding voids mask (0b1) leaves a2..a5
+// neither used by the rendered binding body nor (void)-cast, so the
+// cParamsCovered self-check fails the whole C build. SA text path ok.
+@extern mmap(addr: ptr, len: u32, prot: i32, flags: i32, fd: i32, offset: u64) -> ptr
+
+@main() -> i32:
+L_ENTRY:
+    base = call @mmap(0 as ptr, 4096, 3, 16418, -1, 0)
+    !base
+    return 0

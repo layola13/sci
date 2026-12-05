@@ -172,7 +172,7 @@ pub fn bindingForTaskTimeStrNet(name: []const u8) ?Binding {
     else if (std.mem.eql(u8, name, "sa_net_addr_port"))
         .{ .voids = all_void ^ 0b1, .tag = .na_port }
     else if (std.mem.eql(u8, name, "mmap"))
-        .{ .voids = 0b1, .tag = .mmap }
+        .{ .voids = all_void ^ 0b10, .tag = .mmap }
     else if (std.mem.eql(u8, name, "munmap"))
         .{ .voids = all_void, .tag = .munmap }
     else
