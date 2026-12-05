@@ -582,12 +582,18 @@ pub fn executeBuildAsm(
     var aw: std.Io.Writer.Allocating = .init(a);
     defer aw.deinit();
     emit_x86.emitSourceWithOpts(a, source, &aw.writer, !lib_mode, .{
+        // SEG70: the default `roundtrip` mode runs only the two stack
+        // round-trip rules; the remaining seg-57 passes stay available via
+        // `--asm-opt=basic` and `off` keeps the byte-identical baseline.
         .enabled = asm_opt == .basic,
-        .redundant_mov = true,
-        .store_load = true,
-        .dead_jmp = true,
-        .reload = true,
-        .const_fold = true,
+        .redundant_mov = asm_opt == .basic,
+        .store_load = asm_opt == .basic,
+        .dead_jmp = asm_opt == .basic,
+        .reload = asm_opt == .basic,
+        .const_fold = asm_opt == .basic,
+        // `roundtrip` (default) and `basic` both run the buffered emitter
+        // passes; only `basic` installs the streaming peephole writer.
+        .emitter_roundtrip = asm_opt != .off,
     }) catch |err| {
         try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
         return 1;

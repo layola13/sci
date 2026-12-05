@@ -118,8 +118,10 @@ pub const CompileOptions = struct {
     /// Single-function flattened-instruction budget (51d). Monotonicity is
     /// checked at the guard call site so flag order does not matter.
     fn_size: fn_size_guard.Limits = .{},
-    /// asm backend peephole passes; off by default (see AsmOptMode).
-    asm_opt: AsmOptMode = .off,
+    /// asm backend peephole passes. SEG70 default `roundtrip` runs only the
+    /// two stack round-trip rules; `basic` keeps the full seg-57 set and
+    /// `off` is the byte-identical baseline.
+    asm_opt: AsmOptMode = .roundtrip,
 };
 
 pub const WasmTarget = struct {

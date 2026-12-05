@@ -171,12 +171,12 @@ pub fn cliErrorInfo(err: anyerror) CliErrorInfo {
         error.MissingAsmOptMode => .{
             .code = "SA-CLI-023",
             .message = "missing mode after --asm-opt",
-            .hint = "use --asm-opt off or --asm-opt basic",
+            .hint = "use --asm-opt off, --asm-opt roundtrip, or --asm-opt basic",
         },
         error.InvalidAsmOptMode => .{
             .code = "SA-CLI-024",
             .message = "invalid asm optimization mode",
-            .hint = "use --asm-opt off or --asm-opt basic (no silent fallback)",
+            .hint = "use --asm-opt off, --asm-opt roundtrip, or --asm-opt basic (no silent fallback)",
         },
         error.SabFragmentNotAProgram => .{
             .code = "SA-CLI-022",

@@ -120,8 +120,9 @@ pub fn consumeDceOption(arg: []const u8, args: []const []const u8, index: *usize
     return false;
 }
 
-/// `--asm-opt=off|basic` / `--asm-opt off|basic`. A bare `--asm-opt` or an
-/// unknown spelling is an error, never a silent fallback (CB 57).
+/// `--asm-opt=off|roundtrip|basic` / `--asm-opt off|roundtrip|basic`. A bare
+/// `--asm-opt` or an unknown spelling is an error, never a silent fallback
+/// (CB 57, SEG70).
 pub fn consumeAsmOptOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
     if (std.mem.startsWith(u8, arg, "--asm-opt=")) {
         options.asm_opt = try parseAsmOptValue(arg["--asm-opt=".len..]);

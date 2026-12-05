@@ -34,6 +34,12 @@ const Func = struct {
     /// known until run time (e.g. sa_std/core/slice/sort.sa:7 `elem_size`).
     dyn_stack: std.StringHashMap([]const u8),
     var_width: std.StringHashMap([]const u8),
+    /// SEG70: reservation size of each var, needed to keep slot reuse
+    /// size-compatible (stack_alloc arrays are never shared with scalars).
+    var_sizes: std.StringHashMap(i64),
+    /// SEG70: true when a var is written but never read; only then can the
+    /// buffered pass have a dead frame slot to drop.
+    has_write_only: bool = false,
     next_offset: i64,
 
     fn slotOffset(self: *Func, name: []const u8) i64 {
@@ -46,6 +52,7 @@ const Func = struct {
         // (stack arrays) must stay inside the frame, below %rbp.
         self.next_offset -= std.mem.alignForward(i64, size, 8);
         try self.var_offsets.put(name, self.next_offset);
+        try self.var_sizes.put(name, size);
         return self.next_offset;
     }
 };
@@ -715,6 +722,137 @@ fn declLabel(allocator: std.mem.Allocator, name: []const u8, seq: usize) ![]cons
     return try std.fmt.allocPrint(allocator, "sa_test_{d}_{s}", .{ seq, out.items });
 }
 
+/// SEG70: collect the identifiers mentioned on one source line. Tokenising
+/// once per line keeps the liveness pass linear in the source size instead of
+/// O(vars x lines). `%`/`$` are part of an identifier here (macro params).
+fn lineTokens(line: []const u8, out: *std.array_list.Managed([]const u8)) !void {
+    out.clearRetainingCapacity();
+    var i: usize = 0;
+    while (i < line.len) {
+        if (isIdentChar(line[i])) {
+            const start = i;
+            i += 1;
+            while (i < line.len and isIdentChar(line[i])) i += 1;
+            try out.append(line[start..i]);
+        } else i += 1;
+    }
+}
+
+/// SEG70: liveness-based stack-slot reuse, done in the emitter because only
+/// the emitter knows the source-level variables behind an offset (the seg-57
+/// peephole sees GNU-as text and cannot distinguish a dead scalar slot from a
+/// stack array or an aliased address).
+///
+/// The live interval of a variable is the span between its first and last
+/// appearance in the function body. Using *appearances* rather than a precise
+/// def/use CFG is deliberately conservative: any branch or back edge that
+/// could read a variable leaves a mention inside the span, so a recycled slot
+/// is never handed to a variable whose predecessor might still be read.
+/// Variables whose address is taken are pinned for the whole function.
+fn reuseSlots(func: *Func) !void {
+    const allocator = func.var_offsets.allocator;
+    var tokens = std.array_list.Managed([]const u8).init(allocator);
+    defer tokens.deinit();
+    const Seen = struct { first: usize, last: usize, pinned: bool = false };
+    var seen = std.StringHashMap(Seen).init(allocator);
+    defer seen.deinit();
+
+    // Parameters are spilled by the prologue before the first body line,
+    // so their live interval starts at function entry even if the body
+    // mentions them only later. Otherwise a short-lived local could reuse
+    // (and clobber) a parameter slot before its first body read.
+    for (func.params.items) |p| try seen.put(p, .{ .first = 0, .last = 0, .pinned = false });
+
+    for (func.body.items, 0..) |raw, idx| {
+        const line = stripComment(raw);
+        try lineTokens(line, &tokens);
+        for (tokens.items) |tok| {
+            if (!func.var_offsets.contains(tok)) continue;
+            const gop = try seen.getOrPut(tok);
+            if (!gop.found_existing) gop.value_ptr.* = .{ .first = idx, .last = idx };
+            gop.value_ptr.last = idx;
+        }
+        // `&v` (and `&mut v`) leaks the frame address; v's slot must stay put.
+        var k: usize = 0;
+        while (k < line.len) : (k += 1) {
+            if (line[k] != '&') continue;
+            var j = k + 1;
+            while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+            if (j + 4 <= line.len and std.mem.startsWith(u8, line[j..], "mut ")) j += 4;
+            const start = j;
+            while (j < line.len and isIdentChar(line[j])) j += 1;
+            if (j > start) {
+                if (seen.getPtr(line[start..j])) |s| s.pinned = true;
+            }
+        }
+    }
+
+    func.has_write_only = false;
+    var wsit = seen.iterator();
+    while (wsit.next()) |e| {
+        if (e.value_ptr.first == e.value_ptr.last and func.var_offsets.contains(e.key_ptr.*)) {
+            func.has_write_only = true;
+            break;
+        }
+    }
+
+    const Span = struct {
+        name: []const u8,
+        first_idx: usize,
+        last_idx: usize,
+        off: i64,
+        size: i64,
+        pinned: bool,
+    };
+    var spans = std.array_list.Managed(Span).init(allocator);
+    defer spans.deinit();
+    var sit = seen.iterator();
+    while (sit.next()) |e| {
+        const name = e.key_ptr.*;
+        try spans.append(.{
+            .name = name,
+            .first_idx = e.value_ptr.first,
+            .last_idx = e.value_ptr.last,
+            .off = func.var_offsets.get(name) orelse continue,
+            .size = func.var_sizes.get(name) orelse 8,
+            .pinned = e.value_ptr.pinned,
+        });
+    }
+    const SpanLess = struct {
+        fn lessThan(_: void, a: Span, b: Span) bool {
+            if (a.first_idx != b.first_idx) return a.first_idx < b.first_idx;
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    };
+    std.mem.sort(Span, spans.items, {}, SpanLess.lessThan);
+
+    const Slot = struct { off: i64, last_idx: usize, size: i64 };
+    var free_slots = std.array_list.Managed(Slot).init(allocator);
+    defer free_slots.deinit();
+    for (spans.items) |sp| {
+        // Pinned vars keep their original slot and never donate it.
+        if (sp.pinned) continue;
+        var chosen: ?usize = null;
+        for (free_slots.items, 0..) |s, idx| {
+            if (s.size == sp.size and s.last_idx < sp.first_idx) {
+                chosen = idx;
+                break;
+            }
+        }
+        if (chosen) |idx| {
+            try func.var_offsets.put(sp.name, free_slots.items[idx].off);
+            free_slots.items[idx].last_idx = sp.last_idx;
+        } else {
+            try free_slots.append(.{ .off = sp.off, .last_idx = sp.last_idx, .size = sp.size });
+        }
+    }
+    // Frame size follows the lowest offset actually still in use.
+    var min_off: i64 = 0;
+    var final_it = func.var_offsets.iterator();
+    while (final_it.next()) |e| min_off = @min(min_off, e.value_ptr.*);
+    func.next_offset = min_off;
+}
+
 fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
     var funcs = std.array_list.Managed(Func).init(allocator);
     var current: ?Func = null;
@@ -774,6 +912,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .heap_vars = std.StringHashMap(void).init(allocator),
                 .dyn_stack = std.StringHashMap([]const u8).init(allocator),
                 .var_width = std.StringHashMap([]const u8).init(allocator),
+                .var_sizes = std.StringHashMap(i64).init(allocator),
                 .next_offset = 0,
             };
             for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
@@ -786,6 +925,8 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         }
     }
     if (current) |f| try funcs.append(f);
+    if (opt_config.emitter_roundtrip)
+        for (funcs.items) |*f| try reuseSlots(f);
     return funcs;
 }
 
@@ -1391,7 +1532,200 @@ fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text
     if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
 }
 
+/// SEG70 (emitter proper): drop stores to frame slots that are never read
+/// anywhere in the function. This is the store half of the round-trip; the
+/// load half is handled by the seg-57 peephole. Deciding here (on the emitted
+/// GNU-as text, but scoped to one function and with the emitter's knowledge of
+/// `N(%rbp)` addressing) is safe because:
+///   * any `leaq N(%rbp)` / `cmpq ..., N(%rbp)` / load counts as a read, so an
+///     address-taken or aliased slot is never classified dead;
+///   * a store is only dropped when its whole line has exactly one memory
+///     operand and that operand is the store destination;
+///   * liveness is function-wide, so a loop back edge that reads the slot
+///     keeps it alive.
+fn deadStoreOffset(operand: []const u8) ?[]const u8 {
+    const open = std.mem.indexOfScalar(u8, operand, '(') orelse return null;
+    if (!std.mem.eql(u8, std.mem.trim(u8, operand[open..], " \t"), "(%rbp)")) return null;
+    const num = std.mem.trim(u8, operand[0..open], " \t");
+    return if (num.len == 0) "0" else num;
+}
+
+fn isMovStoreMnemonic(mnem: []const u8) bool {
+    return std.mem.eql(u8, mnem, "movq") or std.mem.eql(u8, mnem, "movb") or
+        std.mem.eql(u8, mnem, "movl") or std.mem.eql(u8, mnem, "movw");
+}
+
+fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []const u8, has_write_only: bool) !void {
+    // bit 1 = read as source/address, bit 2 = written as store destination
+    var mem_flags = std.StringHashMap(u8).init(allocator);
+    defer mem_flags.deinit();
+    // A `leaq N(%rbp), %reg` hands the frame address to a pointer that can
+    // read/write neighbouring offsets (output buffers, stack arrays, `&v`).
+    // Literal-offset reads cannot see those aliases, so when any frame
+    // address is taken we disable dropping entirely for this function.
+    var frame_address_taken = false;
+
+    // First pass: which offsets are ever observed as a source/address?
+    // Skipped for functions with no write-only variable: there is no dead
+    // store to find, but the load-forwarding rules below still apply.
+    var pos: usize = 0;
+    if (has_write_only) {
+        while (pos < text.len) {
+            const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
+            const line = std.mem.trimStart(u8, text[pos..nl], " \t");
+            if (line.len != 0 and line[0] != '.' and line[0] != '#') {
+                const sp = std.mem.indexOfAny(u8, line, " \t");
+                if (sp) |s| {
+                    const mnem = line[0..s];
+                    if (std.mem.eql(u8, mnem, "leaq")) {
+                        const a = std.mem.trim(u8, line[s..], " \t\n");
+                        if (deadStoreOffset(a) != null or std.mem.indexOf(u8, a, "(%rbp)") != null)
+                            frame_address_taken = true;
+                    }
+                    const args = std.mem.trim(u8, line[s..], " \t\n");
+                    var ops: [4][]const u8 = undefined;
+                    var nops: usize = 0;
+                    var ai = std.mem.splitScalar(u8, args, ',');
+                    while (ai.next()) |raw_op| {
+                        if (nops >= ops.len) break;
+                        ops[nops] = std.mem.trim(u8, raw_op, " \t");
+                        nops += 1;
+                    }
+                    if (isMovStoreMnemonic(mnem) and nops == 2) {
+                        if (deadStoreOffset(ops[0])) |off| {
+                            const gop = try mem_flags.getOrPut(off);
+                            if (!gop.found_existing) gop.value_ptr.* = 0;
+                            gop.value_ptr.* |= 1;
+                        }
+                        if (deadStoreOffset(ops[1])) |off| {
+                            const gop = try mem_flags.getOrPut(off);
+                            if (!gop.found_existing) gop.value_ptr.* = 0;
+                            gop.value_ptr.* |= 2;
+                        }
+                    } else {
+                        for (ops[0..nops]) |op| {
+                            if (deadStoreOffset(op)) |off| {
+                                const gop = try mem_flags.getOrPut(off);
+                                if (!gop.found_existing) gop.value_ptr.* = 0;
+                                gop.value_ptr.* |= 1;
+                            }
+                        }
+                    }
+                }
+            }
+            pos = if (nl < text.len) nl + 1 else text.len;
+        }
+    }
+    const allow_drop = has_write_only and !frame_address_taken;
+    pos = 0;
+
+    // Second pass: drop write-only stores and apply the seg-57 store→load /
+    // redundant-reload rules with one-line lookahead. We call the peephole's
+    // rule parsers directly (they are the right *semantic* layer) but do it
+    // inside the buffered per-function pass: a streaming writer filter costs
+    // ~7% compile time on the 83 KB JSON drivers, over the 5% budget.
+    var known_mem: ?[]const u8 = null;
+    var held: ?[]const u8 = null;
+    var rewrite: [256]u8 = undefined;
+    pos = 0;
+    while (pos < text.len) {
+        const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
+        const line = text[pos..nl];
+        var drop = false;
+        const t = std.mem.trimStart(u8, line, " \t");
+        if (t.len != 0 and t[0] != '.' and t[0] != '#') {
+            const sp = std.mem.indexOfAny(u8, t, " \t");
+            if (sp) |s| {
+                const mnem = t[0..s];
+                const args = std.mem.trim(u8, t[s..], " \t\n");
+                var ops: [4][]const u8 = undefined;
+                var nops: usize = 0;
+                var ai = std.mem.splitScalar(u8, args, ',');
+                while (ai.next()) |raw_op| {
+                    if (nops >= ops.len) break;
+                    ops[nops] = std.mem.trim(u8, raw_op, " \t");
+                    nops += 1;
+                }
+                if (isMovStoreMnemonic(mnem) and nops == 2) {
+                    if (deadStoreOffset(ops[0]) == null) {
+                        if (deadStoreOffset(ops[1])) |off| {
+                            if (allow_drop and (mem_flags.get(off) orelse 0) == 2) drop = true;
+                        }
+                    }
+                }
+            }
+        }
+        if (drop) {
+            pos = if (nl < text.len) nl + 1 else text.len;
+            continue;
+        }
+        if (held) |h| {
+            var forwarded = false;
+            var dropped_load = false;
+            if (peephole.parseMovRegToMem(h)) |st| {
+                if (peephole.parseMovMemToReg(line)) |ld| {
+                    if (std.mem.eql(u8, st.mem, ld.mem)) {
+                        try emitHeldLine(writer, h, &known_mem);
+                        try writer.writeAll("\n");
+                        if (std.mem.eql(u8, st.reg, ld.reg)) {
+                            dropped_load = true; // value already in that reg
+                        } else {
+                            held = std.fmt.bufPrint(&rewrite, "    movq {s}, {s}", .{ st.reg, ld.reg }) catch h;
+                            forwarded = true;
+                        }
+                    }
+                }
+            }
+            if (!forwarded and !dropped_load) {
+                try emitHeldLine(writer, h, &known_mem);
+                try writer.writeAll("\n");
+                held = line;
+            } else if (dropped_load) {
+                held = null;
+            }
+            // forwarded: `held` already holds the rewritten current line.
+        } else {
+            held = line;
+        }
+        pos = if (nl < text.len) nl + 1 else text.len;
+    }
+    if (held) |h| {
+        try emitHeldLine(writer, h, &known_mem);
+        try writer.writeAll("\n");
+    }
+}
+
+/// SEG70: one emitted line of the redundant-reload rule, shared with the
+/// buffered function pass. `known_mem` names the slot whose value is live in
+/// %rax. Kept conservative exactly like the seg-57 peephole: only cmpq/testq
+/// preserve the fact.
+fn emitHeldLine(writer: *std.Io.Writer, line: []const u8, known_mem: *?[]const u8) !void {
+    if (peephole.parseMovMemToReg(line)) |ld| {
+        if (std.mem.eql(u8, ld.reg, "%rax")) {
+            if (known_mem.*) |m| {
+                if (std.mem.eql(u8, m, ld.mem)) return;
+            }
+            known_mem.* = ld.mem;
+            try writer.writeAll(line);
+            return;
+        }
+    }
+    if (!peephole.preservesRaxAndMem(line)) known_mem.* = null;
+    try writer.writeAll(line);
+}
+
 fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
+    if (!opt_config.emitter_roundtrip) {
+        try emitFunctionBody(writer, func);
+        return;
+    }
+    var aw: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
+    defer aw.deinit();
+    try emitFunctionBody(&aw.writer, func);
+    try dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func.has_write_only);
+}
+
+fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
     try encoder.label(writer, func.name);
     try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
     // Callee side of the SysV 7+ argument rule: on entry the stack args are
@@ -2305,6 +2639,7 @@ pub fn emitSourceWithOpts(
         .dead_jmp = opts.enabled and opts.dead_jmp,
         .reload = opts.enabled and opts.reload,
         .const_fold = opts.enabled and opts.const_fold,
+        .emitter_roundtrip = opts.emitter_roundtrip,
     };
     if (!opts.enabled) {
         try emitSourceInner(allocator, source, writer, emit_start, null);
