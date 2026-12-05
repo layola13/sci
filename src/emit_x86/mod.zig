@@ -1420,6 +1420,10 @@ const ptr_returning_calls = [_][]const u8{
     "sa_btree_set_split_off",
     "sa_btree_set_symmetric_difference",
     "sa_btree_set_union",
+    // sa_std/fmt/fmt.sai declares `-> &ptr`; without this the owned
+    // buffer pointer is treated as a plain u64, so `&buf` for a later
+    // sa_print_bytes passes the frame slot address instead of the bytes.
+    "sa_fmt_buffer_data",
     "sa_growvec_extend_from_slice",
     "sa_growvec_new",
     "sa_growvec_push",

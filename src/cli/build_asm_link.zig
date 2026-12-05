@@ -159,6 +159,79 @@ const runtime_stub =
     \\    xorl %eax, %eax
     \\    ret
     \\
+    \\// seg-72: formatting host symbols for the asm route. The LLVM route
+    \\// resolves these from libsa_std.a (src/runtime/sa_std/fmt.zig); the
+    \\// embedded asm runtime is self-contained and needs its own copy. One
+    \\// static buffer is enough for the single owned handle a fmt call
+    \\// produces: sa_fmt_i64 writes decimal digits backwards into it and
+    \\// returns handle 1, data/len read back the same bytes, free releases
+    \\// the static handle.
+    \\.section .bss
+    \\.align 8
+    \\__sa_fmt_buf: .zero 64
+    \\
+    \\.section .data
+    \\.align 8
+    \\__sa_fmt_len: .quad 0
+    \\.text
+    \\.global sa_fmt_i64
+    \\sa_fmt_i64:
+    \\    testq %rsi, %rsi
+    \\    jnz .Lsa_fmt_base_ok
+    \\    movq $10, %rsi
+    \\.Lsa_fmt_base_ok:
+    \\    movq %rdi, %rax
+    \\    xorl %r11d, %r11d
+    \\    testq %rax, %rax
+    \\    jns .Lsa_fmt_digits
+    \\    negq %rax
+    \\    movl $1, %r11d
+    \\.Lsa_fmt_digits:
+    \\    leaq __sa_fmt_buf+63(%rip), %r8
+    \\    xorl %r10d, %r10d
+    \\.Lsa_fmt_loop:
+    \\    xorl %edx, %edx
+    \\    divq %rsi
+    \\    addl $48, %edx
+    \\    movb %dl, (%r8)
+    \\    decq %r8
+    \\    incq %r10
+    \\    testq %rax, %rax
+    \\    jnz .Lsa_fmt_loop
+    \\    testl %r11d, %r11d
+    \\    jz .Lsa_fmt_done
+    \\    decq %r8
+    \\    movb $45, (%r8)
+    \\    incq %r10
+    \\.Lsa_fmt_done:
+    \\    incq %r8
+    \\    movq %r10, __sa_fmt_len(%rip)
+    \\    movq $1, %rax
+    \\    ret
+    \\.global sa_fmt_buffer_data
+    \\sa_fmt_buffer_data:
+    \\    cmpq $1, %rdi
+    \\    jne .Lsa_fmt_data_bad
+    \\    leaq __sa_fmt_buf+64(%rip), %rax
+    \\    subq __sa_fmt_len(%rip), %rax
+    \\    ret
+    \\.Lsa_fmt_data_bad:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global sa_fmt_buffer_len
+    \\sa_fmt_buffer_len:
+    \\    cmpq $1, %rdi
+    \\    jne .Lsa_fmt_len_bad
+    \\    movq __sa_fmt_len(%rip), %rax
+    \\    ret
+    \\.Lsa_fmt_len_bad:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global sa_fmt_buffer_free
+    \\sa_fmt_buffer_free:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\
     \\.section .note.GNU-stack,"",@progbits
     \\
 ;
