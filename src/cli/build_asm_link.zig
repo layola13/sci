@@ -118,10 +118,9 @@ fn envOr(allocator: std.mem.Allocator, key: []const u8, fallback: []const u8) []
 }
 
 fn libgccPath(allocator: std.mem.Allocator) ?[]const u8 {
-    if (envOr(allocator, "SA_ASM_LIBGCC", "")) |p| {
-        if (p.len > 0) return p;
-        allocator.free(p);
-    }
+    const p = envOr(allocator, "SA_ASM_LIBGCC", "");
+    if (p.len > 0) return p;
+    allocator.free(p);
     // Same discovery as link_model.py:find_libgcc (highest version wins).
     const gcc_root = "/usr/lib/gcc/x86_64-linux-gnu";
     var dir = sio.cwd().openDir(gcc_root, .{ .iterate = true }) catch return null;
@@ -232,9 +231,8 @@ fn linkSystem(
     try argv.append(entry_o);
     try argv.append(runtime_o);
     try argv.append(asm_o);
-    if (envOr(allocator, "SA_ASM_STD_ARCHIVE", "")) |archive| {
-        if (archive.len > 0) try argv.append(archive);
-    }
+    const archive = envOr(allocator, "SA_ASM_STD_ARCHIVE", "");
+    if (archive.len > 0) try argv.append(archive);
     try argv.append("-lc");
     if (libgccPath(allocator)) |libgcc| try argv.append(libgcc);
     const result = driver.runProcess(allocator, argv.items) catch |err| {
@@ -258,9 +256,8 @@ fn linkZigcc(
 ) !bool {
     var extra = std.array_list.Managed([]const u8).init(allocator);
     defer extra.deinit();
-    if (envOr(allocator, "SA_ASM_STD_ARCHIVE", "")) |archive| {
-        if (archive.len > 0) try extra.append(archive);
-    }
+    const archive = envOr(allocator, "SA_ASM_STD_ARCHIVE", "");
+    if (archive.len > 0) try extra.append(archive);
 
     // One zig cc invocation assembles all three .s inputs and links them.
     // argv construction lives in src/driver/zigcc.zig, not here.
