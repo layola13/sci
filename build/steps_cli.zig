@@ -6,6 +6,59 @@ const addLlvmcSupportToModule = @import("llvm.zig").addLlvmcSupportToModule;
 const linkLLVMToCompile = @import("llvm.zig").linkLLVMToCompile;
 const installLlvmCDll = @import("llvm.zig").installLlvmCDll;
 
+/// Find an objcopy that can actually localize globals in a wasm object.
+///
+/// Accepting --keep-global-symbols in --help is not enough: LLVM's objcopy
+/// only implements section operations for wasm objects (it rejects symbol
+/// flags with "only flags for section dumping, removal, and addition are
+/// supported"), and GNU objcopy cannot read wasm at all. Probe the real
+/// operation on a throwaway wasm object so the answer depends only on tool
+/// capability, never on the machine or on a version-number guess.
+fn findWasmLocalizingObjcopy(b: *std.Build) ?[]const u8 {
+    const io = b.graph.io;
+    const tmp_dir = b.graph.environ_map.get("TMPDIR") orelse "/tmp";
+    const stamp = std.Io.Clock.real.now(io).nanoseconds;
+    const base = b.fmt("{s}/sa-std-objcopy-probe-{d}", .{ tmp_dir, stamp });
+    const src_path = b.fmt("{s}.c", .{base});
+    const keeps_path = b.fmt("{s}.txt", .{base});
+    const obj_path = b.fmt("{s}.o", .{base});
+    const out_path = b.fmt("{s}.out.o", .{base});
+    defer {
+        std.Io.Dir.cwd().deleteFile(io, src_path) catch {};
+        std.Io.Dir.cwd().deleteFile(io, keeps_path) catch {};
+        std.Io.Dir.cwd().deleteFile(io, obj_path) catch {};
+        std.Io.Dir.cwd().deleteFile(io, out_path) catch {};
+    }
+
+    std.Io.Dir.writeFile(.cwd(), io, .{ .sub_path = src_path, .data =
+        \\int sa_std_objcopy_probe_global = 1;
+        \\static int sa_std_objcopy_probe_local = 2;
+        \\int sa_std_objcopy_probe_use(void) { return sa_std_objcopy_probe_global + sa_std_objcopy_probe_local; }
+        \\
+    }) catch return null;
+    std.Io.Dir.writeFile(.cwd(), io, .{ .sub_path = keeps_path, .data = "sa_std_objcopy_probe_global\n" }) catch return null;
+
+    // Use the same cross toolchain as the build; a probe object built by a
+    // different compiler would not prove anything about this build.
+    switch (b.runFallible(&.{ b.graph.zig_exe, "cc", "-target", "wasm32-wasi", "-c", src_path, "-o", obj_path }, .{ .stderr_behavior = .ignore })) {
+        .success => {},
+        else => return null,
+    }
+
+    const candidates = [_][]const u8{
+        "llvm-objcopy", "llvm-objcopy-18", "llvm-objcopy-17",
+        "llvm-objcopy-16", "llvm-objcopy-15", "llvm-objcopy-14",
+    };
+    for (candidates) |name| {
+        const prog = b.findProgram(.{ .names = &.{name} }) orelse continue;
+        switch (b.runFallible(&.{ prog, "--keep-global-symbols", keeps_path, obj_path, out_path }, .{ .stderr_behavior = .ignore })) {
+            .success => return prog,
+            else => {},
+        }
+    }
+    return null;
+}
+
 /// build.zig lines 348-580.
 pub fn buildCli(ctx: *BuildCtx) void {
     const b = ctx.b;
@@ -234,14 +287,16 @@ pub fn buildCli(ctx: *BuildCtx) void {
         const keeps_wf = b.addWriteFiles();
         const keeps_file = keeps_wf.add("growvec_keeps.txt", keeps_buf.items);
         const is_wasm_unit = target.result.cpu.arch == .wasm32;
-        // GNU objcopy cannot process wasm objects; LLVM objcopy can.
-        // A wasm unit built without llvm-objcopy keeps the raw object
-        // (the pre-fix behaviour for that target) and says so in the
-        // build output; native units require an objcopy -- a build
-        // that silently shipped the unlocalized member would recreate
-        // the duplicate-symbol defect, so absence is a loud failure.
+        // GNU objcopy cannot process wasm objects; even LLVM objcopy only
+        // implements section operations there and rejects symbol flags.
+        // So for wasm, select an objcopy by probing the actual operation
+        // (findWasmLocalizingObjcopy), and when none can do it keep the raw
+        // object -- the pre-fix behaviour for that target -- with a loud
+        // message. Native units require an objcopy: a build that silently
+        // shipped the unlocalized member would recreate the duplicate-
+        // symbol defect, so absence is a loud failure there.
         const objcopy_prog: ?[]const u8 = if (is_wasm_unit)
-            b.findProgram(.{ .names = &.{"llvm-objcopy"} })
+            findWasmLocalizingObjcopy(b)
         else
             b.findProgram(.{ .names = &.{ "llvm-objcopy", "objcopy" } });
         if (objcopy_prog) |prog| {
@@ -252,7 +307,7 @@ pub fn buildCli(ctx: *BuildCtx) void {
             const localized_obj = localize.addOutputFileArg("sa_growvec_unit.o");
             sa_std_static.root_module.addObjectFile(localized_obj);
         } else if (is_wasm_unit) {
-            std.debug.print("sa-std-static: llvm-objcopy not found; wasm GrowVec unit archived unlocalized (non-surface globals retained)\n", .{});
+            std.debug.print("sa-std-static: no objcopy can localize globals in a wasm object; wasm GrowVec unit archived unlocalized (non-surface globals retained)\n", .{});
             sa_std_static.root_module.addObjectFile(growvec_obj);
         } else {
             std.debug.panic("sa-std-static: an objcopy (llvm-objcopy or objcopy) is required to localize the GrowVec archive unit", .{});
