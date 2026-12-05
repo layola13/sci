@@ -26,6 +26,8 @@ const Func = struct {
     rmw_seq: usize = 0,
     ui_seq: usize = 0,
     mmv_seq: usize = 0,
+    /// SEG-78: distinct label stem per lowered PTR_SCAN_U8 call site.
+    scan_seq: usize = 0,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -663,7 +665,9 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
         const ptr_builtin = std.mem.startsWith(u8, dest, "PTR_WRITE_U64 ") or
             std.mem.startsWith(u8, dest, "PTR_READ_U64 ") or
             std.mem.startsWith(u8, dest, "PTR_BYTE_ADD ") or
-            std.mem.startsWith(u8, dest, "PTR_BYTE_AT ");
+            std.mem.startsWith(u8, dest, "PTR_BYTE_AT ") or
+            std.mem.startsWith(u8, dest, "PTR_SCAN_U8 ") or
+            std.mem.startsWith(u8, dest, "PTR_SCAN_U8_PAIR ");
         if (ptr_builtin) {
             const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
             const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
@@ -1836,6 +1840,155 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
             try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
             try writer.writeAll("    addq %rax, %r10\n    movzbl 0(%r10), %eax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        // SEG-78: `PTR_SCAN_U8 <out>, <ptr>, <byte>, <n>` is the asm fast
+        // face of the closed pointer-builtin set. It returns the index of
+        // the first <byte> in <ptr>[0..<n>], or <n> when absent, so it is a
+        // drop-in memchr/scan_u8. The SLA SWAR scan loop costs a store and
+        // a load for every one of its word temporaries on this unoptimising
+        // emitter; this lowers one call to a register-only SSE2 loop.
+        //
+        // The fast path is pcmpeqb/pmovmskb, not `repne scasb`: a same-host
+        // microbench (tmp_seg78/scan_micro.sa, 2M scans of 32 bytes) put
+        // repne at 401 ms versus 80 ms for a plain scalar loop (5x slower
+        // on this Skylake Xeon, where SCAS lacks the ERMSB fast path). The
+        // vector loop does 16 bytes per iteration and a scalar tail for
+        // the remainder, so it beats both without changing the contract.
+        // Scratch: rdi=current ptr, r8=base, rcx=remaining, r10=n,
+        // r9=needle byte, rax=mask/lane/result, xmm0/xmm1 compare.
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_SCAN_U8 ")) {
+            const args = try splitOperandList(line["EXPAND PTR_SCAN_U8 ".len..], func.var_offsets.allocator);
+            if (args.items.len < 4) return error.BadOp;
+            const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scan_{d}", .{ func.name, func.scan_seq });
+            func.scan_seq += 1;
+            const vec32_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec32", .{suffix});
+            const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
+            const tail_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail_hit", .{suffix});
+            const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
+            const hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit", .{suffix});
+            const index_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_index", .{suffix});
+            const miss_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_miss", .{suffix});
+            const end_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_end", .{suffix});
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rdi");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try evalOperand(writer, func, parseOperand(args.items[3]), "r10");
+            try writer.writeAll("    movq %r10, %rcx\n    movq %rdi, %r8\n    movq %rax, %r9\n");
+            try encoder.line(writer, "    testq %rcx, %rcx\n    jz {s}", .{miss_label});
+            // Broadcast the byte into all 16 lanes of xmm1.
+            try writer.writeAll("    movd %eax, %xmm1\n    punpcklbw %xmm1, %xmm1\n");
+            try writer.writeAll("    punpcklwd %xmm1, %xmm1\n    punpckldq %xmm1, %xmm1\n    punpcklqdq %xmm1, %xmm1\n");
+            try writer.writeAll("    vpbroadcastb %r9d, %ymm1\n");
+            try encoder.label(writer, vec32_label);
+            try writer.writeAll("    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try writer.writeAll("    vmovdqu (%rdi), %ymm0\n    vpcmpeqb %ymm1, %ymm0, %ymm0\n");
+            try writer.writeAll("    vpmovmskb %ymm0, %eax\n    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try writer.writeAll("    addq $32, %rdi\n    subq $32, %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{vec32_label});
+            try encoder.label(writer, vec_label);
+            try writer.writeAll("    cmpq $16, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{tail_label});
+            try writer.writeAll("    movdqu (%rdi), %xmm0\n    pcmpeqb %xmm1, %xmm0\n");
+            try writer.writeAll("    pmovmskb %xmm0, %eax\n    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{vec_label});
+            try encoder.label(writer, tail_label);
+            try writer.writeAll("    testq %rcx, %rcx\n");
+            try encoder.line(writer, "    jz {s}", .{miss_label});
+            try writer.writeAll("    cmpb %r9b, (%rdi)\n");
+            try encoder.line(writer, "    je {s}", .{tail_hit_label});
+            try writer.writeAll("    incq %rdi\n    decq %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{tail_label});
+            try encoder.label(writer, tail_hit_label);
+            try writer.writeAll("    xorl %eax, %eax\n");
+            try encoder.line(writer, "    jmp {s}", .{index_label});
+            try encoder.label(writer, hit_label);
+            try writer.writeAll("    bsfl %eax, %eax\n");
+            try encoder.label(writer, index_label);
+            try writer.writeAll("    movq %rdi, %rdx\n    subq %r8, %rdx\n    addq %rax, %rdx\n    movq %rdx, %rax\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
+            try encoder.label(writer, miss_label);
+            // Miss (including n == 0): return n, unchanged.
+            try writer.writeAll("    movq %r10, %rax\n");
+            try writer.writeAll("    vzeroupper\n");
+            try encoder.label(writer, end_label);
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        // SEG-78: two-byte sibling of PTR_SCAN_U8. The JSON string scan
+        // needs the first quote OR backslash; doing it in one vector pass
+        // halves the scan work versus two single-byte calls. Scratch adds
+        // r10=second byte, r11=n, xmm2/xmm3 for the second compare.
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_SCAN_U8_PAIR ")) {
+            const args = try splitOperandList(line["EXPAND PTR_SCAN_U8_PAIR ".len..], func.var_offsets.allocator);
+            if (args.items.len < 5) return error.BadOp;
+            const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scanpair_{d}", .{ func.name, func.scan_seq });
+            func.scan_seq += 1;
+            const vec32_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec32", .{suffix});
+            const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
+            const tail_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail_hit", .{suffix});
+            const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
+            const hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit", .{suffix});
+            const index_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_index", .{suffix});
+            const miss_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_miss", .{suffix});
+            const end_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_end", .{suffix});
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rdi");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    movq %rax, %r9\n");
+            try evalOperand(writer, func, parseOperand(args.items[3]), "rax");
+            try writer.writeAll("    movq %rax, %r10\n");
+            try evalOperand(writer, func, parseOperand(args.items[4]), "r11");
+            try writer.writeAll("    movq %rdi, %r8\n    movq %r11, %rcx\n");
+            try encoder.line(writer, "    testq %rcx, %rcx\n    jz {s}", .{miss_label});
+            // Broadcast both needle bytes into xmm1/xmm2.
+            try writer.writeAll("    movd %r9d, %xmm1\n    punpcklbw %xmm1, %xmm1\n");
+            try writer.writeAll("    punpcklwd %xmm1, %xmm1\n    punpckldq %xmm1, %xmm1\n    punpcklqdq %xmm1, %xmm1\n");
+            try writer.writeAll("    movd %r10d, %xmm2\n    punpcklbw %xmm2, %xmm2\n");
+            try writer.writeAll("    punpcklwd %xmm2, %xmm2\n    punpckldq %xmm2, %xmm2\n    punpcklqdq %xmm2, %xmm2\n");
+            try writer.writeAll("    vpbroadcastb %r9d, %ymm1\n    vpbroadcastb %r10d, %ymm2\n");
+            try encoder.label(writer, vec32_label);
+            try writer.writeAll("    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try writer.writeAll("    vmovdqu (%rdi), %ymm0\n    vmovdqa %ymm0, %ymm3\n");
+            try writer.writeAll("    vpcmpeqb %ymm1, %ymm0, %ymm0\n    vpcmpeqb %ymm2, %ymm3, %ymm3\n");
+            try writer.writeAll("    vpor %ymm3, %ymm0, %ymm0\n    vpmovmskb %ymm0, %eax\n    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try writer.writeAll("    addq $32, %rdi\n    subq $32, %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{vec32_label});
+            try encoder.label(writer, vec_label);
+            try writer.writeAll("    cmpq $16, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{tail_label});
+            try writer.writeAll("    movdqu (%rdi), %xmm0\n    movdqa %xmm0, %xmm3\n");
+            try writer.writeAll("    pcmpeqb %xmm1, %xmm0\n    pcmpeqb %xmm2, %xmm3\n");
+            try writer.writeAll("    por %xmm3, %xmm0\n    pmovmskb %xmm0, %eax\n    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{vec_label});
+            try encoder.label(writer, tail_label);
+            try writer.writeAll("    testq %rcx, %rcx\n");
+            try encoder.line(writer, "    jz {s}", .{miss_label});
+            try writer.writeAll("    cmpb %r9b, (%rdi)\n");
+            try encoder.line(writer, "    je {s}", .{tail_hit_label});
+            try writer.writeAll("    cmpb %r10b, (%rdi)\n");
+            try encoder.line(writer, "    je {s}", .{tail_hit_label});
+            try writer.writeAll("    incq %rdi\n    decq %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{tail_label});
+            try encoder.label(writer, tail_hit_label);
+            try writer.writeAll("    xorl %eax, %eax\n");
+            try encoder.line(writer, "    jmp {s}", .{index_label});
+            try encoder.label(writer, hit_label);
+            try writer.writeAll("    bsfl %eax, %eax\n");
+            try encoder.label(writer, index_label);
+            try writer.writeAll("    movq %rdi, %rdx\n    subq %r8, %rdx\n    addq %rax, %rdx\n    movq %rdx, %rax\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
+            try encoder.label(writer, miss_label);
+            try writer.writeAll("    movq %r11, %rax\n");
+            try writer.writeAll("    vzeroupper\n");
+            try encoder.label(writer, end_label);
             try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
             continue;
         }
@@ -3599,4 +3752,66 @@ test "emits InstKind.assign single-operand copies" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "emits PTR_SCAN_U8 builtin as a vector scan with per-site labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = add 0, 0
+        \\    n = add 0, 8
+        \\    c = add 0, 34
+        \\    out = add 0, 0
+        \\    EXPAND PTR_SCAN_U8 out, p, c, n
+        \\    EXPAND PTR_SCAN_U8 out, p, c, n
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    // The closed builtin set must lower to the register-only scan loop,
+    // not be silently skipped like an unexpanded macro (pre-SEG-78). The
+    // vector compare and lane mask are the fast path; per-site labels keep
+    // the two call sites independent.
+    try std.testing.expect(std.mem.indexOf(u8, out, "movdqu (%rdi), %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "pcmpeqb %xmm1, %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "pmovmskb %xmm0, %eax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scan_0_miss") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scan_1_miss") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scan_1_vec:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %r10, %rcx") != null);
+}
+
+test "emits PTR_SCAN_U8_PAIR builtin as one vector scan with per-site labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = add 0, 0
+        \\    n = add 0, 8
+        \\    a = add 0, 34
+        \\    b = add 0, 92
+        \\    out = add 0, 0
+        \\    EXPAND PTR_SCAN_U8_PAIR out, p, a, b, n
+        \\    EXPAND PTR_SCAN_U8_PAIR out, p, a, b, n
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "pcmpeqb %xmm1, %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "pcmpeqb %xmm2, %xmm3") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "por %xmm3, %xmm0") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpb %r10b, (%rdi)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scanpair_0_miss") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scanpair_1_miss") != null);
 }

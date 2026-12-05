@@ -270,6 +270,127 @@
     memmove %dst_ptr, %src_ptr, %n
 [END_MACRO]
 
+// First-byte scan (memchr / scan_u8 face of the pointer builtins).
+// %out_index = lowest i in [0, %byte_count) with byte at %ptr_reg+i ==
+// %byte_value, or %byte_count when absent. This body is the portable
+// scalar fallback: LLVM/JS/C and other backends expand it. The asm backend
+// intercepts EXPAND PTR_SCAN_U8 in its closed builtin set and lowers it to
+// a register-only SSE2 scan (SEG-78); the contract is identical.
+[MACRO] PTR_SCAN_U8 %out_index, %ptr_reg, %byte_value, %byte_count
+    __ptr_scan_u8_i_%out_index = 0
+    jmp L_PTR_SCAN_U8_HEAD_%out_index
+
+L_PTR_SCAN_U8_HEAD_%out_index:
+    __ptr_scan_u8_done_%out_index = eq __ptr_scan_u8_i_%out_index, %byte_count
+    br __ptr_scan_u8_done_%out_index -> L_PTR_SCAN_U8_MISS_%out_index, L_PTR_SCAN_U8_BODY_%out_index
+
+L_PTR_SCAN_U8_BODY_%out_index:
+    __ptr_scan_u8_ip_%out_index = ptr_add %ptr_reg, __ptr_scan_u8_i_%out_index
+    __ptr_scan_u8_byte_%out_index = load __ptr_scan_u8_ip_%out_index+0 as u8
+    __ptr_scan_u8_hit_%out_index = eq __ptr_scan_u8_byte_%out_index, %byte_value
+    br __ptr_scan_u8_hit_%out_index -> L_PTR_SCAN_U8_HIT_%out_index, L_PTR_SCAN_U8_NEXT_%out_index
+
+L_PTR_SCAN_U8_NEXT_%out_index:
+    __ptr_scan_u8_i_%out_index = add __ptr_scan_u8_i_%out_index, 1
+    !__ptr_scan_u8_hit_%out_index
+    !__ptr_scan_u8_byte_%out_index
+    !__ptr_scan_u8_ip_%out_index
+    !__ptr_scan_u8_done_%out_index
+    jmp L_PTR_SCAN_U8_HEAD_%out_index
+
+L_PTR_SCAN_U8_HIT_%out_index:
+    %out_index = add __ptr_scan_u8_i_%out_index, 0
+    !__ptr_scan_u8_hit_%out_index
+    !__ptr_scan_u8_byte_%out_index
+    !__ptr_scan_u8_ip_%out_index
+    !__ptr_scan_u8_done_%out_index
+    jmp L_PTR_SCAN_U8_END_%out_index
+
+L_PTR_SCAN_U8_MISS_%out_index:
+    %out_index = add %byte_count, 0
+    !__ptr_scan_u8_done_%out_index
+
+L_PTR_SCAN_U8_END_%out_index:
+[END_MACRO]
+
+// Two-byte scan: %out_index = lowest i in [0, %byte_count) whose byte is
+// either %byte_a or %byte_b, else %byte_count. The JSON string scanner uses
+// this to find a quote or a backslash in one pass. Portable scalar body as
+// above; the asm backend intercepts EXPAND PTR_SCAN_U8_PAIR with the same
+// vector loop, testing both broadcast bytes per 16-byte block.
+[MACRO] PTR_SCAN_U8_PAIR %out_index, %ptr_reg, %byte_a, %byte_b, %byte_count
+    // Portable word-at-a-time fallback. Eight bytes per load, zero-byte
+    // detection for both needles via the borrow trick, O(1) lane select.
+    // LLVM keeps the seg-65 SWAR speed; the asm backend intercepts the
+    // EXPAND line instead and lowers it to a vector scan.
+    __ps_pair_i_%out_index = 0
+    jmp L_PS_PAIR_HEAD_%out_index
+
+L_PS_PAIR_HEAD_%out_index:
+    __ps_pair_left_%out_index = sub %byte_count, __ps_pair_i_%out_index
+    __ps_pair_small_%out_index = ule __ps_pair_left_%out_index, 8
+    br __ps_pair_small_%out_index -> L_PS_PAIR_TAIL_%out_index, L_PS_PAIR_WORD_%out_index
+
+L_PS_PAIR_WORD_%out_index:
+    __ps_pair_addr_%out_index = ptr_add %ptr_reg, __ps_pair_i_%out_index
+    __ps_pair_w_%out_index = load __ps_pair_addr_%out_index+0 as u64
+    __ps_pair_ba_%out_index = mul %byte_a, 72340172838076673
+    __ps_pair_bb_%out_index = mul %byte_b, 72340172838076673
+    __ps_pair_xa_%out_index = xor __ps_pair_w_%out_index, __ps_pair_ba_%out_index
+    __ps_pair_xb_%out_index = xor __ps_pair_w_%out_index, __ps_pair_bb_%out_index
+    __ps_pair_za_%out_index = sub __ps_pair_xa_%out_index, 72340172838076673
+    __ps_pair_zb_%out_index = sub __ps_pair_xb_%out_index, 72340172838076673
+    __ps_pair_na_%out_index = xor __ps_pair_xa_%out_index, -1
+    __ps_pair_nb_%out_index = xor __ps_pair_xb_%out_index, -1
+    __ps_pair_ma_%out_index = and __ps_pair_za_%out_index, __ps_pair_na_%out_index
+    __ps_pair_mb_%out_index = and __ps_pair_zb_%out_index, __ps_pair_nb_%out_index
+    __ps_pair_ma_%out_index = and __ps_pair_ma_%out_index, 9259542123273814144
+    __ps_pair_mb_%out_index = and __ps_pair_mb_%out_index, 9259542123273814144
+    __ps_pair_m_%out_index = or __ps_pair_ma_%out_index, __ps_pair_mb_%out_index
+    __ps_pair_any_%out_index = ne __ps_pair_m_%out_index, 0
+    br __ps_pair_any_%out_index -> L_PS_PAIR_LANE_%out_index, L_PS_PAIR_ADV_%out_index
+
+L_PS_PAIR_LANE_%out_index:
+    __ps_pair_t_%out_index = sub __ps_pair_m_%out_index, 1
+    __ps_pair_t_%out_index = xor __ps_pair_m_%out_index, __ps_pair_t_%out_index
+    __ps_pair_t_%out_index = and __ps_pair_t_%out_index, 9259542123273814144
+    __ps_pair_t_%out_index = lshr __ps_pair_t_%out_index, 7
+    __ps_pair_p_%out_index = mul __ps_pair_t_%out_index, 72340172838076673
+    __ps_pair_lane_%out_index = lshr __ps_pair_p_%out_index, 56
+    __ps_pair_lane_%out_index = sub __ps_pair_lane_%out_index, 1
+    %out_index = add __ps_pair_i_%out_index, __ps_pair_lane_%out_index
+    jmp L_PS_PAIR_END_%out_index
+
+L_PS_PAIR_ADV_%out_index:
+    __ps_pair_i_%out_index = add __ps_pair_i_%out_index, 8
+    jmp L_PS_PAIR_HEAD_%out_index
+
+L_PS_PAIR_TAIL_%out_index:
+    __ps_pair_done_%out_index = eq __ps_pair_i_%out_index, %byte_count
+    br __ps_pair_done_%out_index -> L_PS_PAIR_MISS_%out_index, L_PS_PAIR_TBODY_%out_index
+
+L_PS_PAIR_TBODY_%out_index:
+    __ps_pair_ip_%out_index = ptr_add %ptr_reg, __ps_pair_i_%out_index
+    __ps_pair_byte_%out_index = load __ps_pair_ip_%out_index+0 as u8
+    __ps_pair_ha_%out_index = eq __ps_pair_byte_%out_index, %byte_a
+    __ps_pair_hb_%out_index = eq __ps_pair_byte_%out_index, %byte_b
+    __ps_pair_hit_%out_index = or __ps_pair_ha_%out_index, __ps_pair_hb_%out_index
+    br __ps_pair_hit_%out_index -> L_PS_PAIR_THIT_%out_index, L_PS_PAIR_TNEXT_%out_index
+
+L_PS_PAIR_TNEXT_%out_index:
+    __ps_pair_i_%out_index = add __ps_pair_i_%out_index, 1
+    jmp L_PS_PAIR_TAIL_%out_index
+
+L_PS_PAIR_THIT_%out_index:
+    %out_index = add __ps_pair_i_%out_index, 0
+    jmp L_PS_PAIR_END_%out_index
+
+L_PS_PAIR_MISS_%out_index:
+    %out_index = add %byte_count, 0
+
+L_PS_PAIR_END_%out_index:
+[END_MACRO]
+
 [MACRO] PTR_WRITE_UNALIGNED_U8 %ptr_reg, %value
     store %ptr_reg+0, %value as u8
 [END_MACRO]
