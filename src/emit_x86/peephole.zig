@@ -32,6 +32,9 @@ pub const Options = struct {
     reload: bool = true,
     /// Emit-time literal folding (consumed by emit_x86/mod.zig, not here).
     const_fold: bool = true,
+    /// SEG70: apply slot reuse + dead-store + load forwarding inside the
+    /// emitter's buffered per-function pass instead of this streaming filter.
+    emitter_roundtrip: bool = false,
 };
 
 const vtable: std.Io.Writer.VTable = .{ .drain = Filter.drain };
@@ -128,9 +131,15 @@ pub const Filter = struct {
         var start: usize = 0;
         for (bytes, 0..) |c, i| {
             if (c == '\n') {
-                try self.partial.appendSlice(bytes[start .. i + 1]);
-                try self.processLine(self.partial.items);
-                self.partial.clearRetainingCapacity();
+                if (self.partial.items.len == 0) {
+                    // SEG70: the common case is a whole line in this write.
+                    // Process it in place instead of copying through `partial`.
+                    try self.processLine(bytes[start .. i + 1]);
+                } else {
+                    try self.partial.appendSlice(bytes[start .. i + 1]);
+                    try self.processLine(self.partial.items);
+                    self.partial.clearRetainingCapacity();
+                }
                 start = i + 1;
             }
         }
@@ -182,7 +191,11 @@ pub const Filter = struct {
                     if (std.mem.eql(u8, st.mem, ld.mem)) {
                         try self.emitDecided(prev); // store stays
                         if (std.mem.eql(u8, st.reg, ld.reg)) return null; // drop load
-                        const repl = std.fmt.bufPrint(&self.rewrite, "    movq %{s}, %{s}\n", .{ st.reg, ld.reg }) catch return curr;
+                        // SEG70: parseMov* already returns registers WITH the
+                        // leading '%' ("%r10"). The old "%%{s}" form emitted
+                        // invalid `%%r10` operands and made this pass unusable
+                        // on real drivers (assembler: bad register name).
+                        const repl = std.fmt.bufPrint(&self.rewrite, "    movq {s}, {s}\n", .{ st.reg, ld.reg }) catch return curr;
                         return repl;
                     }
                 }
@@ -265,10 +278,12 @@ pub fn isLabelLine(line: []const u8, name: []const u8) bool {
     return std.mem.eql(u8, t[0..name.len], name);
 }
 
-const MovMemToReg = struct { mem: []const u8, reg: []const u8 };
-const MovRegToMem = struct { reg: []const u8, mem: []const u8 };
+/// SEG70: exported so the emitter's buffered per-function pass can apply the
+/// same block-local load/store rules without paying for the streaming writer.
+pub const MovMemToReg = struct { mem: []const u8, reg: []const u8 };
+pub const MovRegToMem = struct { reg: []const u8, mem: []const u8 };
 
-fn parseMovMemToReg(line: []const u8) ?MovMemToReg {
+pub fn parseMovMemToReg(line: []const u8) ?MovMemToReg {
     const args = mnemonicAndArgs(line, "movq") orelse return null;
     const comma = std.mem.indexOfScalar(u8, args, ',') orelse return null;
     const mem = std.mem.trim(u8, args[0..comma], " \t");
@@ -278,7 +293,7 @@ fn parseMovMemToReg(line: []const u8) ?MovMemToReg {
     return .{ .mem = mem, .reg = reg };
 }
 
-fn parseMovRegToMem(line: []const u8) ?MovRegToMem {
+pub fn parseMovRegToMem(line: []const u8) ?MovRegToMem {
     const args = mnemonicAndArgs(line, "movq") orelse return null;
     const comma = std.mem.indexOfScalar(u8, args, ',') orelse return null;
     const reg = std.mem.trim(u8, args[0..comma], " \t");
@@ -320,7 +335,7 @@ fn dupSafeMov(line: []const u8) bool {
 /// Only these instructions may appear between a load into %rax and its
 /// redundant re-load without invalidating the tracked slot value. Both are
 /// flag-setting but neither writes %rax nor memory.
-fn preservesRaxAndMem(line: []const u8) bool {
+pub fn preservesRaxAndMem(line: []const u8) bool {
     const t = std.mem.trimStart(u8, line, " \t");
     return std.mem.startsWith(u8, t, "cmpq ") or std.mem.startsWith(u8, t, "testq ");
 }

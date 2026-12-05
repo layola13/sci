@@ -19,15 +19,20 @@ pub const DceMode = enum {
     }
 };
 
-/// CB 57 / asm-opt-basic. `off` is the default so every existing build-asm
-/// caller keeps the pre-change byte stream until the four-way equivalence run
-/// passes on the main session's box. Unknown spellings are rejected loudly.
+/// CB 57 / asm-opt-basic, SEG70 default. `roundtrip` is the new default:
+/// only the two stack round-trip rules (store→load forwarding and redundant
+/// reloads) run, which is the JSON-parity lever and stays inside the 5%
+/// compile-time budget. `basic` keeps the full seg-57 pass set and `off`
+/// keeps the byte-identical pre-change baseline. Unknown spellings are
+/// rejected loudly.
 pub const AsmOptMode = enum {
     off,
+    roundtrip,
     basic,
 
     pub fn parse(text: []const u8) ?AsmOptMode {
         if (std.mem.eql(u8, text, "off")) return .off;
+        if (std.mem.eql(u8, text, "roundtrip")) return .roundtrip;
         if (std.mem.eql(u8, text, "basic")) return .basic;
         return null;
     }
@@ -35,6 +40,7 @@ pub const AsmOptMode = enum {
     pub fn name(self: AsmOptMode) []const u8 {
         return switch (self) {
             .off => "off",
+            .roundtrip => "roundtrip",
             .basic => "basic",
         };
     }
