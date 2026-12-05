@@ -1,4 +1,6 @@
 const std = @import("std");
+const builtin = @import("builtin");
+const json_config = @import("json_config.zig");
 const Fallible = @import("../sa_std.zig").Fallible;
 const JsonScannerHandle = @import("../sa_std.zig").JsonScannerHandle;
 const JsonStreamHandle = @import("../sa_std.zig").JsonStreamHandle;
@@ -610,25 +612,69 @@ pub const JSON_STRUCT_KIND_COLON: u8 = 10;
 pub const JSON_STRUCT_KIND_COMMA: u8 = 11;
 pub const JSON_STRUCT_KIND_END: u8 = 12;
 
-const StructVec = @Vector(16, u8);
+/// Lane width.  Default is 16 bytes (SSE2 baseline).  The 32-byte variant
+/// exists only when explicitly opted in *and* the target advertises +avx2;
+/// this module never requests a target feature on its own.
+const StructLanes: usize = if (json_config.avx2 and builtin.cpu.has(.x86, .avx2)) 32 else 16;
+const StructVec = @Vector(StructLanes, u8);
+const StructBits = if (StructLanes == 32) u32 else u16;
+const StructShift = if (StructLanes == 32) u5 else u4;
 
-/// Pack a 16-lane bool mask into a u16 (bit i == lane i).  LLVM keeps
-/// `@Vector(16, bool)` bit-packed in one GPR, so this is a register move,
+/// Pack a bool mask into one GPR (bit i == lane i).  LLVM keeps
+/// `@Vector(N, bool)` bit-packed in a register, so this is a register move,
 /// not a 16-byte memory round trip.
-inline fn structMaskBits(mask: @Vector(16, bool)) u16 {
+inline fn structMaskBits(mask: @Vector(StructLanes, bool)) StructBits {
     return @bitCast(mask);
 }
 
-/// First lane (0..15) whose mask bit is set, or 16 when the mask is empty.
-/// `@ctz(0)` is the bit width (16), which is exactly the empty-mask case.
-inline fn firstStructLane(mask: @Vector(16, bool)) usize {
+/// First lane (0..N-1) whose mask bit is set, or N when the mask is empty.
+/// `@ctz(0)` is the bit width, which is exactly the empty-mask case.
+inline fn firstStructLane(mask: @Vector(StructLanes, bool)) usize {
     return @ctz(structMaskBits(mask));
+}
+
+/// Bits with index >= n set (n == N gives 0).  Used to drop consumed lanes
+/// after a string jump without rebuilding a mask.
+inline fn structBitsFrom(n: usize) StructBits {
+    if (n >= StructLanes) return 0;
+    return ~@as(StructBits, 0) << @as(StructShift, @intCast(n));
+}
+
+/// Bits with index < n set (n == 0 gives 0, n == N gives all bits).
+inline fn structBitsBelow(n: usize) StructBits {
+    if (n == 0) return 0;
+    return structBitsFrom(n) -% 1;
+}
+
+pub const JsonScanStats = struct {
+    block_loads: u64 = 0,
+    string_block_loads: u64 = 0,
+    resets: u64 = 0,
+    reset_reloads: u64 = 0,
+    reset_in_block: u64 = 0,
+    tokens: u64 = 0,
+    strings_total: u64 = 0,
+    simd_string_paths: u64 = 0,
+    escapes: u64 = 0,
+};
+
+/// Instrumentation counters.  Written only when json_config.instrument is
+/// true (compile time), so the default build has no stores here.
+pub var scan_stats: JsonScanStats = .{};
+
+/// Exposed so the bench can report which path the counters describe.
+pub const instrument_enabled: bool = json_config.instrument;
+pub const struct_lanes: usize = StructLanes;
+
+pub fn resetScanStats() void {
+    scan_stats = .{};
 }
 
 inline fn structEmit(out: []u64, count: *usize, kind: u8, start: usize, len: usize) bool {
     if (count.* >= out.len or start >= (1 << 28) or len >= (1 << 28)) return false;
     out[count.*] = (@as(u64, kind) << 56) | (@as(u64, @intCast(start)) << 28) | @as(u64, @intCast(len));
     count.* += 1;
+    if (json_config.instrument) scan_stats.tokens += 1;
     return true;
 }
 
@@ -654,37 +700,10 @@ fn structSkipWs(input: []const u8, from: usize, comptime simd: bool) usize {
     return i;
 }
 
-/// Index of the closing quote of a string whose opening quote is at `start`.
-/// Escape sequences are skipped two bytes at a time, so `\"` never closes.
-fn structStringEnd(input: []const u8, start: usize, comptime simd: bool) ?usize {
-    var i = start + 1;
-    // Short strings are cheaper to finish scalar-wise: a vector load costs
-    // more than the handful of bytes it would inspect.  Long strings (the
-    // string-intensive corpus) switch to the @Vector quote/escape scan.
-    const scalar_prefix_end = @min(input.len, i + 16);
-    while (i < scalar_prefix_end) {
-        const c = input[i];
-        if (c == '"') return i;
-        if (c == '\\') {
-            if (i + 1 >= input.len) return null;
-            i += 2;
-        } else i += 1;
-    }
-    if (simd) {
-        while (i + 16 <= input.len) {
-            const chunk: StructVec = input[i..][0..16].*;
-            const quotes = chunk == @as(StructVec, @splat('"'));
-            const escapes = chunk == @as(StructVec, @splat('\\'));
-            const lane = firstStructLane(quotes | escapes);
-            if (lane < 16) {
-                const at = i + lane;
-                if (input[at] == '\\') {
-                    if (at + 1 >= input.len) return null; // dangling escape
-                    i = at + 2;
-                } else return at;
-            } else i += 16;
-        }
-    }
+/// Scalar string-tail scan.  Byte-for-byte identical to the pre-seg60 loop:
+/// escapes are skipped two bytes at a time, so `\"` never closes a string.
+fn structStringEndScalarFrom(input: []const u8, from: usize) ?usize {
+    var i = from;
     while (i < input.len) {
         const c = input[i];
         if (c == '"') return i;
@@ -696,12 +715,24 @@ fn structStringEnd(input: []const u8, start: usize, comptime simd: bool) ?usize 
     return null;
 }
 
+inline fn structStringEndScalar(input: []const u8, start: usize) ?usize {
+    return structStringEndScalarFrom(input, start + 1);
+}
+
+/// Mask of quote/backslash lanes in one loaded block.  Derived from the same
+/// window the structural iterator uses, so an opening quote never triggers
+/// another vector load.
+inline fn structStringMask(chunk: StructVec) @Vector(StructLanes, bool) {
+    return (chunk == @as(StructVec, @splat('"'))) |
+        (chunk == @as(StructVec, @splat('\\')));
+}
+
 inline fn structIsSpecial(c: u8) bool {
     return c == '"' or c == '\\' or c == '{' or c == '}' or c == '[' or c == ']' or
         c == ',' or c == ':' or c < 0x20;
 }
 
-inline fn structSpecialMask(chunk: StructVec) @Vector(16, bool) {
+inline fn structSpecialMask(chunk: StructVec) @Vector(StructLanes, bool) {
     return (chunk == @as(StructVec, @splat('"'))) |
         (chunk == @as(StructVec, @splat('\\'))) |
         (chunk == @as(StructVec, @splat('{'))) |
@@ -713,78 +744,95 @@ inline fn structSpecialMask(chunk: StructVec) @Vector(16, bool) {
         (chunk < @as(StructVec, @splat(0x20)));
 }
 
-/// Stateful structural-byte iterator.  One vector load covers 16 bytes and
-/// its mask lives in a single `u16` register (bit i == lane i); consuming a
-/// lane is one `tzcnt` + clear-lowest-bit, with no mask array on the stack.
-/// A string jump calls `reset`, which reuses that register when `from` is
-/// still inside the loaded block.  `simd = false` walks the same bytes with
-/// a scalar loop.
+/// Stateful structural-byte iterator and string scanner sharing ONE window.
+///
+/// A block is loaded exactly once by `ensureBlock`; both the structural loop
+/// and `stringEnd` consume lanes from that window.  `struct_bits`/`string_bits`
+/// are GPR-resident bitmasks (bit i == lane i); a lane is consumed with ctz +
+/// clear-lowest-bit.  A string jump calls `reset`, which only drops consumed
+/// lanes when the target is still inside the loaded block -- no reload, no
+/// mask rebuild.  `simd = false` keeps the original byte-by-byte twin.
 fn StructIter(comptime simd: bool) type {
     return struct {
         input: []const u8,
         pos: usize,
         base: usize = 0,
-        mask: u16 = 0,
+        struct_bits: StructBits = 0,
+        string_bits: StructBits = 0,
         loaded: bool = false,
 
         fn init(input: []const u8, from: usize) @This() {
             var self = @This(){ .input = input, .pos = from };
-            if (simd) self.reset(from);
+            if (simd) self.ensureBlock();
             return self;
         }
 
+        /// The single load site.  Reload only when `pos` has left the loaded
+        /// window; drop lanes before `pos` so reset targets inside the block
+        /// never rebuild a mask.
+        inline fn ensureBlock(self: *@This()) void {
+            if (self.loaded and self.pos >= self.base and self.pos - self.base < StructLanes) return;
+            self.base = self.pos & ~(StructLanes - 1);
+            if (self.base + StructLanes <= self.input.len) {
+                const chunk: StructVec = self.input[self.base..][0..StructLanes].*;
+                self.struct_bits = structMaskBits(structSpecialMask(chunk));
+                self.string_bits = structMaskBits(structStringMask(chunk));
+                const skip = self.pos - self.base;
+                self.struct_bits &= structBitsFrom(skip);
+                self.string_bits &= structBitsFrom(skip);
+                self.loaded = true;
+                if (json_config.instrument) scan_stats.block_loads += 1;
+            } else {
+                self.struct_bits = 0;
+                self.string_bits = 0;
+                self.loaded = false;
+            }
+        }
+
+        /// Reposition after a string.  Same-block targets only clear lanes;
+        /// cross-block targets invalidate the window and let the next
+        /// `next`/`stringEnd` load lazily.
         fn reset(self: *@This(), from: usize) void {
             self.pos = from;
-            const base = from & ~@as(usize, 15);
-            const skip: u4 = @intCast(from - base); // 0..15
-            if (self.loaded and self.base == base) {
-                // Same 16-byte block already loaded: drop consumed lanes
-                // instead of reloading and rebuilding the 9-compare mask.
-                self.mask &= (~@as(u16, 0)) << skip;
-            } else {
-                self.base = base;
-                if (self.base + 16 <= self.input.len) {
-                    const chunk: StructVec = self.input[self.base..][0..16].*;
-                    self.mask = structMaskBits(structSpecialMask(chunk)) & ((~@as(u16, 0)) << skip);
-                    self.loaded = true;
-                } else {
-                    self.mask = 0;
-                    self.loaded = false;
-                }
+            if (!simd) return;
+            if (json_config.instrument) scan_stats.resets += 1;
+            if (self.loaded and from >= self.base and from - self.base < StructLanes) {
+                const skip = from - self.base;
+                self.struct_bits &= structBitsFrom(skip);
+                self.string_bits &= structBitsFrom(skip);
+                if (json_config.instrument) scan_stats.reset_in_block += 1;
+                return;
             }
+            if (json_config.instrument) scan_stats.reset_reloads += 1;
+            self.loaded = false;
+            self.struct_bits = 0;
+            self.string_bits = 0;
         }
 
         fn next(self: *@This()) ?usize {
             if (simd) {
                 while (true) {
-                    if (self.mask != 0) {
-                        const lane = @as(usize, @ctz(self.mask));
-                        self.mask &= self.mask -% 1; // consume lowest set lane
-                        const at = self.base + lane;
-                        self.pos = at + 1;
-                        return at;
+                    self.ensureBlock();
+                    if (!self.loaded) {
+                        // Tail shorter than one block: scalar finish.
+                        while (self.pos < self.input.len) : (self.pos += 1) {
+                            if (structIsSpecial(self.input[self.pos])) {
+                                const at = self.pos;
+                                self.pos += 1;
+                                return at;
+                            }
+                        }
+                        return null;
                     }
-                    const next_base = self.base + 16;
-                    if (next_base + 16 <= self.input.len) {
-                        self.base = next_base;
-                        const chunk: StructVec = self.input[self.base..][0..16].*;
-                        self.mask = structMaskBits(structSpecialMask(chunk));
-                        self.loaded = true;
+                    if (self.struct_bits == 0) {
+                        self.pos = self.base + StructLanes;
                         continue;
                     }
-                    // Last partial block: scan the remaining bytes scalarily.
-                    if (self.loaded) {
-                        const after_block = self.base + 16;
-                        if (self.pos < after_block) self.pos = after_block;
-                    }
-                    while (self.pos < self.input.len) : (self.pos += 1) {
-                        if (structIsSpecial(self.input[self.pos])) {
-                            const at = self.pos;
-                            self.pos += 1;
-                            return at;
-                        }
-                    }
-                    return null;
+                    const lane: usize = @ctz(self.struct_bits);
+                    self.struct_bits &= self.struct_bits -% 1; // consume lowest set lane
+                    const at = self.base + lane;
+                    self.pos = at + 1;
+                    return at;
                 }
             }
             while (self.pos < self.input.len) : (self.pos += 1) {
@@ -796,16 +844,130 @@ fn StructIter(comptime simd: bool) type {
             }
             return null;
         }
+
+        /// Closing quote of the string whose opening quote is at `start`.
+        /// The SIMD path walks quote/escape lanes in the shared window, so
+        /// the opening-quote block is loaded once (by ensureBlock) and never
+        /// reloaded.  Escapes consume their following byte from the same
+        /// persistent mask; a cross-block escape is carried by one flag.
+        fn stringEnd(self: *@This(), start: usize) ?usize {
+            if (!simd) return structStringEndScalar(self.input, start);
+            if (json_config.instrument) scan_stats.strings_total += 1;
+            self.ensureBlock();
+            if (!self.loaded or start < self.base or start - self.base >= StructLanes) {
+                return structStringEndScalar(self.input, start);
+            }
+            if (json_config.instrument) scan_stats.simd_string_paths += 1;
+            // Drop the opening quote and everything before it.
+            var bits = self.string_bits & structBitsFrom(start - self.base + 1);
+            var escaped_next = false;
+            while (true) {
+                if (bits != 0) {
+                    const lane: usize = @ctz(bits);
+                    bits &= bits -% 1;
+                    const at = self.base + lane;
+                    if (self.input[at] == '\\') {
+                        if (at + 1 >= self.input.len) return null; // dangling escape
+                        const next_lane = lane + 1;
+                        if (next_lane < StructLanes) {
+                            const escaped_bit = @as(StructBits, 1) << @as(StructShift, @intCast(next_lane));
+                            bits &= ~escaped_bit;
+                            self.string_bits &= ~escaped_bit;
+                        } else {
+                            escaped_next = true; // escaped byte starts the next block
+                        }
+                        if (json_config.instrument) scan_stats.escapes += 1;
+                        continue;
+                    }
+                    return at; // closing quote; reset() will drop its lane
+                }
+                const next_base = self.base + StructLanes;
+                if (next_base + StructLanes <= self.input.len) {
+                    self.base = next_base;
+                    self.pos = next_base;
+                    const chunk: StructVec = self.input[self.base..][0..StructLanes].*;
+                    self.struct_bits = structMaskBits(structSpecialMask(chunk));
+                    self.string_bits = structMaskBits(structStringMask(chunk));
+                    bits = self.string_bits;
+                    self.loaded = true;
+                    if (json_config.instrument) scan_stats.string_block_loads += 1;
+                    if (escaped_next) {
+                        escaped_next = false;
+                        const first_bit = @as(StructBits, 1);
+                        bits &= ~first_bit;
+                        self.string_bits &= ~first_bit;
+                        self.struct_bits &= ~first_bit;
+                        self.pos = next_base + 1;
+                    }
+                    continue;
+                }
+                const tail_start = if (escaped_next) next_base + 1 else next_base;
+                return structStringEndScalarFrom(self.input, tail_start);
+            }
+        }
     };
 }
 
+/// Non-whitespace lanes of one block.  Shared by both trim directions so
+/// span scanning uses the same mask mechanism as the structural iterator.
+inline fn structNonWsMask(chunk: StructVec) @Vector(StructLanes, bool) {
+    return (chunk != @as(StructVec, @splat(' '))) &
+        (chunk != @as(StructVec, @splat('\t'))) &
+        (chunk != @as(StructVec, @splat('\r'))) &
+        (chunk != @as(StructVec, @splat('\n')));
+}
+
+fn structTrimLeading(input: []const u8, s: usize, e: usize) usize {
+    var i = s;
+    while (i + StructLanes <= e) {
+        const chunk: StructVec = input[i..][0..StructLanes].*;
+        const bits = structMaskBits(structNonWsMask(chunk));
+        if (bits != 0) return i + @as(usize, @ctz(bits));
+        i += StructLanes;
+    }
+    while (i < e and isWs(input[i])) : (i += 1) {}
+    return i;
+}
+
+fn structTrimTrailing(input: []const u8, s: usize, e: usize) usize {
+    var end = e;
+    while (end - s >= StructLanes) {
+        const base = end - StructLanes;
+        const chunk: StructVec = input[base..][0..StructLanes].*;
+        const bits = structMaskBits(structNonWsMask(chunk));
+        if (bits != 0) {
+            const leading_zeros: usize = @intCast(@clz(bits));
+            return base + StructLanes - leading_zeros;
+        }
+        end = base;
+    }
+    while (end > s and isWs(input[end - 1])) : (end -= 1) {}
+    return end;
+}
+
 /// Validate the scalar span between two structural characters (whitespace
-/// trimmed).  This keeps malformed input rejected in both paths.
+/// trimmed).  Numeric spans are checked block-wise with the same GPR mask
+/// mechanism; short literals keep the exact byte comparison.  Semantics are
+/// identical to the original byte loop.
 fn structValidateSpan(input: []const u8, s: usize, e: usize) bool {
     if (s >= e) return true;
     const first = input[s];
     if (first == '-' or (first >= '0' and first <= '9')) {
-        for (input[s..e]) |c| {
+        var i = s;
+        while (i + StructLanes <= e) {
+            const chunk: StructVec = input[i..][0..StructLanes].*;
+            const digit = (chunk >= @as(StructVec, @splat('0'))) & (chunk <= @as(StructVec, @splat('9')));
+            const allowed = digit |
+                (chunk == @as(StructVec, @splat('-'))) |
+                (chunk == @as(StructVec, @splat('+'))) |
+                (chunk == @as(StructVec, @splat('.'))) |
+                (chunk == @as(StructVec, @splat('e'))) |
+                (chunk == @as(StructVec, @splat('E')));
+            if (~structMaskBits(allowed) != 0) return false;
+            i += StructLanes;
+        }
+        while (i < e) : (i += 1) {
+            const c = input[i];
             if (!((c >= '0' and c <= '9') or c == '-' or c == '+' or c == '.' or c == 'e' or c == 'E')) return false;
         }
         return true;
@@ -817,10 +979,8 @@ fn structValidateSpan(input: []const u8, s: usize, e: usize) bool {
 }
 
 fn structEmitSpan(input: []const u8, out: []u64, count: *usize, s: usize, e: usize) bool {
-    var a = s;
-    var b = e;
-    while (a < b and isWs(input[a])) : (a += 1) {}
-    while (b > a and isWs(input[b - 1])) : (b -= 1) {}
+    const a = structTrimLeading(input, s, e);
+    const b = structTrimTrailing(input, a, e);
     if (a == b) return true;
     if (!structValidateSpan(input, a, b)) return false;
     const kind: u8 = switch (input[a]) {
@@ -867,7 +1027,7 @@ fn structScanInto(input: []const u8, out: []u64, comptime simd: bool) ?usize {
                 span_start = at + 1;
             },
             '"' => {
-                const end = structStringEnd(input, at, simd) orelse return null;
+                const end = iter.stringEnd(at) orelse return null;
                 if (!structEmit(out, &count, JSON_STRUCT_KIND_STRING, at + 1, end - at - 1)) return null;
                 iter.reset(end + 1);
                 span_start = end + 1;
@@ -1025,4 +1185,6 @@ pub export fn sa_json_buffer_free(buffer: u64) Fallible(i32) {
     if (status != SA_STD_OK) return fail(i32, status);
     return ok(i32, 0);
 }
+
+
 

@@ -7,6 +7,8 @@
 //!   1 = pure tokenization with the existing std.json.Scanner (pre-change)
 //!   2 = scalar structural scan (differential twin, added in step 2)
 //!   3 = SIMD structural scan (added in step 2)
+//!   4 = instrumentation: one scalar + one SIMD scan, prints INSTR counters
+//!       (counters are compiled in only when json_config.instrument is true)
 const std = @import("std");
 const sio = @import("sio");
 const sa_std = @import("../sa_std.zig");
@@ -20,6 +22,7 @@ fn modeName(mode: u64) []const u8 {
         1 => "scan-std",
         2 => "scan-scalar",
         3 => "scan-simd",
+        4 => "instrument",
         else => "unknown",
     };
 }
@@ -80,12 +83,37 @@ fn scanStructOnce(data: []const u8, out: []u64, comptime simd: bool) u64 {
     return acc;
 }
 
+/// Mode 4: discriminating measurement helper.  The counters themselves are
+/// compile-time gated by json_config.instrument; this mode just resets and
+/// dumps them for the scalar and SIMD scan of the same input.  INSTR lines are
+/// ignored by run_bench.py's BENCH-line parser.
+fn instrumentOnce(data: []const u8, out: []u64) u64 {
+    const jscan = @import("json.zig");
+    std.debug.print("INSTR,config,{d},{d}\n", .{ @intFromBool(jscan.instrument_enabled), jscan.struct_lanes });
+    jscan.resetScanStats();
+    const scalar_acc = scanStructOnce(data, out, false);
+    var s = jscan.scan_stats;
+    std.debug.print("INSTR,scalar,{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{
+        s.reset_reloads, s.reset_in_block, s.block_loads, s.string_block_loads, s.tokens,
+        s.strings_total, s.simd_string_paths, s.escapes, scalar_acc,
+    });
+    jscan.resetScanStats();
+    const simd_acc = scanStructOnce(data, out, true);
+    s = jscan.scan_stats;
+    std.debug.print("INSTR,simd,{d},{d},{d},{d},{d},{d},{d},{d},{d}\n", .{
+        s.reset_reloads, s.reset_in_block, s.block_loads, s.string_block_loads, s.tokens,
+        s.strings_total, s.simd_string_paths, s.escapes, simd_acc,
+    });
+    return simd_acc;
+}
+
 fn runOnce(data: []const u8, out: []u64, mode: u64) u64 {
     return switch (mode) {
         0 => parseOnce(data),
         1 => scanStdOnce(data),
         2 => scanStructOnce(data, out, false),
         3 => scanStructOnce(data, out, true),
+        4 => instrumentOnce(data, out),
         else => 0,
     };
 }
