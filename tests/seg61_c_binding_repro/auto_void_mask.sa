@@ -1,0 +1,13 @@
+// SEG61 C-emitter systemic repro: a binding whose hand-maintained voids
+// mask does not match its rendered body (sa_std_ssh_auth_password reads
+// a0,a2,a4 but its mask leaves other params uncovered). Before the
+// systemic fix this fails cParamsCovered on the C path; SA text is fine.
+@extern sa_std_ssh_auth_password(session: ptr, &user: ptr, user_len: u64, &password: ptr, password_len: u64) -> i32
+
+@main() -> i32:
+L_ENTRY:
+    user = 0 as ptr
+    pass = 0 as ptr
+    rc = call @sa_std_ssh_auth_password(0 as ptr, &user, 0, &pass, 0)
+    !rc
+    return 0
