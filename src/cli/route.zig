@@ -15,6 +15,103 @@ const commandName = @import("help.zig").commandName;
 const stageTimingEnabled = @import("compile.zig").stageTimingEnabled;
 const elapsedNs = @import("compile.zig").elapsedNs;
 
+/// Host-to-frontend cache-bypass spelling (DM 33086): the host build
+/// cache is disabled with `--no-incremental`, the frontend freshness
+/// gate (face B) with `--no-cache` (contract §1.2). A host invocation
+/// that asks for a fresh build must reach the frontend as `--no-cache`:
+/// forwarding `--no-incremental` literally would stop the frontend
+/// option parser at an unknown token (the plugin's
+/// parseSlaCliOptionsFrom breaks out of its scan at the first
+/// unrecognized token, so the source file would never be seen).
+/// Values of flags that take a separate value are skipped, so a value
+/// that happens to read `--no-incremental` never triggers a bypass.
+/// Note the host build verbs reject `--no-cache` themselves (dispatch
+/// returns error.UnexpectedArgument), so on those paths the trigger in
+/// practice is `--no-incremental`; `--no-cache` is accepted here so
+/// the same helper stays correct if the host ever accepts that
+/// spelling, and so terminal forwarding can pass it through unchanged.
+fn frontendCacheBypassRequested(argv: []const []const u8) bool {
+    var i: usize = 0;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.eql(u8, arg, "--no-incremental") or std.mem.eql(u8, arg, "--no-cache")) return true;
+        if (takesSeparateValue(arg)) i += 1;
+    }
+    return false;
+}
+
+/// True when `arg` is a flag that takes its value as the next argv
+/// token (same set the bare-verb scan in routeProjectVerb skips).
+fn takesSeparateValue(arg: []const u8) bool {
+    return std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "--out") or
+        std.mem.eql(u8, arg, "--target") or std.mem.eql(u8, arg, "--package") or
+        std.mem.eql(u8, arg, "-p") or std.mem.eql(u8, arg, "--project-root") or
+        std.mem.eql(u8, arg, "--contract") or std.mem.eql(u8, arg, "--filter") or
+        std.mem.eql(u8, arg, "--skip") or std.mem.eql(u8, arg, "--ref") or
+        std.mem.eql(u8, arg, "--emit-sab") or std.mem.eql(u8, arg, "--kind") or
+        std.mem.eql(u8, arg, "--format") or std.mem.eql(u8, arg, "--test-backend") or
+        std.mem.eql(u8, arg, "--sab-out");
+}
+
+/// Append `args` to `fwd`, translating the host cache-bypass spelling
+/// `--no-incremental` to the frontend spelling `--no-cache` (DM 33086).
+/// `--no-cache` passes through unchanged; repeated spellings collapse
+/// to a single `--no-cache`. Values of flags that take a separate
+/// value pass through untouched.
+fn appendTranslatedFrontendArgs(fwd: *std.array_list.Managed([]const u8), args: []const []const u8) !void {
+    var saw_no_cache = false;
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--no-cache")) {
+            if (!saw_no_cache) try fwd.append("--no-cache");
+            saw_no_cache = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--no-incremental")) {
+            if (!saw_no_cache) try fwd.append("--no-cache");
+            saw_no_cache = true;
+            continue;
+        }
+        if (takesSeparateValue(arg)) {
+            try fwd.append(arg);
+            i += 1;
+            if (i < args.len) try fwd.append(args[i]);
+            continue;
+        }
+        try fwd.append(arg);
+    }
+}
+
+test "route: frontendCacheBypassRequested sees host and frontend spellings" {
+    try std.testing.expect(frontendCacheBypassRequested(&.{ "sa", "build-exe", "--no-incremental", "app.sla" }));
+    try std.testing.expect(frontendCacheBypassRequested(&.{ "sa", "build-exe", "--no-cache", "app.sla" }));
+    try std.testing.expect(!frontendCacheBypassRequested(&.{ "sa", "build-exe", "app.sla" }));
+    // A value that reads --no-incremental must not trigger a bypass.
+    try std.testing.expect(!frontendCacheBypassRequested(&.{ "sa", "build-exe", "--out", "--no-incremental", "app.sla" }));
+    try std.testing.expect(!frontendCacheBypassRequested(&.{ "sa", "check", "app.sla" }));
+}
+
+test "route: appendTranslatedFrontendArgs maps host spelling to frontend spelling" {
+    const allocator = std.testing.allocator;
+    var fwd = std.array_list.Managed([]const u8).init(allocator);
+    defer fwd.deinit();
+    try appendTranslatedFrontendArgs(&fwd, &.{ "check", "--no-incremental", "app.sla" });
+    try std.testing.expectEqualSlices([]const u8, &.{ "check", "--no-cache", "app.sla" }, fwd.items);
+    fwd.clearRetainingCapacity();
+    try appendTranslatedFrontendArgs(&fwd, &.{ "test", "--no-cache", "app.sla" });
+    try std.testing.expectEqualSlices([]const u8, &.{ "test", "--no-cache", "app.sla" }, fwd.items);
+    fwd.clearRetainingCapacity();
+    try appendTranslatedFrontendArgs(&fwd, &.{ "build-exe", "--no-incremental", "--no-cache", "app.sla" });
+    try std.testing.expectEqualSlices([]const u8, &.{ "build-exe", "--no-cache", "app.sla" }, fwd.items);
+    fwd.clearRetainingCapacity();
+    try appendTranslatedFrontendArgs(&fwd, &.{ "check", "--out", "--no-incremental", "app.sla" });
+    try std.testing.expectEqualSlices([]const u8, &.{ "check", "--out", "--no-incremental", "app.sla" }, fwd.items);
+    fwd.clearRetainingCapacity();
+    try appendTranslatedFrontendArgs(&fwd, &.{ "check", "app.sla" });
+    try std.testing.expectEqualSlices([]const u8, &.{ "check", "app.sla" }, fwd.items);
+}
+
 /// Project-verb routing (toolchain phase 1, form A): a lifecycle verb
 /// invoked without a source file inside a project dispatches to the
 /// project's language frontend, with every flag passed through
@@ -165,6 +262,10 @@ pub fn routeProjectVerb(
         try fwd.append(argv[0]);
         try fwd.append(frontend.name);
         try fwd.append("build");
+        // DM 33086: a host --no-incremental must reach the frontend
+        // build as --no-cache, or the freshness gate serves a stale
+        // broker entry and `sa run` runs on poisoned input.
+        if (frontendCacheBypassRequested(argv)) try fwd.append("--no-cache");
         try fwd.append(source_path);
         try fwd.append("--out");
         try fwd.append(sa_path);
@@ -195,7 +296,10 @@ pub fn routeProjectVerb(
     try fwd.append(argv[0]);
     try fwd.append(frontend.name);
     try fwd.append(frontend_cmd);
-    try fwd.appendSlice(argv[2..]);
+    // DM 33086: the whole command is forwarded, but the host spelling
+    // --no-incremental must still arrive as the frontend spelling
+    // --no-cache (the frontend parser stops at unknown tokens).
+    try appendTranslatedFrontendArgs(&fwd, argv[2..]);
     if (try plugin_runtime.dispatchCommand(fwd.items, stdout, stderr, json_mode)) |code| {
         return .{ .handled = code };
     }
@@ -270,11 +374,13 @@ pub fn routeLanguageFrontend(
     const json_mode = hasJsonFlag(argv);
     if (terminal) {
         // Forward the whole command: sa check app.sla -> frontend check.
+        // DM 33086: translate the host spelling --no-incremental to the
+        // frontend spelling --no-cache on the way through.
         var fwd = std.array_list.Managed([]const u8).init(allocator);
         defer fwd.deinit();
         try fwd.append(argv[0]);
         try fwd.append(frontend);
-        try fwd.appendSlice(argv[1..]);
+        try appendTranslatedFrontendArgs(&fwd, argv[1..]);
         if (try plugin_runtime.dispatchCommand(fwd.items, stdout, stderr, json_mode)) |code| {
             return .{ .handled = code };
         }
@@ -297,6 +403,12 @@ pub fn routeLanguageFrontend(
     try fwd.append(argv[0]);
     try fwd.append(frontend);
     try fwd.append("build");
+    // DM 33086: a host --no-incremental must reach the frontend build
+    // as --no-cache, placed before the source so the frontend option
+    // parser consumes it into options.no_cache. Without it the
+    // freshness gate serves a stale broker entry and the host builds
+    // an executable from poisoned input.
+    if (frontendCacheBypassRequested(argv)) try fwd.append("--no-cache");
     try fwd.append(source_path);
     try fwd.append("--out");
     try fwd.append(sa_path);
