@@ -79,6 +79,62 @@ const runtime_stub =
     \\    movq %rdi, %rax
     \\    ret
     \\
+    \\// seg-63: minimal native I/O + monotonic clock for SA-source bench
+    \\// drivers on the asm route. These are infrastructure only: the timed
+    \\// region calls the SLA-emitted parser, never a Zig JSON export.
+    \\.lcomm bench_file_buf, 67108864
+    \\.lcomm bench_file_meta, 16
+    \\.lcomm bench_ts, 16
+    \\.global sa_std_fs_read_file
+    \\sa_std_fs_read_file:
+    \\    pushq %r12
+    \\    movq %rcx, %r12
+    \\    movq $2, %rax
+    \\    xorl %esi, %esi
+    \\    syscall
+    \\    movq %rax, %r8
+    \\    testq %rax, %rax
+    \\    js 1f
+    \\    movq %r8, %rdi
+    \\    leaq bench_file_buf(%rip), %rsi
+    \\    movq $67108864, %rdx
+    \\    xorl %eax, %eax
+    \\    syscall
+    \\    leaq bench_file_meta(%rip), %r9
+    \\    leaq bench_file_buf(%rip), %r10
+    \\    movq %r10, 0(%r9)
+    \\    movq %rax, 8(%r9)
+    \\    movq %r9, (%r12)
+    \\    popq %r12
+    \\    xorl %eax, %eax
+    \\    ret
+    \\1:
+    \\    popq %r12
+    \\    movq $-1, %rax
+    \\    ret
+    \\.global sa_fs_read_buffer_data
+    \\sa_fs_read_buffer_data:
+    \\    movq (%rdi), %rax
+    \\    ret
+    \\.global sa_fs_read_buffer_len
+    \\sa_fs_read_buffer_len:
+    \\    movq 8(%rdi), %rax
+    \\    ret
+    \\.global sa_fs_read_buffer_free
+    \\sa_fs_read_buffer_free:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global sa_time_instant_ns
+    \\sa_time_instant_ns:
+    \\    movq $228, %rax
+    \\    movq $1, %rdi
+    \\    leaq bench_ts(%rip), %rsi
+    \\    syscall
+    \\    movq bench_ts(%rip), %rax
+    \\    imulq $1000000000, %rax
+    \\    addq bench_ts+8(%rip), %rax
+    \\    ret
+    \\
     \\.section .data
     \\.align 8
     \\__sa_next_thr: .quad 1

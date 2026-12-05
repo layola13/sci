@@ -1,0 +1,55 @@
+// SA driver for the SA-source JSON DOM parser port (seg-63).
+// The timed region calls ONLY @sla__json_dom_checksum -- no sa_json_*
+// extern, and the parse code is emitted by the backend from .sla source.
+// Output: 32 raw little-endian u64 bytes: bytes, iters, ns, checksum.
+@import "sa_std/ptr.sa"
+@import "sa_std/io/print/print.sai"
+@import "sa_std/io/file/fs.sai"
+@import "sa_std/time/time.sai"
+@import "sa_std/encoding/json_dom_sa.sa"
+
+@const PATH = utf8:"__PATH__"
+
+@main() -> i32:
+L_ENTRY:
+    hslot = stack_alloc 8
+    st = call @sa_std_fs_read_file(&PATH, __PLEN__, 67108864, &hslot)
+    badread = ne st, 0
+    br badread -> L_BADREAD, L_GOODREAD
+L_BADREAD:
+    return 10
+L_GOODREAD:
+    handle = load hslot+0 as u64
+    dptr = call @sa_fs_read_buffer_data(handle)
+    dlen = call @sa_fs_read_buffer_len(handle)
+    arena = alloc 1048576
+    warm = call @sla__json_dom_checksum(dptr, dlen, arena, 8192)
+    t0 = call @sa_time_instant_ns()
+    iters = 0
+    acc = add warm, 0
+L_LOOP:
+    more = ult iters, __ITERS__
+    br more -> L_BODY, L_END
+L_BODY:
+    part = call @sla__json_dom_checksum(dptr, dlen, arena, 8192)
+    acc = add acc, part
+    iters = add iters, 1
+    jmp L_LOOP
+L_END:
+    t1 = call @sa_time_instant_ns()
+    ns = sub t1, t0
+    obuf = stack_alloc 32
+    store obuf+0, dlen as u64
+    store obuf+8, __ITERS__ as u64
+    store obuf+16, ns as u64
+    store obuf+24, acc as u64
+    call @sa_print_bytes(&obuf, 32)
+    !arena
+    !warm
+    !acc
+    !ns
+    !dptr
+    !dlen
+    !handle
+    fst = call @sa_fs_read_buffer_free(^handle)
+    return 0

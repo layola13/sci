@@ -647,7 +647,24 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
     if (expandDest(line)) |dest| {
-        if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
+        // seg-63 pointer builtins write their result into the FIRST macro
+        // argument, not into a slot named after the macro. Reserving the
+        // macro name leaves the real dest at offset 0 (%rbp), where a
+        // PTR_BYTE_AT write would clobber the saved frame pointer.
+        // expandDest returns the macro name plus its first operand ("PTR_X
+        // tmp"), so match on the macro-name prefix.
+        const ptr_builtin = std.mem.startsWith(u8, dest, "PTR_WRITE_U64 ") or
+            std.mem.startsWith(u8, dest, "PTR_READ_U64 ") or
+            std.mem.startsWith(u8, dest, "PTR_BYTE_ADD ") or
+            std.mem.startsWith(u8, dest, "PTR_BYTE_AT ");
+        if (ptr_builtin) {
+            const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+            const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+            const tail = std.mem.trimStart(u8, rest[sp..], " \t");
+            const end = std.mem.indexOfScalar(u8, tail, ',') orelse tail.len;
+            const out_name = plainName(std.mem.trim(u8, tail[0..end], " \t"));
+            if (out_name.len > 0 and isIdentChar(out_name[0])) _ = try func.reserve(out_name, 8);
+        } else if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
         return;
     }
     if (std.mem.startsWith(u8, line, "store ")) {
@@ -1443,6 +1460,45 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    movq {d}(%rbp), %r10", .{slice_off});
             try writer.writeAll("    movq 8(%r10), %rax\n");
             try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{dest_off});
+            continue;
+        }
+        // seg-63: builtin expansions for the sa_std/ptr.sa macros used by
+        // SLA-emitted parsers. The asm backend does not resolve imported
+        // .sa macros (same layering gap as the seg-62 thread macros), so
+        // without these the EXPAND lines are silently skipped and the DOM
+        // writes vanish. Keep the expansions byte-level and backend-local.
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_WRITE_U64 ")) {
+            const args = try splitOperandList(line["EXPAND PTR_WRITE_U64 ".len..], func.var_offsets.allocator);
+            if (args.items.len < 2) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[0]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rax");
+            try writer.writeAll("    movq %rax, 0(%r10)\n");
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_READ_U64 ")) {
+            const args = try splitOperandList(line["EXPAND PTR_READ_U64 ".len..], func.var_offsets.allocator);
+            if (args.items.len < 2) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try writer.writeAll("    movq 0(%r10), %rax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_BYTE_ADD ")) {
+            const args = try splitOperandList(line["EXPAND PTR_BYTE_ADD ".len..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    addq %rax, %r10\n");
+            try encoder.line(writer, "    movq %r10, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_BYTE_AT ")) {
+            const args = try splitOperandList(line["EXPAND PTR_BYTE_AT ".len..], func.var_offsets.allocator);
+            if (args.items.len < 3) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    addq %rax, %r10\n    movzbl 0(%r10), %eax\n");
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
             continue;
         }
         if (expandDest(line) != null) continue;
