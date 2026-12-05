@@ -1,0 +1,58 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/thread.sa"
+
+@const VT = vtable { call = @worker }
+
+@ffi_wrapper spawn(*slot: ptr):
+L_ENTRY:
+    vt = &VT
+    fn = load vt+0 as ptr
+    raw = *fn
+    safe = assume_safe raw
+    EXPAND THREAD_SPAWN h, *safe, *slot
+    store slot+0, h as i32
+    !h
+    !safe
+    !raw
+    !fn
+    !vt
+    return
+
+@worker(&slot: ptr) -> i32:
+L_ENTRY:
+    store slot+8, 42 as i64
+    !slot
+    return 0
+
+@work() -> i64:
+L_ENTRY:
+    cell = alloc 16
+    store cell+0, 0 as i32
+    store cell+8, 0 as i64
+    call @spawn(*cell)
+    h = load cell+0 as i32
+    EXPAND THREAD_JOIN_STATUS st, h, *cell
+    ok = eq st, 0
+    br ok -> L_OK, L_ERR
+L_OK:
+    v = load cell+8 as i64
+    !ok
+    jmp L_END
+L_ERR:
+    panic(17)
+    v = 0
+    !ok
+    jmp L_END
+L_END:
+    !st
+    !h
+    !cell
+    return v
+
+@main() -> i32:
+L_ENTRY:
+    r = call @work()
+    !r
+    @const S = utf8:"spawn42=42\n"
+    call @sa_print_bytes(&S, 11)
+    return 0

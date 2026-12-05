@@ -2076,6 +2076,19 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // Same import blindness for the thread facade: `@import "sa_std/thread.sa"`
+    // defines THREAD_SPAWN / THREAD_JOIN_STATUS / THREAD_DROP, but this
+    // backend never resolves imports, so the EXPAND lines were dropped by
+    // emitFunction and their outputs read uninitialised stack slots (rc=17
+    // panic in the spawn42 shape). Mirror the sa_std bodies here; callers
+    // already pass `*cell` for the out pointer, which parseOperand lowers to
+    // the pointer value in the slot.
+    if (std.mem.indexOf(u8, source, "EXPAND THREAD_SPAWN ") != null)
+        try addBuiltinMacro(allocator, &macros, "THREAD_SPAWN", &[_][]const u8{ "%out_handle", "%entry_ptr", "%arg_ptr" }, &[_][]const u8{"    %out_handle = call @pthread_spawn(%entry_ptr, %arg_ptr)"});
+    if (std.mem.indexOf(u8, source, "EXPAND THREAD_JOIN_STATUS ") != null)
+        try addBuiltinMacro(allocator, &macros, "THREAD_JOIN_STATUS", &[_][]const u8{ "%out_status", "%handle", "%out_ptr" }, &[_][]const u8{"    %out_status = call @sa_pthread_join(%handle, %out_ptr)"});
+    if (std.mem.indexOf(u8, source, "EXPAND THREAD_DROP ") != null)
+        try addBuiltinMacro(allocator, &macros, "THREAD_DROP", &[_][]const u8{"%handle"}, &[_][]const u8{"    call @pthread_drop(%handle)"});
     return macros;
 }
 

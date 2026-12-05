@@ -79,6 +79,30 @@ const runtime_stub =
     \\    movq %rdi, %rax
     \\    ret
     \\
+    \\.section .data
+    \\.align 8
+    \\__sa_next_thr: .quad 1
+    \\.text
+    \\.global pthread_spawn
+    \\pthread_spawn:
+    \\    movq %rdi, %r11
+    \\    movq %rsi, %rdi
+    \\    subq $8, %rsp
+    \\    call *%r11
+    \\    addq $8, %rsp
+    \\    movq __sa_next_thr(%rip), %rax
+    \\    incq %rax
+    \\    movq %rax, __sa_next_thr(%rip)
+    \\    ret
+    \\.global sa_pthread_join
+    \\sa_pthread_join:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global pthread_drop
+    \\pthread_drop:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\
     \\.section .note.GNU-stack,"",@progbits
     \\
 ;
