@@ -56,7 +56,7 @@ pub fn bindingForStdHttp(name: []const u8) ?Binding {
     else if (std.mem.eql(u8, name, "sa_std_ssh_supported"))
         .{ .voids = all_void ^ 0b1, .tag = .ssh_supported }
     else if (std.mem.eql(u8, name, "sa_std_ssh_buffer_data"))
-        .{ .voids = all_void ^ 0b1, .tag = .ssh_buf_data }
+        .{ .voids = all_void, .tag = .ssh_buf_data }
     else if (std.mem.eql(u8, name, "sa_std_ssh_buffer_len"))
         .{ .voids = all_void ^ 0b1, .tag = .ssh_buf_len }
     else if (std.mem.eql(u8, name, "sa_std_ssh_buffer_free"))

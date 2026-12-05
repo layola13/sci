@@ -1,0 +1,9 @@
+// SEG61 C-emitter repro: sa_std_ssh_buffer_data binding body uses no
+// params, but its voids mask marks a0 as used, so cParamsCovered fails.
+@extern sa_std_ssh_buffer_data(buffer: u64) -> &ptr
+
+@main() -> i32:
+L_ENTRY:
+    out = call @sa_std_ssh_buffer_data(0)
+    !out
+    return 0
