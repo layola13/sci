@@ -144,7 +144,7 @@ fn libgccPath(allocator: std.mem.Allocator) ?[]const u8 {
     }
     if (best) |v| {
         defer allocator.free(v);
-        return std.fmt.allocPrint(allocator, "{s}/{s}/libgcc.a", .{ gcc_root, v });
+        return std.fmt.allocPrint(allocator, "{s}/{s}/libgcc.a", .{ gcc_root, v }) catch null;
     }
     return null;
 }
