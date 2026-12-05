@@ -1,5 +1,8 @@
+const std = @import("std");
 const BuildCtx = @import("ctx.zig").BuildCtx;
 const latestGitTag = @import("version.zig").latestGitTag;
+const shortHeadCommit = @import("version.zig").shortHeadCommit;
+const composeVersion = @import("version.zig").composeVersion;
 const pathFromRoot = @import("paths.zig").pathFromRoot;
 const targetSaStdArchivePath = @import("paths.zig").targetSaStdArchivePath;
 const targetSaStdRoot = @import("paths.zig").targetSaStdRoot;
@@ -27,7 +30,22 @@ pub fn buildOptions(ctx: *BuildCtx) void {
     const enable_llvm_default = target.result.os.tag != .windows;
     const enable_llvm = b.option(bool, "llvm", "Enable LLVM-C native backend integration.") orelse enable_llvm_default;
     ctx.enable_llvm = enable_llvm;
-    const version = b.option([]const u8, "version", "SA toolchain semantic version.") orelse latestGitTag(b.allocator, b.graph.io) orelse "0.0.1";
+    // Contract §7.3 (face F): the toolchain version doubles as the
+    // std-flatten / verdict / project-build / source-tree cache stamp
+    // (cacheCompilerVersion), so it must see the compiler itself. An
+    // explicit -Dversion (install.sh passes "0.1.8-<commit>") is used
+    // verbatim; otherwise the version is "<tag>-<short-commit>", and
+    // with no git it falls back to "<tag>-ts-<unix seconds>" + a warning.
+    const version = b.option([]const u8, "version", "SA toolchain semantic version.") orelse blk: {
+        const tag = latestGitTag(b.allocator, b.graph.io) orelse "0.0.1";
+        const root_path = b.root.root_dir.path orelse ".";
+        const commit = shortHeadCommit(b.allocator, b.graph.io, root_path);
+        if (commit == null) {
+            std.debug.print("warning: no git commit found; version stamp falls back to a build timestamp\n", .{});
+        }
+        const now_s: i64 = @intCast(@divFloor(std.Io.Clock.real.now(b.graph.io).nanoseconds, std.time.ns_per_s));
+        break :blk composeVersion(b.allocator, tag, commit, now_s) catch "0.0.1";
+    };
     const llvm_include_dir = b.option([]const u8, "llvm-include-dir", "LLVM C API include directory.") orelse defaultLlvmIncludeDir(target.result.os.tag);
     ctx.llvm_include_dir = llvm_include_dir;
     const llvm_lib_dir = b.option([]const u8, "llvm-lib-dir", "LLVM library directory.") orelse defaultLlvmLibDir(target.result.os.tag);
