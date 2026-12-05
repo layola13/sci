@@ -17,4 +17,4 @@
 pub const instrument: bool = false;
 pub const avx2: bool = false;
 pub const fast_dom: bool = true;
-//! Rebuild libsa_std.a after changing any knob.
+// Rebuild libsa_std.a after changing any knob.
