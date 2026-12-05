@@ -339,3 +339,23 @@ pub fn preservesRaxAndMem(line: []const u8) bool {
     const t = std.mem.trimStart(u8, line, " \t");
     return std.mem.startsWith(u8, t, "cmpq ") or std.mem.startsWith(u8, t, "testq ");
 }
+
+test "store-load forward emits a single-percent register-to-register mov" {
+    // parseMovRegToMem / parseMovMemToReg hand back operands that already
+    // carry their '%' sigil. The rewrite must not add a second one, otherwise
+    // GNU as rejects the resulting `movq %%rcx, %%rax` line.
+    var sink: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer sink.deinit();
+    var filter = try Filter.init(std.testing.allocator, &sink.writer, .{});
+    defer filter.deinit();
+
+    const w = filter.writer();
+    try w.writeAll("    movq %rcx, -8(%rbp)\n");
+    try w.writeAll("    movq -8(%rbp), %rax\n");
+    try filter.finish();
+
+    try std.testing.expectEqualStrings(
+        "    movq %rcx, -8(%rbp)\n    movq %rcx, %rax\n",
+        sink.writer.buffered(),
+    );
+}
