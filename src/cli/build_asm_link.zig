@@ -100,6 +100,15 @@ fn stubPath(allocator: std.mem.Allocator, out_path: []const u8, name: []const u8
     return std.fmt.allocPrint(allocator, "{s}/{s}.{s}", .{ dir, name, std.fs.path.basename(out_path) });
 }
 
+/// `zig cc` dispatches on the final extension of each input, so its stub
+/// sources must end in `.s`; the `system` driver hands them to `as`, which
+/// is extension-agnostic, so that path keeps the original names verbatim.
+fn zigccStubPath(allocator: std.mem.Allocator, out_path: []const u8, name: []const u8) ![]const u8 {
+    const base = try stubPath(allocator, out_path, name);
+    defer allocator.free(base);
+    return std.fmt.allocPrint(allocator, "{s}.s", .{base});
+}
+
 fn externalStub(allocator: std.mem.Allocator, name: []const u8, fallback: []const u8) ![]const u8 {
     const env_name = if (std.mem.eql(u8, name, "entry")) "SA_ASM_ENTRY_STUB" else "SA_ASM_RUNTIME_STUB";
     if (sio.getEnvVarOwned(allocator, env_name)) |path| {
@@ -184,13 +193,19 @@ pub fn linkAsmExe(
     selected: AsmDriver,
     stderr: anytype,
 ) !bool {
-    const entry_s = try stubPath(allocator, out_path, "entry_stub.s");
+    const entry_s = if (selected == .zigcc)
+        try zigccStubPath(allocator, out_path, "entry_stub.s")
+    else
+        try stubPath(allocator, out_path, "entry_stub.s");
     defer allocator.free(entry_s);
     const entry_src = try externalStub(allocator, "entry", entry_stub);
     defer allocator.free(entry_src);
     try writeStub(entry_s, entry_src);
 
-    const runtime_s = try stubPath(allocator, out_path, "sa_std_runtime.s");
+    const runtime_s = if (selected == .zigcc)
+        try zigccStubPath(allocator, out_path, "sa_std_runtime.s")
+    else
+        try stubPath(allocator, out_path, "sa_std_runtime.s");
     defer allocator.free(runtime_s);
     const runtime_src = try externalStub(allocator, "runtime", runtime_stub);
     defer allocator.free(runtime_src);
@@ -297,10 +312,23 @@ test "zigcc argv reuses the zig cc driver and keeps .s inputs in order" {
     try std.testing.expectEqualStrings("cc", slice[1]);
     try std.testing.expectEqualStrings("-fno-sanitize=all", slice[2]);
     try std.testing.expectEqualStrings("-O0", slice[3]);
-    try std.testing.expectEqualStrings("prog.s", slice[4]);
-    try std.testing.expectEqualStrings("entry.s", slice[5]);
-    try std.testing.expectEqualStrings("runtime.s", slice[6]);
-    try std.testing.expectEqualStrings("lib.a", slice[7]);
-    try std.testing.expectEqualStrings("-o", slice[8]);
-    try std.testing.expectEqualStrings("prog.exe", slice[9]);
+    try std.testing.expectEqualStrings("-nostdlib", slice[4]);
+    try std.testing.expectEqualStrings("prog.s", slice[5]);
+    try std.testing.expectEqualStrings("entry.s", slice[6]);
+    try std.testing.expectEqualStrings("runtime.s", slice[7]);
+    try std.testing.expectEqualStrings("lib.a", slice[8]);
+    try std.testing.expectEqualStrings("-o", slice[9]);
+    try std.testing.expectEqualStrings("prog.exe", slice[10]);
+}
+
+test "zigcc stub inputs carry a trailing .s; system names stay unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const sys_entry = try stubPath(a, "prog.exe", "entry_stub.s");
+    try std.testing.expectEqualStrings("./entry_stub.s.prog.exe", sys_entry);
+    const zig_entry = try zigccStubPath(a, "prog.exe", "entry_stub.s");
+    try std.testing.expectEqualStrings("./entry_stub.s.prog.exe.s", zig_entry);
+    const zig_runtime = try zigccStubPath(a, "prog.exe", "sa_std_runtime.s");
+    try std.testing.expectEqualStrings("./sa_std_runtime.s.prog.exe.s", zig_runtime);
 }

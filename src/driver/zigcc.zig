@@ -273,6 +273,11 @@ pub fn argvForAsmExe(
         .release_small => "-O1",
         .release_fast => "-O3",
     });
+    // The emitted .s already defines `_start` and the host stubs are
+    // self-contained (raw syscalls + hand-written symbols), so the driver's
+    // default crt1.o must not be pulled in: it defines `_start` a second
+    // time and ld.lld rejects the duplicate.
+    try argv.items.append("-nostdlib");
     for (asm_inputs) |input| try argv.items.append(input);
     for (extra_inputs) |input| try argv.items.append(input);
     try argv.items.append("-o");
