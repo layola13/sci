@@ -611,15 +611,18 @@ pub const JSON_STRUCT_KIND_COMMA: u8 = 11;
 pub const JSON_STRUCT_KIND_END: u8 = 12;
 
 const StructVec = @Vector(16, u8);
-const struct_lanes: StructVec = .{
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-};
+
+/// Pack a 16-lane bool mask into a u16 (bit i == lane i).  LLVM keeps
+/// `@Vector(16, bool)` bit-packed in one GPR, so this is a register move,
+/// not a 16-byte memory round trip.
+inline fn structMaskBits(mask: @Vector(16, bool)) u16 {
+    return @bitCast(mask);
+}
 
 /// First lane (0..15) whose mask bit is set, or 16 when the mask is empty.
+/// `@ctz(0)` is the bit width (16), which is exactly the empty-mask case.
 inline fn firstStructLane(mask: @Vector(16, bool)) usize {
-    const lane: StructVec = @select(u8, mask, struct_lanes, @as(StructVec, @splat(0xff)));
-    const first: u8 = @reduce(.Min, lane);
-    return if (first == 0xff) 16 else @as(usize, first);
+    return @ctz(structMaskBits(mask));
 }
 
 inline fn structEmit(out: []u64, count: *usize, kind: u8, start: usize, len: usize) bool {
@@ -711,16 +714,18 @@ inline fn structSpecialMask(chunk: StructVec) @Vector(16, bool) {
 }
 
 /// Stateful structural-byte iterator.  One vector load covers 16 bytes and
-/// the mask lanes are consumed one by one; only a string jump calls `reset`.
-/// `simd = false` walks the same bytes with a scalar loop.
+/// its mask lives in a single `u16` register (bit i == lane i); consuming a
+/// lane is one `tzcnt` + clear-lowest-bit, with no mask array on the stack.
+/// A string jump calls `reset`, which reuses that register when `from` is
+/// still inside the loaded block.  `simd = false` walks the same bytes with
+/// a scalar loop.
 fn StructIter(comptime simd: bool) type {
     return struct {
         input: []const u8,
         pos: usize,
         base: usize = 0,
-        lane: usize = 16,
+        mask: u16 = 0,
         loaded: bool = false,
-        lanes: [16]bool = undefined,
 
         fn init(input: []const u8, from: usize) @This() {
             var self = @This(){ .input = input, .pos = from };
@@ -730,35 +735,40 @@ fn StructIter(comptime simd: bool) type {
 
         fn reset(self: *@This(), from: usize) void {
             self.pos = from;
-            self.base = from & ~@as(usize, 15);
-            if (self.base + 16 <= self.input.len) {
-                const chunk: StructVec = self.input[self.base..][0..16].*;
-                self.lanes = structSpecialMask(chunk);
-                self.lane = from - self.base;
-                self.loaded = true;
+            const base = from & ~@as(usize, 15);
+            const skip: u4 = @intCast(from - base); // 0..15
+            if (self.loaded and self.base == base) {
+                // Same 16-byte block already loaded: drop consumed lanes
+                // instead of reloading and rebuilding the 9-compare mask.
+                self.mask &= (~@as(u16, 0)) << skip;
             } else {
-                self.lane = 16;
-                self.loaded = false;
+                self.base = base;
+                if (self.base + 16 <= self.input.len) {
+                    const chunk: StructVec = self.input[self.base..][0..16].*;
+                    self.mask = structMaskBits(structSpecialMask(chunk)) & ((~@as(u16, 0)) << skip);
+                    self.loaded = true;
+                } else {
+                    self.mask = 0;
+                    self.loaded = false;
+                }
             }
         }
 
         fn next(self: *@This()) ?usize {
             if (simd) {
                 while (true) {
-                    while (self.lane < 16) : (self.lane += 1) {
-                        if (self.lanes[self.lane]) {
-                            const at = self.base + self.lane;
-                            self.lane += 1;
-                            self.pos = at + 1;
-                            return at;
-                        }
+                    if (self.mask != 0) {
+                        const lane = @as(usize, @ctz(self.mask));
+                        self.mask &= self.mask -% 1; // consume lowest set lane
+                        const at = self.base + lane;
+                        self.pos = at + 1;
+                        return at;
                     }
                     const next_base = self.base + 16;
                     if (next_base + 16 <= self.input.len) {
                         self.base = next_base;
                         const chunk: StructVec = self.input[self.base..][0..16].*;
-                        self.lanes = structSpecialMask(chunk);
-                        self.lane = 0;
+                        self.mask = structMaskBits(structSpecialMask(chunk));
                         self.loaded = true;
                         continue;
                     }
