@@ -1,0 +1,10 @@
+// SEG61 C-emitter repro: sa_http_server_resp_new body reads a0 and a2
+// only; a1 is left uncovered by the voids mask (all_void ^ 0b111).
+@extern sa_http_server_resp_new(req: ptr, status: u16, &out_resp: ptr) -> u32
+
+@main() -> i32:
+L_ENTRY:
+    out = 0 as ptr
+    rc = call @sa_http_server_resp_new(0 as ptr, 200, &out)
+    !rc
+    return 0

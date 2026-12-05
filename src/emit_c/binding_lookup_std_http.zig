@@ -270,7 +270,7 @@ pub fn bindingForStdHttp(name: []const u8) ?Binding {
     else if (std.mem.eql(u8, name, "sa_http_server_req_get_method"))
         .{ .voids = all_void ^ 0b111, .tag = .hs_req_get_method }
     else if (std.mem.eql(u8, name, "sa_http_server_resp_new"))
-        .{ .voids = all_void ^ 0b111, .tag = .hs_resp_new }
+        .{ .voids = all_void ^ 0b101, .tag = .hs_resp_new }
     else if (std.mem.eql(u8, name, "sa_http_server_resp_set_content_type"))
         .{ .voids = all_void ^ 0b111, .tag = .hs_check0 }
     else if (std.mem.eql(u8, name, "sa_http_server_resp_send"))
