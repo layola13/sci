@@ -46,65 +46,126 @@ const K_ARRAY: u64 = 5;
 const K_OBJECT: u64 = 6;
 const MAX_DEPTH: u64 = 64;
 
-fn node_ptr(arena: ptr, idx: u64) -> ptr {
-    let off: u64 = idx * NODE_SIZE;
-    return PTR_BYTE_ADD(arena, off);
+// SWAR (word-at-a-time) helpers.  These are SLA hygienic macros, not
+// functions: the frontend expands each call inline (verified in the
+// emitted .sa), so neither backend pays a call per eight bytes.  The two
+// all-ones / high-bit patterns exceed i64::MAX and therefore appear as
+// inline `u64`-suffixed literals -- SLA const initialisers reject both
+// the suffix and values above i64::MAX.  Macro bodies cannot see file
+// constants, so every repeated-byte pattern is inlined as well.
+macro swar_zero(out, x) {
+    let t = x - 72340172838076673;
+    let n = 18446744073709551615u64 ^ x;
+    out = t & n & 9259542123273814144u64;
 }
 
-fn word_ptr(p: ptr, word: u64) -> ptr {
-    let off: u64 = word * 8;
-    return PTR_BYTE_ADD(p, off);
+macro swar_string_mask(out, w) {
+    let qx = w ^ 2459565876494606882;
+    let bx = w ^ 6655295901103053916;
+    let cx = (w & 9187201950435737471) + 6944656592455360608;
+    let qz = 0;
+    swar_zero(qz, qx);
+    let bz = 0;
+    swar_zero(bz, bx);
+    let nw = 18446744073709551615u64 ^ w;
+    let nc = 18446744073709551615u64 ^ cx;
+    out = qz | bz | (9259542123273814144u64 & nw & nc);
 }
 
+macro swar_nonws_mask(out, w) {
+    let a = w ^ 2314885530818453536;
+    let b = w ^ 651061555542690057;
+    let c = w ^ 723401728380766730;
+    let d = w ^ 940422246894996749;
+    let za = 0;
+    swar_zero(za, a);
+    let zb = 0;
+    swar_zero(zb, b);
+    let zc = 0;
+    swar_zero(zc, c);
+    let zd = 0;
+    swar_zero(zd, d);
+    out = za | zb | zc | zd;
+}
+
+// Byte lane (0..7) of the lowest 0x80 bit in a non-zero SWAR mask.
+// mask ^ (mask-1) turns every byte below and including the first marked
+// one into 0xff; isolating those high bits and multiplying by 0x0101..
+// puts (lane+1) in the top byte, so no per-byte loop is needed.
+macro swar_first(out, mask) {
+    let t = mask ^ (mask - 1);
+    let a = (t & 9259542123273814144u64) >> 7;
+    let p = a * 72340172838076673;
+    out = (p >> 56) - 1;
+}
+
+// Pointer arithmetic is inlined at each node access: on the unoptimising
+// asm backend a call to the old node_ptr/word_ptr helpers cost more than
+// the add itself, and these helpers sit on every DOM read and write.
 fn put_node(arena: ptr, idx: u64, kind: u64, payload: u64, link: u64, key_len: u64, parent: u64) -> u64 {
-    let p: ptr = node_ptr(arena, idx);
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
     PTR_WRITE_U64(p, kind);
-    PTR_WRITE_U64(word_ptr(p, 1), payload);
-    PTR_WRITE_U64(word_ptr(p, 2), link);
-    PTR_WRITE_U64(word_ptr(p, 3), key_len);
-    PTR_WRITE_U64(word_ptr(p, 4), parent);
+    PTR_WRITE_U64(PTR_BYTE_ADD(p, 8), payload);
+    PTR_WRITE_U64(PTR_BYTE_ADD(p, 16), link);
+    PTR_WRITE_U64(PTR_BYTE_ADD(p, 24), key_len);
+    PTR_WRITE_U64(PTR_BYTE_ADD(p, 32), parent);
     return idx + 1;
 }
 
 fn put_link(arena: ptr, idx: u64, link: u64) -> void {
-    let p: ptr = node_ptr(arena, idx);
-    PTR_WRITE_U64(word_ptr(p, 2), link);
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
+    PTR_WRITE_U64(PTR_BYTE_ADD(p, 16), link);
 }
 
 fn node_kind(arena: ptr, idx: u64) -> u64 {
-    let p: ptr = node_ptr(arena, idx);
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
     return PTR_READ_U64(p);
 }
 
 fn node_payload(arena: ptr, idx: u64) -> u64 {
-    let p: ptr = node_ptr(arena, idx);
-    return PTR_READ_U64(word_ptr(p, 1));
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
+    return PTR_READ_U64(PTR_BYTE_ADD(p, 8));
 }
 
 fn node_link(arena: ptr, idx: u64) -> u64 {
-    let p: ptr = node_ptr(arena, idx);
-    return PTR_READ_U64(word_ptr(p, 2));
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
+    return PTR_READ_U64(PTR_BYTE_ADD(p, 16));
 }
 
 fn node_key_len(arena: ptr, idx: u64) -> u64 {
-    let p: ptr = node_ptr(arena, idx);
-    return PTR_READ_U64(word_ptr(p, 3));
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
+    return PTR_READ_U64(PTR_BYTE_ADD(p, 24));
 }
 
 fn node_parent(arena: ptr, idx: u64) -> u64 {
-    let p: ptr = node_ptr(arena, idx);
-    return PTR_READ_U64(word_ptr(p, 4));
+    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
+    return PTR_READ_U64(PTR_BYTE_ADD(p, 32));
 }
 
 fn skip_ws(data: ptr, n: u64, start: u64) -> u64 {
     let i: u64 = start;
+    if i >= n { return i; };
+    // One byte check keeps the whitespace-free JSON corpora exactly as
+    // cheap as the original loop; the word-at-a-time loop below only
+    // engages once a whitespace run is actually seen.
+    let first: u8 = PTR_BYTE_AT(data, i);
+    if first != 32 && first != 9 && first != 10 && first != 13 { return i; };
+    while i + 8 <= n {
+        let w: u64 = PTR_READ_U64(PTR_BYTE_ADD(data, i));
+        let m: u64 = 0;
+        swar_nonws_mask(m, w);
+        if m == 0 {
+            i = i + 8;
+        } else {
+            let lane: u64 = 0;
+            swar_first(lane, m);
+            return i + lane;
+        };
+    }
     while i < n {
         let c: u8 = PTR_BYTE_AT(data, i);
-        if c == 32 || c == 9 || c == 10 || c == 13 {
-            i = i + 1;
-        } else {
-            break;
-        };
+        if c != 32 && c != 9 && c != 10 && c != 13 { return i; };
+        i = i + 1;
     }
     return i;
 }
@@ -139,21 +200,20 @@ fn utf8_len(cp: u64) -> u64 {
 // The asm backend does not lower SLA tuple returns correctly (it returns a
 // pointer to a 16-byte tuple whose fields are mis-threaded). Every helper
 // below therefore returns a single u64: pairs are packed as (hi << 32) | lo.
-const LO32: u64 = 4294967295;
 const SCRATCH_OFF: u64 = 163840; // just past cap(4096) * NODE_SIZE(40)
 
-fn pack2(hi: u64, lo: u64) -> u64 {
-    let h: u64 = hi & LO32;
-    let shifted: u64 = h * 4294967296;
-    return shifted + (lo & LO32);
+macro pack2(out, hi, lo) {
+    let h = hi & 4294967295;
+    let shifted = h * 4294967296;
+    out = shifted + (lo & 4294967295);
 }
 
-fn hi32(v: u64) -> u64 {
-    return v >> 32;
+macro hi32(out, v) {
+    out = v >> 32;
 }
 
-fn lo32(v: u64) -> u64 {
-    return v & LO32;
+macro lo32(out, v) {
+    out = v & 4294967295;
 }
 
 fn put_scratch(arena: ptr, v: u64) -> void {
@@ -170,42 +230,72 @@ fn get_scratch(arena: ptr) -> u64 {
 // (index after the closing quote, decoded UTF-8 byte length); (0, 0)
 // means malformed.  Decoding length is exactly std.json.Scanner's
 // .alloc_if_needed result length for every escape in the corpora.
+//
+// Straight runs are consumed eight bytes at a time: one u64 load plus a
+// handful of SWAR masks replace eight byte loads, eight compares and
+// eight branches.  A marked lane advances to that byte and the shared
+// single-byte handler deals with quote / backslash / literal (control
+// bytes are literals here, exactly as before), then the loop resumes
+// SWAR.  Escape handling and surrogate-pair rules are the original
+// byte-at-a-time logic, inlined into the single handling site.
 fn scan_string(data: ptr, n: u64, start: u64) -> u64 {
     let j: u64 = start + 1;
     let dl: u64 = 0;
     while j < n {
-        let c: u8 = PTR_BYTE_AT(data, j);
-        if c == 34 { return pack2(j + 1, dl); };
-        if c == 92 {
-            if j + 1 >= n { return 0; };
-            let e: u8 = PTR_BYTE_AT(data, j + 1);
-            if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
-                dl = dl + 1;
-                j = j + 2;
-            } else if e == 117 {
-                let cp: u64 = read_hex4(data, j + 2, n);
-                if cp == 18446744073709551615u64 { return 0; };
-                j = j + 6;
-                if cp >= 55296 && cp <= 56319 {
-                    if j + 6 > n || PTR_BYTE_AT(data, j) != 92 || PTR_BYTE_AT(data, j + 1) != 117 {
-                        return 0;
-                    };
-                    let lo: u64 = read_hex4(data, j + 2, n);
-                    if lo == 18446744073709551615u64 || lo < 56320 || lo > 57343 { return 0; };
+        let has_byte: bool = true;
+        if j + 8 <= n {
+            let w: u64 = PTR_READ_U64(PTR_BYTE_ADD(data, j));
+            let m: u64 = 0;
+            swar_string_mask(m, w);
+            if m == 0 {
+                dl = dl + 8;
+                j = j + 8;
+                has_byte = false;
+            } else {
+                let lane: u64 = 0;
+                swar_first(lane, m);
+                dl = dl + lane;
+                j = j + lane;
+            };
+        };
+        if has_byte {
+            let c: u8 = PTR_BYTE_AT(data, j);
+            if c == 34 {
+                let pk_1: u64 = 0;
+                pack2(pk_1, j + 1, dl);
+                return pk_1;
+            };
+            if c == 92 {
+                if j + 1 >= n { return 0; };
+                let e: u8 = PTR_BYTE_AT(data, j + 1);
+                if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+                    dl = dl + 1;
+                    j = j + 2;
+                } else if e == 117 {
+                    let cp: u64 = read_hex4(data, j + 2, n);
+                    if cp == 18446744073709551615u64 { return 0; };
                     j = j + 6;
-                    let full: u64 = 65536 + ((cp - 55296) * 1024) + (lo - 56320);
-                    dl = dl + utf8_len(full);
-                } else if cp >= 56320 && cp <= 57343 {
-                    return 0;
+                    if cp >= 55296 && cp <= 56319 {
+                        if j + 6 > n || PTR_BYTE_AT(data, j) != 92 || PTR_BYTE_AT(data, j + 1) != 117 {
+                            return 0;
+                        };
+                        let lo: u64 = read_hex4(data, j + 2, n);
+                        if lo == 18446744073709551615u64 || lo < 56320 || lo > 57343 { return 0; };
+                        j = j + 6;
+                        let full: u64 = 65536 + ((cp - 55296) * 1024) + (lo - 56320);
+                        dl = dl + utf8_len(full);
+                    } else if cp >= 56320 && cp <= 57343 {
+                        return 0;
+                    } else {
+                        dl = dl + utf8_len(cp);
+                    };
                 } else {
-                    dl = dl + utf8_len(cp);
+                    return 0;
                 };
             } else {
-                return 0;
+                dl = dl + 1;
+                j = j + 1;
             };
-        } else {
-            dl = dl + 1;
-            j = j + 1;
         };
     }
     return 0;
@@ -299,20 +389,30 @@ fn parse_value(data: ptr, n: u64, start: u64, arena: ptr, cap: u64, self: u64, p
                 if t != 34 { return 0; };
                 let kr = scan_string(data, n, next);
                 if kr == 0 { return 0; };
-                let after_key: u64 = skip_ws(data, n, hi32(kr));
+                let hi32_11: u64 = 0;
+                hi32(hi32_11, kr);
+                let after_key: u64 = skip_ws(data, n, hi32_11);
                 if after_key >= n || PTR_BYTE_AT(data, after_key) != 58 { return 0; };
                 let vr = parse_value(data, n, after_key + 1, arena, cap, cur, self, depth + 1);
                 if vr == 0 { return 0; };
-                let p: ptr = node_ptr(arena, cur);
-                PTR_WRITE_U64(word_ptr(p, 3), lo32(kr));
-                cur = lo32(vr);
-                next = hi32(vr);
+                let p: ptr = PTR_BYTE_ADD(arena, cur * NODE_SIZE);
+                let lo32_12: u64 = 0;
+                lo32(lo32_12, kr);
+                PTR_WRITE_U64(PTR_BYTE_ADD(p, 24), lo32_12);
+                let lo32_13: u64 = 0;
+                lo32(lo32_13, vr);
+                cur = lo32_13;
+                let hi32_14: u64 = 0;
+                hi32(hi32_14, vr);
+                next = hi32_14;
                 expect_key = false;
                 seen_any = true;
             };
         }
         put_link(arena, self, cur);
-        return pack2(next + 1, cur);
+                let pk_2: u64 = 0;
+                pack2(pk_2, next + 1, cur);
+                return pk_2;
     };
 
     if c == 91 {
@@ -333,35 +433,53 @@ fn parse_value(data: ptr, n: u64, start: u64, arena: ptr, cap: u64, self: u64, p
                 if t == 93 { break; };
                 let vr = parse_value(data, n, next, arena, cap, cur, self, depth + 1);
                 if vr == 0 { return 0; };
-                cur = lo32(vr);
-                next = hi32(vr);
+                let lo32_15: u64 = 0;
+                lo32(lo32_15, vr);
+                cur = lo32_15;
+                let hi32_16: u64 = 0;
+                hi32(hi32_16, vr);
+                next = hi32_16;
                 expect_value = false;
             };
         }
         put_link(arena, self, cur);
-        return pack2(next + 1, cur);
+                let pk_3: u64 = 0;
+                pack2(pk_3, next + 1, cur);
+                return pk_3;
     };
 
     if c == 34 {
         let sr = scan_string(data, n, i);
         if sr == 0 { return 0; };
-        let _ = put_node(arena, self, K_STRING, lo32(sr), 0, 0, parent);
-        return pack2(hi32(sr), self + 1);
+                let lo32_17: u64 = 0;
+                lo32(lo32_17, sr);
+        let _ = put_node(arena, self, K_STRING, lo32_17, 0, 0, parent);
+                let pk_4: u64 = 0;
+                let hi32_18: u64 = 0;
+                hi32(hi32_18, sr);
+                pack2(pk_4, hi32_18, self + 1);
+                return pk_4;
     };
 
     if c == 116 && i + 4 <= n && PTR_BYTE_AT(data, i + 1) == 114 && PTR_BYTE_AT(data, i + 2) == 117 && PTR_BYTE_AT(data, i + 3) == 101 {
         let _ = put_node(arena, self, K_BOOL, 1, 0, 0, parent);
-        return pack2(i + 4, self + 1);
+                let pk_5: u64 = 0;
+                pack2(pk_5, i + 4, self + 1);
+                return pk_5;
     };
 
     if c == 102 && i + 5 <= n && PTR_BYTE_AT(data, i + 1) == 97 && PTR_BYTE_AT(data, i + 2) == 108 && PTR_BYTE_AT(data, i + 3) == 115 && PTR_BYTE_AT(data, i + 4) == 101 {
         let _ = put_node(arena, self, K_BOOL, 0, 0, 0, parent);
-        return pack2(i + 5, self + 1);
+                let pk_6: u64 = 0;
+                pack2(pk_6, i + 5, self + 1);
+                return pk_6;
     };
 
     if c == 110 && i + 4 <= n && PTR_BYTE_AT(data, i + 1) == 117 && PTR_BYTE_AT(data, i + 2) == 108 && PTR_BYTE_AT(data, i + 3) == 108 {
         let _ = put_node(arena, self, K_NULL, 0, 0, 0, parent);
-        return pack2(i + 4, self + 1);
+                let pk_7: u64 = 0;
+                pack2(pk_7, i + 4, self + 1);
+                return pk_7;
     };
 
     if c == 45 || (c >= 48 && c <= 57) {
@@ -369,7 +487,9 @@ fn parse_value(data: ptr, n: u64, start: u64, arena: ptr, cap: u64, self: u64, p
         if nr == 0 { return 0; };
         let nbits: u64 = get_scratch(arena);
         let _ = put_node(arena, self, K_NUMBER, nbits, 0, 0, parent);
-        return pack2(nr, self + 1);
+                let pk_8: u64 = 0;
+                pack2(pk_8, nr, self + 1);
+                return pk_8;
     };
 
     return 0;
@@ -413,7 +533,9 @@ fn json_dom_checksum(data: ptr, n: u64, arena: ptr, cap: u64) -> u64 {
         let vr = parse_value(data, n, i, arena, cap, 0, 0, 0);
         if vr == 0 { return 0; };
         acc = acc + dom_sum(arena, 0);
-        i = skip_ws(data, n, hi32(vr));
+                let hi32_19: u64 = 0;
+                hi32(hi32_19, vr);
+        i = skip_ws(data, n, hi32_19);
         if i >= n { return 0; };
         if PTR_BYTE_AT(data, i) == 44 {
             i = i + 1;
