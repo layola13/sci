@@ -103,13 +103,9 @@ macro swar_first(out, mask) {
 // asm backend a call to the old node_ptr/word_ptr helpers cost more than
 // the add itself, and these helpers sit on every DOM read and write.
 fn put_node(arena: ptr, idx: u64, kind: u64, payload: u64, link: u64, key_len: u64, parent: u64) -> u64 {
-    let p: ptr = PTR_BYTE_ADD(arena, idx * NODE_SIZE);
-    PTR_WRITE_U64(p, kind);
-    PTR_WRITE_U64(PTR_BYTE_ADD(p, 8), payload);
-    PTR_WRITE_U64(PTR_BYTE_ADD(p, 16), link);
-    PTR_WRITE_U64(PTR_BYTE_ADD(p, 24), key_len);
-    PTR_WRITE_U64(PTR_BYTE_ADD(p, 32), parent);
-    return idx + 1;
+    let next: u64 = 0;
+    PTR_WRITE_NODE(next, arena, idx, kind, payload, link, key_len, parent);
+    return next;
 }
 
 fn put_link(arena: ptr, idx: u64, link: u64) -> void {
@@ -142,31 +138,17 @@ fn node_parent(arena: ptr, idx: u64) -> u64 {
     return PTR_READ_U64(PTR_BYTE_ADD(p, 32));
 }
 
+// Whitespace is a per-value-boundary cost on every JSON corpus: this helper
+// is called ~26 times per object in objarr_10m. The seg-65 SWAR body below
+// was the largest single measured phase on the asm route (21% of the timed
+// region, the only phase whose per-byte cost grew from 1 MB to 10 MB) because
+// every one of its temporaries became a `movq -N(%rbp), %rax` /
+// `movq %rax, -M(%rbp)` pair on the unoptimising emitter. PTR_SKIP_WS is the
+// closed pointer builtin whose asm face is a register-only byte loop and
+// whose portable body keeps every other backend working unchanged.
 fn skip_ws(data: ptr, n: u64, start: u64) -> u64 {
-    let i: u64 = start;
-    if i >= n { return i; };
-    // One byte check keeps the whitespace-free JSON corpora exactly as
-    // cheap as the original loop; the word-at-a-time loop below only
-    // engages once a whitespace run is actually seen.
-    let first: u8 = PTR_BYTE_AT(data, i);
-    if first != 32 && first != 9 && first != 10 && first != 13 { return i; };
-    while i + 8 <= n {
-        let w: u64 = PTR_READ_U64(PTR_BYTE_ADD(data, i));
-        let m: u64 = 0;
-        swar_nonws_mask(m, w);
-        if m == 0 {
-            i = i + 8;
-        } else {
-            let lane: u64 = 0;
-            swar_first(lane, m);
-            return i + lane;
-        };
-    }
-    while i < n {
-        let c: u8 = PTR_BYTE_AT(data, i);
-        if c != 32 && c != 9 && c != 10 && c != 13 { return i; };
-        i = i + 1;
-    }
+    let i: u64 = 0;
+    PTR_SKIP_WS(i, data, n, start);
     return i;
 }
 
@@ -231,34 +213,28 @@ fn get_scratch(arena: ptr) -> u64 {
 // means malformed.  Decoding length is exactly std.json.Scanner's
 // .alloc_if_needed result length for every escape in the corpora.
 //
-// Straight runs are consumed eight bytes at a time: one u64 load plus a
-// handful of SWAR masks replace eight byte loads, eight compares and
-// eight branches.  A marked lane advances to that byte and the shared
-// single-byte handler deals with quote / backslash / literal (control
-// bytes are literals here, exactly as before), then the loop resumes
-// SWAR.  Escape handling and surrogate-pair rules are the original
+// Straight runs are located with the closed PTR_SCAN_U8_PAIR builtin: one
+// register-only vector pass on the asm route (word-at-a-time SWAR in the
+// portable fallback) finds the first quote or backslash.  The shared
+// single-byte handler then deals with quote / backslash / literal (control
+// bytes are literals here, exactly as before) and the loop resumes the
+// scan.  Escape handling and surrogate-pair rules are the original
 // byte-at-a-time logic, inlined into the single handling site.
 fn scan_string(data: ptr, n: u64, start: u64) -> u64 {
     let j: u64 = start + 1;
     let dl: u64 = 0;
     while j < n {
-        let has_byte: bool = true;
-        if j + 8 <= n {
-            let w: u64 = PTR_READ_U64(PTR_BYTE_ADD(data, j));
-            let m: u64 = 0;
-            swar_string_mask(m, w);
-            if m == 0 {
-                dl = dl + 8;
-                j = j + 8;
-                has_byte = false;
-            } else {
-                let lane: u64 = 0;
-                swar_first(lane, m);
-                dl = dl + lane;
-                j = j + lane;
-            };
-        };
-        if has_byte {
+        // One vector pass finds the first quote or backslash. Both needles
+        // are tested per 16-byte block on the asm route; the portable body
+        // keeps the seg-65 word-at-a-time SWAR scan for other backends.
+        let rel: u64 = 0;
+        let p: ptr = PTR_BYTE_ADD(data, j);
+        let left: u64 = n - j;
+        PTR_SCAN_U8_PAIR(rel, p, 34, 92, left);
+        dl = dl + rel;
+        j = j + rel;
+        if j >= n { return 0; };
+        {
             let c: u8 = PTR_BYTE_AT(data, j);
             if c == 34 {
                 let pk_1: u64 = 0;
@@ -296,7 +272,7 @@ fn scan_string(data: ptr, n: u64, start: u64) -> u64 {
                 dl = dl + 1;
                 j = j + 1;
             };
-        };
+        }
     }
     return 0;
 }

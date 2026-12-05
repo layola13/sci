@@ -23,47 +23,10 @@
 @const SLA_FNPTR_VT_json_dom_checksum = vtable { call = @sla__json_dom_checksum }
 @sla__put_node(arena: ptr, idx: u64, kind: u64, payload: u64, link: u64, key_len: u64, parent: u64) -> u64:
 L_ENTRY:
-    tmp_1 = 40
-    tmp_2 = mul idx, tmp_1
-    EXPAND PTR_BYTE_ADD tmp_0, arena, tmp_2
-    !tmp_2
-    p = stack_alloc 8
-    store p+0, tmp_0 as ptr
-    ^tmp_0
-    tmp_3 = load p+0 as ptr
-    EXPAND PTR_WRITE_U64 tmp_3, kind
-    !tmp_3
-    tmp_5 = load p+0 as ptr
-    tmp_6 = 8
-    EXPAND PTR_BYTE_ADD tmp_4, tmp_5, tmp_6
-    !tmp_5
-    !tmp_6
-    EXPAND PTR_WRITE_U64 tmp_4, payload
-    !tmp_4
-    tmp_8 = load p+0 as ptr
-    tmp_9 = 16
-    EXPAND PTR_BYTE_ADD tmp_7, tmp_8, tmp_9
-    !tmp_8
-    !tmp_9
-    EXPAND PTR_WRITE_U64 tmp_7, link
-    !tmp_7
-    tmp_11 = load p+0 as ptr
-    tmp_12 = 24
-    EXPAND PTR_BYTE_ADD tmp_10, tmp_11, tmp_12
-    !tmp_11
-    !tmp_12
-    EXPAND PTR_WRITE_U64 tmp_10, key_len
-    !tmp_10
-    tmp_14 = load p+0 as ptr
-    tmp_15 = 32
-    EXPAND PTR_BYTE_ADD tmp_13, tmp_14, tmp_15
-    !tmp_14
-    !tmp_15
-    EXPAND PTR_WRITE_U64 tmp_13, parent
-    !tmp_13
-    tmp_16 = 1
-    tmp_17 = add idx, tmp_16
-    !tmp_16
+    tmp_0 = 0
+    next = add tmp_0, 0
+    !tmp_0
+    EXPAND PTR_WRITE_NODE next, arena, idx, kind, payload, link, key_len, parent
     !arena
     !idx
     !kind
@@ -71,21 +34,21 @@ L_ENTRY:
     !link
     !key_len
     !parent
-    return tmp_17
+    return next
 
 @sla__put_link(arena: ptr, idx: u64, link: u64):
 L_ENTRY:
-    tmp_19 = 40
-    tmp_20 = mul idx, tmp_19
-    EXPAND PTR_BYTE_ADD tmp_18, arena, tmp_20
-    !tmp_20
-    p = add tmp_18, 0
-    ^tmp_18
-    tmp_22 = 16
-    EXPAND PTR_BYTE_ADD tmp_21, p, tmp_22
-    !tmp_22
-    EXPAND PTR_WRITE_U64 tmp_21, link
-    !tmp_21
+    tmp_2 = 40
+    tmp_3 = mul idx, tmp_2
+    EXPAND PTR_BYTE_ADD tmp_1, arena, tmp_3
+    !tmp_3
+    p = add tmp_1, 0
+    ^tmp_1
+    tmp_5 = 16
+    EXPAND PTR_BYTE_ADD tmp_4, p, tmp_5
+    !tmp_5
+    EXPAND PTR_WRITE_U64 tmp_4, link
+    !tmp_4
     !arena
     !idx
     !link
@@ -93,520 +56,98 @@ L_ENTRY:
 
 @sla__node_kind(arena: ptr, idx: u64) -> u64:
 L_ENTRY:
+    tmp_7 = 40
+    tmp_8 = mul idx, tmp_7
+    EXPAND PTR_BYTE_ADD tmp_6, arena, tmp_8
+    !tmp_8
+    p = stack_alloc 8
+    store p+0, tmp_6 as ptr
+    ^tmp_6
+    tmp_10 = load p+0 as ptr
+    EXPAND PTR_READ_U64 tmp_9, tmp_10
+    !tmp_10
+    !arena
+    !idx
+    return tmp_9
+
+@sla__node_payload(arena: ptr, idx: u64) -> u64:
+L_ENTRY:
+    tmp_12 = 40
+    tmp_13 = mul idx, tmp_12
+    EXPAND PTR_BYTE_ADD tmp_11, arena, tmp_13
+    !tmp_13
+    p = add tmp_11, 0
+    ^tmp_11
+    tmp_16 = 8
+    EXPAND PTR_BYTE_ADD tmp_15, p, tmp_16
+    !tmp_16
+    EXPAND PTR_READ_U64 tmp_14, tmp_15
+    !tmp_15
+    !p
+    !arena
+    !idx
+    return tmp_14
+
+@sla__node_link(arena: ptr, idx: u64) -> u64:
+L_ENTRY:
+    tmp_18 = 40
+    tmp_19 = mul idx, tmp_18
+    EXPAND PTR_BYTE_ADD tmp_17, arena, tmp_19
+    !tmp_19
+    p = add tmp_17, 0
+    ^tmp_17
+    tmp_22 = 16
+    EXPAND PTR_BYTE_ADD tmp_21, p, tmp_22
+    !tmp_22
+    EXPAND PTR_READ_U64 tmp_20, tmp_21
+    !tmp_21
+    !p
+    !arena
+    !idx
+    return tmp_20
+
+@sla__node_key_len(arena: ptr, idx: u64) -> u64:
+L_ENTRY:
     tmp_24 = 40
     tmp_25 = mul idx, tmp_24
     EXPAND PTR_BYTE_ADD tmp_23, arena, tmp_25
     !tmp_25
-    p = stack_alloc 8
-    store p+0, tmp_23 as ptr
+    p = add tmp_23, 0
     ^tmp_23
-    tmp_27 = load p+0 as ptr
+    tmp_28 = 24
+    EXPAND PTR_BYTE_ADD tmp_27, p, tmp_28
+    !tmp_28
     EXPAND PTR_READ_U64 tmp_26, tmp_27
     !tmp_27
+    !p
     !arena
     !idx
     return tmp_26
 
-@sla__node_payload(arena: ptr, idx: u64) -> u64:
-L_ENTRY:
-    tmp_29 = 40
-    tmp_30 = mul idx, tmp_29
-    EXPAND PTR_BYTE_ADD tmp_28, arena, tmp_30
-    !tmp_30
-    p = add tmp_28, 0
-    ^tmp_28
-    tmp_33 = 8
-    EXPAND PTR_BYTE_ADD tmp_32, p, tmp_33
-    !tmp_33
-    EXPAND PTR_READ_U64 tmp_31, tmp_32
-    !tmp_32
-    !p
-    !arena
-    !idx
-    return tmp_31
-
-@sla__node_link(arena: ptr, idx: u64) -> u64:
-L_ENTRY:
-    tmp_35 = 40
-    tmp_36 = mul idx, tmp_35
-    EXPAND PTR_BYTE_ADD tmp_34, arena, tmp_36
-    !tmp_36
-    p = add tmp_34, 0
-    ^tmp_34
-    tmp_39 = 16
-    EXPAND PTR_BYTE_ADD tmp_38, p, tmp_39
-    !tmp_39
-    EXPAND PTR_READ_U64 tmp_37, tmp_38
-    !tmp_38
-    !p
-    !arena
-    !idx
-    return tmp_37
-
-@sla__node_key_len(arena: ptr, idx: u64) -> u64:
-L_ENTRY:
-    tmp_41 = 40
-    tmp_42 = mul idx, tmp_41
-    EXPAND PTR_BYTE_ADD tmp_40, arena, tmp_42
-    !tmp_42
-    p = add tmp_40, 0
-    ^tmp_40
-    tmp_45 = 24
-    EXPAND PTR_BYTE_ADD tmp_44, p, tmp_45
-    !tmp_45
-    EXPAND PTR_READ_U64 tmp_43, tmp_44
-    !tmp_44
-    !p
-    !arena
-    !idx
-    return tmp_43
-
 @sla__node_parent(arena: ptr, idx: u64) -> u64:
 L_ENTRY:
-    tmp_47 = 40
-    tmp_48 = mul idx, tmp_47
-    EXPAND PTR_BYTE_ADD tmp_46, arena, tmp_48
-    !tmp_48
-    p = add tmp_46, 0
-    ^tmp_46
-    tmp_51 = 32
-    EXPAND PTR_BYTE_ADD tmp_50, p, tmp_51
-    !tmp_51
-    EXPAND PTR_READ_U64 tmp_49, tmp_50
-    !tmp_50
+    tmp_30 = 40
+    tmp_31 = mul idx, tmp_30
+    EXPAND PTR_BYTE_ADD tmp_29, arena, tmp_31
+    !tmp_31
+    p = add tmp_29, 0
+    ^tmp_29
+    tmp_34 = 32
+    EXPAND PTR_BYTE_ADD tmp_33, p, tmp_34
+    !tmp_34
+    EXPAND PTR_READ_U64 tmp_32, tmp_33
+    !tmp_33
     !p
     !arena
     !idx
-    return tmp_49
+    return tmp_32
 
 @sla__skip_ws(data: ptr, n: u64, start: u64) -> u64:
 L_ENTRY:
-    i = add start, 0
-    tmp_52 = uge i, n
-    br tmp_52 -> L_THEN_0, L_ELSE_1
-
-L_THEN_0:
-    !tmp_52
-    !data
-    !n
-    !start
-    return i
-
-L_ELSE_1:
-    !tmp_52
-    jmp L_MERGE_2
-
-L_MERGE_2:
-    EXPAND PTR_BYTE_AT tmp_54, data, i
-    tmp_55 = 255
-    first = and tmp_54, tmp_55
-    !tmp_55
-    !tmp_54
-    tmp_56 = 32
-    tmp_57 = ne first, tmp_56
-    !tmp_56
-    tmp_58 = stack_alloc 1
-    store tmp_58+0, tmp_57 as u8
-    br tmp_57 -> L_SC_RHS_3, L_SC_SKIP_4
-
-L_SC_RHS_3:
-    tmp_59 = 9
-    tmp_60 = ne first, tmp_59
-    !tmp_59
-    store tmp_58+0, tmp_60 as u8
-    !tmp_60
-    jmp L_SC_MERGE_5
-
-L_SC_SKIP_4:
-    jmp L_SC_MERGE_5
-
-L_SC_MERGE_5:
-    tmp_61 = load tmp_58+0 as u8
-    !tmp_57
-    tmp_62 = stack_alloc 1
-    store tmp_62+0, tmp_61 as u8
-    br tmp_61 -> L_SC_RHS_6, L_SC_SKIP_7
-
-L_SC_RHS_6:
-    tmp_63 = 10
-    tmp_64 = ne first, tmp_63
-    !tmp_63
-    store tmp_62+0, tmp_64 as u8
-    !tmp_64
-    jmp L_SC_MERGE_8
-
-L_SC_SKIP_7:
-    jmp L_SC_MERGE_8
-
-L_SC_MERGE_8:
-    tmp_65 = load tmp_62+0 as u8
-    !tmp_61
-    tmp_66 = stack_alloc 1
-    store tmp_66+0, tmp_65 as u8
-    br tmp_65 -> L_SC_RHS_9, L_SC_SKIP_10
-
-L_SC_RHS_9:
-    tmp_67 = 13
-    tmp_68 = ne first, tmp_67
-    !tmp_67
-    store tmp_66+0, tmp_68 as u8
-    !tmp_68
-    jmp L_SC_MERGE_11
-
-L_SC_SKIP_10:
-    jmp L_SC_MERGE_11
-
-L_SC_MERGE_11:
-    tmp_69 = load tmp_66+0 as u8
-    !tmp_65
-    br tmp_69 -> L_THEN_12, L_ELSE_13
-
-L_THEN_12:
-    !tmp_69
-    !first
-    !data
-    !n
-    !start
-    return i
-
-L_ELSE_13:
-    !tmp_69
-    jmp L_MERGE_14
-
-L_MERGE_14:
-    jmp L_WHILE_HEAD_15
-
-L_WHILE_HEAD_15:
-    tmp_71 = 8
-    tmp_72 = add i, tmp_71
-    !tmp_71
-    tmp_73 = ule tmp_72, n
-    !tmp_72
-    br tmp_73 -> L_WHILE_BODY_16, L_WHILE_COND_FALSE_17
-
-L_WHILE_BODY_16:
-    !tmp_73
-    EXPAND PTR_BYTE_ADD tmp_75, data, i
-    EXPAND PTR_READ_U64 tmp_74, tmp_75
-    !tmp_75
-    w = add tmp_74, 0
-    !tmp_74
-    tmp_76 = 0
-    m = add tmp_76, 0
-    !tmp_76
-    tmp_77 = 2314885530818453536
-    tmp_78 = xor w, tmp_77
-    !tmp_77
-    __sla_macro_swar_nonws_mask_a_0 = add tmp_78, 0
-    !tmp_78
-    tmp_79 = 651061555542690057
-    tmp_80 = xor w, tmp_79
-    !tmp_79
-    __sla_macro_swar_nonws_mask_b_1 = add tmp_80, 0
-    !tmp_80
-    tmp_81 = 723401728380766730
-    tmp_82 = xor w, tmp_81
-    !tmp_81
-    __sla_macro_swar_nonws_mask_c_2 = add tmp_82, 0
-    !tmp_82
-    tmp_83 = 940422246894996749
-    tmp_84 = xor w, tmp_83
-    !tmp_83
-    __sla_macro_swar_nonws_mask_d_3 = add tmp_84, 0
-    !tmp_84
-    tmp_85 = 0
-    __sla_macro_swar_nonws_mask_za_4 = add tmp_85, 0
-    !tmp_85
-    tmp_86 = 72340172838076673
-    tmp_87 = sub __sla_macro_swar_nonws_mask_a_0, tmp_86
-    !tmp_86
-    __sla_macro_swar_zero_t_5 = add tmp_87, 0
-    !tmp_87
-    tmp_88 = -1
-    tmp_89 = tmp_88 as u64
-    tmp_90 = xor tmp_89, __sla_macro_swar_nonws_mask_a_0
-    !tmp_89
-    __sla_macro_swar_zero_n_6 = add tmp_90, 0
-    !tmp_90
-    tmp_91 = and __sla_macro_swar_zero_t_5, __sla_macro_swar_zero_n_6
-    tmp_92 = -9187201950435737472
-    tmp_93 = tmp_92 as u64
-    tmp_94 = and tmp_91, tmp_93
-    !tmp_91
-    !tmp_93
-    !__sla_macro_swar_nonws_mask_za_4
-    __sla_macro_swar_nonws_mask_za_4 = add tmp_94, 0
-    !tmp_94
-    !__sla_macro_swar_zero_t_5
-    !__sla_macro_swar_zero_n_6
-    tmp_95 = 0
-    __sla_macro_swar_nonws_mask_zb_7 = add tmp_95, 0
-    !tmp_95
-    tmp_96 = 72340172838076673
-    tmp_97 = sub __sla_macro_swar_nonws_mask_b_1, tmp_96
-    !tmp_96
-    __sla_macro_swar_zero_t_8 = add tmp_97, 0
-    !tmp_97
-    tmp_98 = -1
-    tmp_99 = tmp_98 as u64
-    tmp_100 = xor tmp_99, __sla_macro_swar_nonws_mask_b_1
-    !tmp_99
-    __sla_macro_swar_zero_n_9 = add tmp_100, 0
-    !tmp_100
-    tmp_101 = and __sla_macro_swar_zero_t_8, __sla_macro_swar_zero_n_9
-    tmp_102 = -9187201950435737472
-    tmp_103 = tmp_102 as u64
-    tmp_104 = and tmp_101, tmp_103
-    !tmp_101
-    !tmp_103
-    !__sla_macro_swar_nonws_mask_zb_7
-    __sla_macro_swar_nonws_mask_zb_7 = add tmp_104, 0
-    !tmp_104
-    !__sla_macro_swar_zero_t_8
-    !__sla_macro_swar_zero_n_9
-    tmp_105 = 0
-    __sla_macro_swar_nonws_mask_zc_10 = add tmp_105, 0
-    !tmp_105
-    tmp_106 = 72340172838076673
-    tmp_107 = sub __sla_macro_swar_nonws_mask_c_2, tmp_106
-    !tmp_106
-    __sla_macro_swar_zero_t_11 = add tmp_107, 0
-    !tmp_107
-    tmp_108 = -1
-    tmp_109 = tmp_108 as u64
-    tmp_110 = xor tmp_109, __sla_macro_swar_nonws_mask_c_2
-    !tmp_109
-    __sla_macro_swar_zero_n_12 = add tmp_110, 0
-    !tmp_110
-    tmp_111 = and __sla_macro_swar_zero_t_11, __sla_macro_swar_zero_n_12
-    tmp_112 = -9187201950435737472
-    tmp_113 = tmp_112 as u64
-    tmp_114 = and tmp_111, tmp_113
-    !tmp_111
-    !tmp_113
-    !__sla_macro_swar_nonws_mask_zc_10
-    __sla_macro_swar_nonws_mask_zc_10 = add tmp_114, 0
-    !tmp_114
-    !__sla_macro_swar_zero_t_11
-    !__sla_macro_swar_zero_n_12
-    tmp_115 = 0
-    __sla_macro_swar_nonws_mask_zd_13 = add tmp_115, 0
-    !tmp_115
-    tmp_116 = 72340172838076673
-    tmp_117 = sub __sla_macro_swar_nonws_mask_d_3, tmp_116
-    !tmp_116
-    __sla_macro_swar_zero_t_14 = add tmp_117, 0
-    !tmp_117
-    tmp_118 = -1
-    tmp_119 = tmp_118 as u64
-    tmp_120 = xor tmp_119, __sla_macro_swar_nonws_mask_d_3
-    !tmp_119
-    __sla_macro_swar_zero_n_15 = add tmp_120, 0
-    !tmp_120
-    tmp_121 = and __sla_macro_swar_zero_t_14, __sla_macro_swar_zero_n_15
-    tmp_122 = -9187201950435737472
-    tmp_123 = tmp_122 as u64
-    tmp_124 = and tmp_121, tmp_123
-    !tmp_121
-    !tmp_123
-    !__sla_macro_swar_nonws_mask_zd_13
-    __sla_macro_swar_nonws_mask_zd_13 = add tmp_124, 0
-    !tmp_124
-    !__sla_macro_swar_zero_t_14
-    !__sla_macro_swar_zero_n_15
-    tmp_125 = or __sla_macro_swar_nonws_mask_za_4, __sla_macro_swar_nonws_mask_zb_7
-    tmp_126 = or tmp_125, __sla_macro_swar_nonws_mask_zc_10
-    !tmp_125
-    tmp_127 = or tmp_126, __sla_macro_swar_nonws_mask_zd_13
-    !tmp_126
-    !m
-    m = add tmp_127, 0
-    !tmp_127
-    !__sla_macro_swar_nonws_mask_a_0
-    !__sla_macro_swar_nonws_mask_b_1
-    !__sla_macro_swar_nonws_mask_c_2
-    !__sla_macro_swar_nonws_mask_d_3
-    !__sla_macro_swar_nonws_mask_za_4
-    !__sla_macro_swar_nonws_mask_zb_7
-    !__sla_macro_swar_nonws_mask_zc_10
-    !__sla_macro_swar_nonws_mask_zd_13
-    tmp_128 = 0
-    tmp_129 = eq m, tmp_128
-    !tmp_128
-    br tmp_129 -> L_THEN_19, L_ELSE_20
-
-L_THEN_19:
-    !tmp_129
-    tmp_130 = 8
-    tmp_131 = add i, tmp_130
-    !tmp_130
-    !i
-    i = add tmp_131, 0
-    !tmp_131
-    jmp L_MERGE_21
-
-L_ELSE_20:
-    !tmp_129
-    tmp_132 = 0
-    lane = add tmp_132, 0
-    !tmp_132
-    tmp_133 = 1
-    tmp_134 = sub m, tmp_133
-    !tmp_133
-    tmp_135 = xor m, tmp_134
-    !tmp_134
-    __sla_macro_swar_first_t_16 = add tmp_135, 0
-    !tmp_135
-    tmp_136 = -9187201950435737472
-    tmp_137 = tmp_136 as u64
-    tmp_138 = and __sla_macro_swar_first_t_16, tmp_137
-    !tmp_137
-    tmp_139 = 7
-    tmp_140 = lshr tmp_138, tmp_139
-    !tmp_138
-    !tmp_139
-    __sla_macro_swar_first_a_17 = add tmp_140, 0
-    !tmp_140
-    tmp_141 = 72340172838076673
-    tmp_142 = mul __sla_macro_swar_first_a_17, tmp_141
-    !tmp_141
-    __sla_macro_swar_first_p_18 = add tmp_142, 0
-    !tmp_142
-    tmp_143 = 56
-    tmp_144 = lshr __sla_macro_swar_first_p_18, tmp_143
-    !tmp_143
-    tmp_145 = 1
-    tmp_146 = sub tmp_144, tmp_145
-    !tmp_144
-    !tmp_145
-    !lane
-    lane = add tmp_146, 0
-    !tmp_146
-    !__sla_macro_swar_first_t_16
-    !__sla_macro_swar_first_a_17
-    !__sla_macro_swar_first_p_18
-    tmp_147 = add i, lane
-    !lane
-    !w
-    !m
-    !i
-    !first
-    !data
-    !n
-    !start
-    return tmp_147
-
-L_MERGE_21:
-    !w
-    !m
-    jmp L_WHILE_HEAD_15
-
-L_WHILE_COND_FALSE_17:
-    !tmp_73
-    jmp L_WHILE_EXIT_18
-
-L_WHILE_EXIT_18:
-    jmp L_WHILE_HEAD_22
-
-L_WHILE_HEAD_22:
-    tmp_149 = ult i, n
-    br tmp_149 -> L_WHILE_BODY_23, L_WHILE_COND_FALSE_24
-
-L_WHILE_BODY_23:
-    !tmp_149
-    EXPAND PTR_BYTE_AT tmp_150, data, i
-    tmp_151 = 255
-    c = and tmp_150, tmp_151
-    !tmp_151
-    !tmp_150
-    tmp_152 = 32
-    tmp_153 = ne c, tmp_152
-    !tmp_152
-    tmp_154 = stack_alloc 1
-    store tmp_154+0, tmp_153 as u8
-    br tmp_153 -> L_SC_RHS_26, L_SC_SKIP_27
-
-L_SC_RHS_26:
-    tmp_155 = 9
-    tmp_156 = ne c, tmp_155
-    !tmp_155
-    store tmp_154+0, tmp_156 as u8
-    !tmp_156
-    jmp L_SC_MERGE_28
-
-L_SC_SKIP_27:
-    jmp L_SC_MERGE_28
-
-L_SC_MERGE_28:
-    tmp_157 = load tmp_154+0 as u8
-    !tmp_153
-    tmp_158 = stack_alloc 1
-    store tmp_158+0, tmp_157 as u8
-    br tmp_157 -> L_SC_RHS_29, L_SC_SKIP_30
-
-L_SC_RHS_29:
-    tmp_159 = 10
-    tmp_160 = ne c, tmp_159
-    !tmp_159
-    store tmp_158+0, tmp_160 as u8
-    !tmp_160
-    jmp L_SC_MERGE_31
-
-L_SC_SKIP_30:
-    jmp L_SC_MERGE_31
-
-L_SC_MERGE_31:
-    tmp_161 = load tmp_158+0 as u8
-    !tmp_157
-    tmp_162 = stack_alloc 1
-    store tmp_162+0, tmp_161 as u8
-    br tmp_161 -> L_SC_RHS_32, L_SC_SKIP_33
-
-L_SC_RHS_32:
-    tmp_163 = 13
-    tmp_164 = ne c, tmp_163
-    !tmp_163
-    store tmp_162+0, tmp_164 as u8
-    !tmp_164
-    jmp L_SC_MERGE_34
-
-L_SC_SKIP_33:
-    jmp L_SC_MERGE_34
-
-L_SC_MERGE_34:
-    tmp_165 = load tmp_162+0 as u8
-    !tmp_161
-    br tmp_165 -> L_THEN_35, L_ELSE_36
-
-L_THEN_35:
-    !tmp_165
-    !c
-    !first
-    !data
-    !n
-    !start
-    return i
-
-L_ELSE_36:
-    !tmp_165
-    jmp L_MERGE_37
-
-L_MERGE_37:
-    tmp_167 = 1
-    tmp_168 = add i, tmp_167
-    !tmp_167
-    !i
-    i = add tmp_168, 0
-    !tmp_168
-    !c
-    jmp L_WHILE_HEAD_22
-
-L_WHILE_COND_FALSE_24:
-    !tmp_149
-    jmp L_WHILE_EXIT_25
-
-L_WHILE_EXIT_25:
-    !first
+    tmp_35 = 0
+    i = add tmp_35, 0
+    !tmp_35
+    EXPAND PTR_SKIP_WS i, data, n, start
     !data
     !n
     !start
@@ -614,223 +155,223 @@ L_WHILE_EXIT_25:
 
 @sla__hex_digit(c: u8) -> u64:
 L_ENTRY:
-    tmp_169 = 48
-    tmp_170 = uge c, tmp_169
-    !tmp_169
-    tmp_171 = stack_alloc 1
-    store tmp_171+0, tmp_170 as u8
-    br tmp_170 -> L_SC_RHS_38, L_SC_SKIP_39
+    tmp_36 = 48
+    tmp_37 = uge c, tmp_36
+    !tmp_36
+    tmp_38 = stack_alloc 1
+    store tmp_38+0, tmp_37 as u8
+    br tmp_37 -> L_SC_RHS_0, L_SC_SKIP_1
 
-L_SC_RHS_38:
-    tmp_172 = 57
-    tmp_173 = ule c, tmp_172
-    !tmp_172
-    store tmp_171+0, tmp_173 as u8
-    !tmp_173
-    jmp L_SC_MERGE_40
+L_SC_RHS_0:
+    tmp_39 = 57
+    tmp_40 = ule c, tmp_39
+    !tmp_39
+    store tmp_38+0, tmp_40 as u8
+    !tmp_40
+    jmp L_SC_MERGE_2
 
-L_SC_SKIP_39:
-    jmp L_SC_MERGE_40
+L_SC_SKIP_1:
+    jmp L_SC_MERGE_2
 
-L_SC_MERGE_40:
-    tmp_174 = load tmp_171+0 as u8
-    !tmp_170
-    br tmp_174 -> L_THEN_41, L_ELSE_42
+L_SC_MERGE_2:
+    tmp_41 = load tmp_38+0 as u8
+    !tmp_37
+    br tmp_41 -> L_THEN_3, L_ELSE_4
 
-L_THEN_41:
-    !tmp_174
-    tmp_175 = add c, 0
-    tmp_176 = tmp_175 as u64
-    tmp_177 = 48
-    tmp_178 = sub tmp_176, tmp_177
-    !tmp_176
-    !tmp_177
+L_THEN_3:
+    !tmp_41
+    tmp_42 = add c, 0
+    tmp_43 = tmp_42 as u64
+    tmp_44 = 48
+    tmp_45 = sub tmp_43, tmp_44
+    !tmp_43
+    !tmp_44
     !c
-    return tmp_178
+    return tmp_45
 
-L_ELSE_42:
-    !tmp_174
-    jmp L_MERGE_43
+L_ELSE_4:
+    !tmp_41
+    jmp L_MERGE_5
 
-L_MERGE_43:
-    tmp_180 = 97
-    tmp_181 = uge c, tmp_180
-    !tmp_180
-    tmp_182 = stack_alloc 1
-    store tmp_182+0, tmp_181 as u8
-    br tmp_181 -> L_SC_RHS_44, L_SC_SKIP_45
+L_MERGE_5:
+    tmp_47 = 97
+    tmp_48 = uge c, tmp_47
+    !tmp_47
+    tmp_49 = stack_alloc 1
+    store tmp_49+0, tmp_48 as u8
+    br tmp_48 -> L_SC_RHS_6, L_SC_SKIP_7
 
-L_SC_RHS_44:
-    tmp_183 = 102
-    tmp_184 = ule c, tmp_183
-    !tmp_183
-    store tmp_182+0, tmp_184 as u8
-    !tmp_184
-    jmp L_SC_MERGE_46
+L_SC_RHS_6:
+    tmp_50 = 102
+    tmp_51 = ule c, tmp_50
+    !tmp_50
+    store tmp_49+0, tmp_51 as u8
+    !tmp_51
+    jmp L_SC_MERGE_8
 
-L_SC_SKIP_45:
-    jmp L_SC_MERGE_46
+L_SC_SKIP_7:
+    jmp L_SC_MERGE_8
 
-L_SC_MERGE_46:
-    tmp_185 = load tmp_182+0 as u8
-    !tmp_181
-    br tmp_185 -> L_THEN_47, L_ELSE_48
+L_SC_MERGE_8:
+    tmp_52 = load tmp_49+0 as u8
+    !tmp_48
+    br tmp_52 -> L_THEN_9, L_ELSE_10
 
-L_THEN_47:
-    !tmp_185
-    tmp_186 = add c, 0
-    tmp_187 = tmp_186 as u64
-    tmp_188 = 87
-    tmp_189 = sub tmp_187, tmp_188
-    !tmp_187
-    !tmp_188
+L_THEN_9:
+    !tmp_52
+    tmp_53 = add c, 0
+    tmp_54 = tmp_53 as u64
+    tmp_55 = 87
+    tmp_56 = sub tmp_54, tmp_55
+    !tmp_54
+    !tmp_55
     !c
-    return tmp_189
+    return tmp_56
 
-L_ELSE_48:
-    !tmp_185
-    jmp L_MERGE_49
+L_ELSE_10:
+    !tmp_52
+    jmp L_MERGE_11
 
-L_MERGE_49:
-    tmp_191 = 65
-    tmp_192 = uge c, tmp_191
-    !tmp_191
-    tmp_193 = stack_alloc 1
-    store tmp_193+0, tmp_192 as u8
-    br tmp_192 -> L_SC_RHS_50, L_SC_SKIP_51
+L_MERGE_11:
+    tmp_58 = 65
+    tmp_59 = uge c, tmp_58
+    !tmp_58
+    tmp_60 = stack_alloc 1
+    store tmp_60+0, tmp_59 as u8
+    br tmp_59 -> L_SC_RHS_12, L_SC_SKIP_13
 
-L_SC_RHS_50:
-    tmp_194 = 70
-    tmp_195 = ule c, tmp_194
-    !tmp_194
-    store tmp_193+0, tmp_195 as u8
-    !tmp_195
-    jmp L_SC_MERGE_52
+L_SC_RHS_12:
+    tmp_61 = 70
+    tmp_62 = ule c, tmp_61
+    !tmp_61
+    store tmp_60+0, tmp_62 as u8
+    !tmp_62
+    jmp L_SC_MERGE_14
 
-L_SC_SKIP_51:
-    jmp L_SC_MERGE_52
+L_SC_SKIP_13:
+    jmp L_SC_MERGE_14
 
-L_SC_MERGE_52:
-    tmp_196 = load tmp_193+0 as u8
-    !tmp_192
-    br tmp_196 -> L_THEN_53, L_ELSE_54
+L_SC_MERGE_14:
+    tmp_63 = load tmp_60+0 as u8
+    !tmp_59
+    br tmp_63 -> L_THEN_15, L_ELSE_16
 
-L_THEN_53:
-    !tmp_196
-    tmp_197 = add c, 0
-    tmp_198 = tmp_197 as u64
-    tmp_199 = 55
-    tmp_200 = sub tmp_198, tmp_199
-    !tmp_198
-    !tmp_199
+L_THEN_15:
+    !tmp_63
+    tmp_64 = add c, 0
+    tmp_65 = tmp_64 as u64
+    tmp_66 = 55
+    tmp_67 = sub tmp_65, tmp_66
+    !tmp_65
+    !tmp_66
     !c
-    return tmp_200
+    return tmp_67
 
-L_ELSE_54:
-    !tmp_196
-    jmp L_MERGE_55
+L_ELSE_16:
+    !tmp_63
+    jmp L_MERGE_17
 
-L_MERGE_55:
-    tmp_202 = -1
-    tmp_203 = tmp_202 as u64
+L_MERGE_17:
+    tmp_69 = -1
+    tmp_70 = tmp_69 as u64
     !c
-    return tmp_203
+    return tmp_70
 
 @sla__read_hex4(data: ptr, at: u64, n: u64) -> u64:
 L_ENTRY:
-    tmp_204 = 4
-    tmp_205 = add at, tmp_204
-    !tmp_204
-    tmp_206 = ugt tmp_205, n
-    !tmp_205
-    br tmp_206 -> L_THEN_56, L_ELSE_57
+    tmp_71 = 4
+    tmp_72 = add at, tmp_71
+    !tmp_71
+    tmp_73 = ugt tmp_72, n
+    !tmp_72
+    br tmp_73 -> L_THEN_18, L_ELSE_19
 
-L_THEN_56:
-    !tmp_206
-    tmp_207 = -1
-    tmp_208 = tmp_207 as u64
+L_THEN_18:
+    !tmp_73
+    tmp_74 = -1
+    tmp_75 = tmp_74 as u64
     !data
     !at
     !n
-    return tmp_208
+    return tmp_75
 
-L_ELSE_57:
-    !tmp_206
-    jmp L_MERGE_58
+L_ELSE_19:
+    !tmp_73
+    jmp L_MERGE_20
 
-L_MERGE_58:
-    tmp_210 = 0
-    v = add tmp_210, 0
-    !tmp_210
-    tmp_211 = 0
-    k = add tmp_211, 0
-    !tmp_211
-    jmp L_WHILE_HEAD_59
+L_MERGE_20:
+    tmp_77 = 0
+    v = add tmp_77, 0
+    !tmp_77
+    tmp_78 = 0
+    k = add tmp_78, 0
+    !tmp_78
+    jmp L_WHILE_HEAD_21
 
-L_WHILE_HEAD_59:
-    tmp_212 = 4
-    tmp_213 = ult k, tmp_212
-    !tmp_212
-    br tmp_213 -> L_WHILE_BODY_60, L_WHILE_COND_FALSE_61
+L_WHILE_HEAD_21:
+    tmp_79 = 4
+    tmp_80 = ult k, tmp_79
+    !tmp_79
+    br tmp_80 -> L_WHILE_BODY_22, L_WHILE_COND_FALSE_23
 
-L_WHILE_BODY_60:
-    !tmp_213
-    tmp_215 = add at, k
-    EXPAND PTR_BYTE_AT tmp_214, data, tmp_215
-    !tmp_215
-    tmp_216 = 255
-    tmp_217 = and tmp_214, tmp_216
-    !tmp_214
-    !tmp_216
-    tmp_218 = call @sla__hex_digit(tmp_217)
-    !tmp_217
-    d = add tmp_218, 0
-    !tmp_218
-    tmp_219 = -1
-    tmp_220 = tmp_219 as u64
-    tmp_221 = eq d, tmp_220
-    !tmp_220
-    br tmp_221 -> L_THEN_63, L_ELSE_64
+L_WHILE_BODY_22:
+    !tmp_80
+    tmp_82 = add at, k
+    EXPAND PTR_BYTE_AT tmp_81, data, tmp_82
+    !tmp_82
+    tmp_83 = 255
+    tmp_84 = and tmp_81, tmp_83
+    !tmp_81
+    !tmp_83
+    tmp_85 = call @sla__hex_digit(tmp_84)
+    !tmp_84
+    d = add tmp_85, 0
+    !tmp_85
+    tmp_86 = -1
+    tmp_87 = tmp_86 as u64
+    tmp_88 = eq d, tmp_87
+    !tmp_87
+    br tmp_88 -> L_THEN_25, L_ELSE_26
 
-L_THEN_63:
-    !tmp_221
-    tmp_222 = -1
-    tmp_223 = tmp_222 as u64
+L_THEN_25:
+    !tmp_88
+    tmp_89 = -1
+    tmp_90 = tmp_89 as u64
     !d
     !v
     !k
     !data
     !at
     !n
-    return tmp_223
+    return tmp_90
 
-L_ELSE_64:
-    !tmp_221
-    jmp L_MERGE_65
+L_ELSE_26:
+    !tmp_88
+    jmp L_MERGE_27
 
-L_MERGE_65:
-    tmp_225 = 16
-    tmp_226 = mul v, tmp_225
-    !tmp_225
-    tmp_227 = add tmp_226, d
-    !tmp_226
+L_MERGE_27:
+    tmp_92 = 16
+    tmp_93 = mul v, tmp_92
+    !tmp_92
+    tmp_94 = add tmp_93, d
+    !tmp_93
     !v
-    v = add tmp_227, 0
-    !tmp_227
-    tmp_228 = 1
-    tmp_229 = add k, tmp_228
-    !tmp_228
+    v = add tmp_94, 0
+    !tmp_94
+    tmp_95 = 1
+    tmp_96 = add k, tmp_95
+    !tmp_95
     !k
-    k = add tmp_229, 0
-    !tmp_229
+    k = add tmp_96, 0
+    !tmp_96
     !d
-    jmp L_WHILE_HEAD_59
+    jmp L_WHILE_HEAD_21
 
-L_WHILE_COND_FALSE_61:
-    !tmp_213
-    jmp L_WHILE_EXIT_62
+L_WHILE_COND_FALSE_23:
+    !tmp_80
+    jmp L_WHILE_EXIT_24
 
-L_WHILE_EXIT_62:
+L_WHILE_EXIT_24:
     !k
     !data
     !at
@@ -839,358 +380,191 @@ L_WHILE_EXIT_62:
 
 @sla__utf8_len(cp: u64) -> u64:
 L_ENTRY:
-    tmp_230 = 128
-    tmp_231 = ult cp, tmp_230
-    !tmp_230
-    br tmp_231 -> L_THEN_66, L_ELSE_67
+    tmp_97 = 128
+    tmp_98 = ult cp, tmp_97
+    !tmp_97
+    br tmp_98 -> L_THEN_28, L_ELSE_29
 
-L_THEN_66:
-    !tmp_231
-    tmp_232 = 1
+L_THEN_28:
+    !tmp_98
+    tmp_99 = 1
     !cp
-    return tmp_232
+    return tmp_99
 
-L_ELSE_67:
-    !tmp_231
-    jmp L_MERGE_68
+L_ELSE_29:
+    !tmp_98
+    jmp L_MERGE_30
 
-L_MERGE_68:
-    tmp_234 = 2048
-    tmp_235 = ult cp, tmp_234
-    !tmp_234
-    br tmp_235 -> L_THEN_69, L_ELSE_70
+L_MERGE_30:
+    tmp_101 = 2048
+    tmp_102 = ult cp, tmp_101
+    !tmp_101
+    br tmp_102 -> L_THEN_31, L_ELSE_32
 
-L_THEN_69:
-    !tmp_235
-    tmp_236 = 2
+L_THEN_31:
+    !tmp_102
+    tmp_103 = 2
     !cp
-    return tmp_236
+    return tmp_103
 
-L_ELSE_70:
-    !tmp_235
-    jmp L_MERGE_71
+L_ELSE_32:
+    !tmp_102
+    jmp L_MERGE_33
 
-L_MERGE_71:
-    tmp_238 = 65536
-    tmp_239 = ult cp, tmp_238
-    !tmp_238
-    br tmp_239 -> L_THEN_72, L_ELSE_73
+L_MERGE_33:
+    tmp_105 = 65536
+    tmp_106 = ult cp, tmp_105
+    !tmp_105
+    br tmp_106 -> L_THEN_34, L_ELSE_35
 
-L_THEN_72:
-    !tmp_239
-    tmp_240 = 3
+L_THEN_34:
+    !tmp_106
+    tmp_107 = 3
     !cp
-    return tmp_240
+    return tmp_107
 
-L_ELSE_73:
-    !tmp_239
-    jmp L_MERGE_74
+L_ELSE_35:
+    !tmp_106
+    jmp L_MERGE_36
 
-L_MERGE_74:
-    tmp_242 = 4
+L_MERGE_36:
+    tmp_109 = 4
     !cp
-    return tmp_242
+    return tmp_109
 
 @sla__put_scratch(arena: ptr, v: u64):
 L_ENTRY:
-    tmp_244 = 163840
-    EXPAND PTR_BYTE_ADD tmp_243, arena, tmp_244
-    !tmp_244
+    tmp_111 = 163840
+    EXPAND PTR_BYTE_ADD tmp_110, arena, tmp_111
+    !tmp_111
     p = stack_alloc 8
-    store p+0, tmp_243 as ptr
-    ^tmp_243
-    tmp_245 = load p+0 as ptr
-    EXPAND PTR_WRITE_U64 tmp_245, v
-    !tmp_245
+    store p+0, tmp_110 as ptr
+    ^tmp_110
+    tmp_112 = load p+0 as ptr
+    EXPAND PTR_WRITE_U64 tmp_112, v
+    !tmp_112
     !arena
     !v
     return
 
 @sla__get_scratch(arena: ptr) -> u64:
 L_ENTRY:
-    tmp_247 = 163840
-    EXPAND PTR_BYTE_ADD tmp_246, arena, tmp_247
-    !tmp_247
+    tmp_114 = 163840
+    EXPAND PTR_BYTE_ADD tmp_113, arena, tmp_114
+    !tmp_114
     p = stack_alloc 8
-    store p+0, tmp_246 as ptr
-    ^tmp_246
-    tmp_249 = load p+0 as ptr
-    EXPAND PTR_READ_U64 tmp_248, tmp_249
-    !tmp_249
+    store p+0, tmp_113 as ptr
+    ^tmp_113
+    tmp_116 = load p+0 as ptr
+    EXPAND PTR_READ_U64 tmp_115, tmp_116
+    !tmp_116
     !arena
-    return tmp_248
+    return tmp_115
 
 @sla__scan_string(data: ptr, n: u64, start: u64) -> u64:
 L_ENTRY:
-    tmp_250 = 1
-    tmp_251 = add start, tmp_250
-    !tmp_250
-    j = add tmp_251, 0
-    !tmp_251
-    tmp_252 = 0
-    dl = add tmp_252, 0
-    !tmp_252
-    jmp L_WHILE_HEAD_75
+    tmp_117 = 1
+    tmp_118 = add start, tmp_117
+    !tmp_117
+    j = add tmp_118, 0
+    !tmp_118
+    tmp_119 = 0
+    dl = add tmp_119, 0
+    !tmp_119
+    jmp L_WHILE_HEAD_37
 
-L_WHILE_HEAD_75:
-    tmp_253 = ult j, n
-    br tmp_253 -> L_WHILE_BODY_76, L_WHILE_COND_FALSE_77
+L_WHILE_HEAD_37:
+    tmp_120 = ult j, n
+    br tmp_120 -> L_WHILE_BODY_38, L_WHILE_COND_FALSE_39
 
-L_WHILE_BODY_76:
-    !tmp_253
-    tmp_254 = 1
-    has_byte = or tmp_254, 0
-    !tmp_254
-    tmp_255 = 8
-    tmp_256 = add j, tmp_255
-    !tmp_255
-    tmp_257 = ule tmp_256, n
-    !tmp_256
-    br tmp_257 -> L_THEN_79, L_ELSE_80
-
-L_THEN_79:
-    !tmp_257
-    EXPAND PTR_BYTE_ADD tmp_259, data, j
-    EXPAND PTR_READ_U64 tmp_258, tmp_259
-    !tmp_259
-    w = add tmp_258, 0
-    !tmp_258
-    tmp_260 = 0
-    m = add tmp_260, 0
-    !tmp_260
-    tmp_261 = 2459565876494606882
-    tmp_262 = xor w, tmp_261
-    !tmp_261
-    __sla_macro_swar_string_mask_qx_19 = add tmp_262, 0
-    !tmp_262
-    tmp_263 = 6655295901103053916
-    tmp_264 = xor w, tmp_263
-    !tmp_263
-    __sla_macro_swar_string_mask_bx_20 = add tmp_264, 0
-    !tmp_264
-    tmp_265 = 9187201950435737471
-    tmp_266 = and w, tmp_265
-    !tmp_265
-    tmp_267 = 6944656592455360608
-    tmp_268 = add tmp_266, tmp_267
-    !tmp_266
-    !tmp_267
-    __sla_macro_swar_string_mask_cx_21 = add tmp_268, 0
-    !tmp_268
-    tmp_269 = 0
-    __sla_macro_swar_string_mask_qz_22 = add tmp_269, 0
-    !tmp_269
-    tmp_270 = 72340172838076673
-    tmp_271 = sub __sla_macro_swar_string_mask_qx_19, tmp_270
-    !tmp_270
-    __sla_macro_swar_zero_t_23 = add tmp_271, 0
-    !tmp_271
-    tmp_272 = -1
-    tmp_273 = tmp_272 as u64
-    tmp_274 = xor tmp_273, __sla_macro_swar_string_mask_qx_19
-    !tmp_273
-    __sla_macro_swar_zero_n_24 = add tmp_274, 0
-    !tmp_274
-    tmp_275 = and __sla_macro_swar_zero_t_23, __sla_macro_swar_zero_n_24
-    tmp_276 = -9187201950435737472
-    tmp_277 = tmp_276 as u64
-    tmp_278 = and tmp_275, tmp_277
-    !tmp_275
-    !tmp_277
-    !__sla_macro_swar_string_mask_qz_22
-    __sla_macro_swar_string_mask_qz_22 = add tmp_278, 0
-    !tmp_278
-    !__sla_macro_swar_zero_t_23
-    !__sla_macro_swar_zero_n_24
-    tmp_279 = 0
-    __sla_macro_swar_string_mask_bz_25 = add tmp_279, 0
-    !tmp_279
-    tmp_280 = 72340172838076673
-    tmp_281 = sub __sla_macro_swar_string_mask_bx_20, tmp_280
-    !tmp_280
-    __sla_macro_swar_zero_t_26 = add tmp_281, 0
-    !tmp_281
-    tmp_282 = -1
-    tmp_283 = tmp_282 as u64
-    tmp_284 = xor tmp_283, __sla_macro_swar_string_mask_bx_20
-    !tmp_283
-    __sla_macro_swar_zero_n_27 = add tmp_284, 0
-    !tmp_284
-    tmp_285 = and __sla_macro_swar_zero_t_26, __sla_macro_swar_zero_n_27
-    tmp_286 = -9187201950435737472
-    tmp_287 = tmp_286 as u64
-    tmp_288 = and tmp_285, tmp_287
-    !tmp_285
-    !tmp_287
-    !__sla_macro_swar_string_mask_bz_25
-    __sla_macro_swar_string_mask_bz_25 = add tmp_288, 0
-    !tmp_288
-    !__sla_macro_swar_zero_t_26
-    !__sla_macro_swar_zero_n_27
-    tmp_289 = -1
-    tmp_290 = tmp_289 as u64
-    tmp_291 = xor tmp_290, w
-    !tmp_290
-    __sla_macro_swar_string_mask_nw_28 = add tmp_291, 0
-    !tmp_291
-    tmp_292 = -1
-    tmp_293 = tmp_292 as u64
-    tmp_294 = xor tmp_293, __sla_macro_swar_string_mask_cx_21
-    !tmp_293
-    __sla_macro_swar_string_mask_nc_29 = add tmp_294, 0
-    !tmp_294
-    tmp_295 = or __sla_macro_swar_string_mask_qz_22, __sla_macro_swar_string_mask_bz_25
-    tmp_296 = -9187201950435737472
-    tmp_297 = tmp_296 as u64
-    tmp_298 = and tmp_297, __sla_macro_swar_string_mask_nw_28
-    !tmp_297
-    tmp_299 = and tmp_298, __sla_macro_swar_string_mask_nc_29
-    !tmp_298
-    tmp_300 = or tmp_295, tmp_299
-    !tmp_295
-    !tmp_299
-    !m
-    m = add tmp_300, 0
-    !tmp_300
-    !__sla_macro_swar_string_mask_qx_19
-    !__sla_macro_swar_string_mask_bx_20
-    !__sla_macro_swar_string_mask_cx_21
-    !__sla_macro_swar_string_mask_qz_22
-    !__sla_macro_swar_string_mask_bz_25
-    !__sla_macro_swar_string_mask_nw_28
-    !__sla_macro_swar_string_mask_nc_29
-    tmp_301 = 0
-    tmp_302 = eq m, tmp_301
-    !tmp_301
-    br tmp_302 -> L_THEN_82, L_ELSE_83
-
-L_THEN_82:
-    !tmp_302
-    tmp_303 = 8
-    tmp_304 = add dl, tmp_303
-    !tmp_303
+L_WHILE_BODY_38:
+    !tmp_120
+    tmp_121 = 0
+    rel = add tmp_121, 0
+    !tmp_121
+    EXPAND PTR_BYTE_ADD tmp_122, data, j
+    p = add tmp_122, 0
+    ^tmp_122
+    tmp_123 = sub n, j
+    left = add tmp_123, 0
+    !tmp_123
+    tmp_124 = 34
+    tmp_125 = 92
+    EXPAND PTR_SCAN_U8_PAIR rel, p, tmp_124, tmp_125, left
+    !tmp_124
+    !tmp_125
+    tmp_126 = add dl, rel
     !dl
-    dl = add tmp_304, 0
-    !tmp_304
-    tmp_305 = 8
-    tmp_306 = add j, tmp_305
-    !tmp_305
+    dl = add tmp_126, 0
+    !tmp_126
+    tmp_127 = add j, rel
     !j
-    j = add tmp_306, 0
-    !tmp_306
-    tmp_307 = 0
-    !has_byte
-    has_byte = or tmp_307, 0
-    !tmp_307
-    jmp L_MERGE_84
+    j = add tmp_127, 0
+    !tmp_127
+    tmp_128 = uge j, n
+    br tmp_128 -> L_THEN_41, L_ELSE_42
 
-L_ELSE_83:
-    !tmp_302
-    tmp_308 = 0
-    lane = add tmp_308, 0
-    !tmp_308
-    tmp_309 = 1
-    tmp_310 = sub m, tmp_309
-    !tmp_309
-    tmp_311 = xor m, tmp_310
-    !tmp_310
-    __sla_macro_swar_first_t_30 = add tmp_311, 0
-    !tmp_311
-    tmp_312 = -9187201950435737472
-    tmp_313 = tmp_312 as u64
-    tmp_314 = and __sla_macro_swar_first_t_30, tmp_313
-    !tmp_313
-    tmp_315 = 7
-    tmp_316 = lshr tmp_314, tmp_315
-    !tmp_314
-    !tmp_315
-    __sla_macro_swar_first_a_31 = add tmp_316, 0
-    !tmp_316
-    tmp_317 = 72340172838076673
-    tmp_318 = mul __sla_macro_swar_first_a_31, tmp_317
-    !tmp_317
-    __sla_macro_swar_first_p_32 = add tmp_318, 0
-    !tmp_318
-    tmp_319 = 56
-    tmp_320 = lshr __sla_macro_swar_first_p_32, tmp_319
-    !tmp_319
-    tmp_321 = 1
-    tmp_322 = sub tmp_320, tmp_321
-    !tmp_320
-    !tmp_321
-    !lane
-    lane = add tmp_322, 0
-    !tmp_322
-    !__sla_macro_swar_first_t_30
-    !__sla_macro_swar_first_a_31
-    !__sla_macro_swar_first_p_32
-    tmp_323 = add dl, lane
+L_THEN_41:
+    !tmp_128
+    tmp_129 = 0
+    !rel
+    !p
+    !left
+    !j
     !dl
-    dl = add tmp_323, 0
-    !tmp_323
-    tmp_324 = add j, lane
-    !j
-    j = add tmp_324, 0
-    !tmp_324
-    !lane
-    jmp L_MERGE_84
+    !data
+    !n
+    !start
+    return tmp_129
 
-L_MERGE_84:
-    !w
-    !m
-    jmp L_MERGE_81
+L_ELSE_42:
+    !tmp_128
+    jmp L_MERGE_43
 
-L_ELSE_80:
-    !tmp_257
-    jmp L_MERGE_81
+L_MERGE_43:
+    EXPAND PTR_BYTE_AT tmp_131, data, j
+    tmp_132 = 255
+    c = and tmp_131, tmp_132
+    !tmp_132
+    !tmp_131
+    tmp_133 = 34
+    tmp_134 = eq c, tmp_133
+    !tmp_133
+    br tmp_134 -> L_THEN_44, L_ELSE_45
 
-L_MERGE_81:
-    tmp_327 = or has_byte, 0
-    br tmp_327 -> L_THEN_85, L_ELSE_86
-
-L_THEN_85:
-    !tmp_327
-    EXPAND PTR_BYTE_AT tmp_328, data, j
-    tmp_329 = 255
-    c = and tmp_328, tmp_329
-    !tmp_329
-    !tmp_328
-    tmp_330 = 34
-    tmp_331 = eq c, tmp_330
-    !tmp_330
-    br tmp_331 -> L_THEN_88, L_ELSE_89
-
-L_THEN_88:
-    !tmp_331
-    tmp_332 = 0
-    pk_1 = add tmp_332, 0
-    !tmp_332
-    tmp_333 = 1
-    tmp_334 = add j, tmp_333
-    !tmp_333
-    tmp_335 = 4294967295
-    tmp_336 = and tmp_334, tmp_335
-    !tmp_335
-    __sla_macro_pack2_h_33 = add tmp_336, 0
-    !tmp_336
-    tmp_337 = 4294967296
-    tmp_338 = mul __sla_macro_pack2_h_33, tmp_337
-    !tmp_337
-    __sla_macro_pack2_shifted_34 = add tmp_338, 0
-    !tmp_338
-    tmp_339 = 4294967295
-    tmp_340 = and dl, tmp_339
-    !tmp_339
-    tmp_341 = add __sla_macro_pack2_shifted_34, tmp_340
-    !tmp_340
+L_THEN_44:
+    !tmp_134
+    tmp_135 = 0
+    pk_1 = add tmp_135, 0
+    !tmp_135
+    tmp_136 = 1
+    tmp_137 = add j, tmp_136
+    !tmp_136
+    tmp_138 = 4294967295
+    tmp_139 = and tmp_137, tmp_138
+    !tmp_138
+    __sla_macro_pack2_h_0 = add tmp_139, 0
+    !tmp_139
+    tmp_140 = 4294967296
+    tmp_141 = mul __sla_macro_pack2_h_0, tmp_140
+    !tmp_140
+    __sla_macro_pack2_shifted_1 = add tmp_141, 0
+    !tmp_141
+    tmp_142 = 4294967295
+    tmp_143 = and dl, tmp_142
+    !tmp_142
+    tmp_144 = add __sla_macro_pack2_shifted_1, tmp_143
+    !tmp_143
     !pk_1
-    pk_1 = add tmp_341, 0
-    !tmp_341
-    !__sla_macro_pack2_h_33
-    !__sla_macro_pack2_shifted_34
-    !tmp_334
+    pk_1 = add tmp_144, 0
+    !tmp_144
+    !__sla_macro_pack2_h_0
+    !__sla_macro_pack2_shifted_1
+    !tmp_137
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
@@ -1198,1208 +572,1215 @@ L_THEN_88:
     !start
     return pk_1
 
-L_ELSE_89:
-    !tmp_331
-    jmp L_MERGE_90
+L_ELSE_45:
+    !tmp_134
+    jmp L_MERGE_46
 
-L_MERGE_90:
-    tmp_343 = 92
-    tmp_344 = eq c, tmp_343
-    !tmp_343
-    br tmp_344 -> L_THEN_91, L_ELSE_92
+L_MERGE_46:
+    tmp_146 = 92
+    tmp_147 = eq c, tmp_146
+    !tmp_146
+    br tmp_147 -> L_THEN_47, L_ELSE_48
 
-L_THEN_91:
-    !tmp_344
-    tmp_345 = 1
-    tmp_346 = add j, tmp_345
-    !tmp_345
-    tmp_347 = uge tmp_346, n
-    !tmp_346
-    br tmp_347 -> L_THEN_94, L_ELSE_95
+L_THEN_47:
+    !tmp_147
+    tmp_148 = 1
+    tmp_149 = add j, tmp_148
+    !tmp_148
+    tmp_150 = uge tmp_149, n
+    !tmp_149
+    br tmp_150 -> L_THEN_50, L_ELSE_51
 
-L_THEN_94:
-    !tmp_347
-    tmp_348 = 0
+L_THEN_50:
+    !tmp_150
+    tmp_151 = 0
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
     !n
     !start
-    return tmp_348
+    return tmp_151
 
-L_ELSE_95:
-    !tmp_347
-    jmp L_MERGE_96
+L_ELSE_51:
+    !tmp_150
+    jmp L_MERGE_52
 
-L_MERGE_96:
-    tmp_351 = 1
-    tmp_352 = add j, tmp_351
-    !tmp_351
-    EXPAND PTR_BYTE_AT tmp_350, data, tmp_352
-    !tmp_352
-    tmp_353 = 255
-    e = and tmp_350, tmp_353
-    !tmp_353
-    !tmp_350
-    tmp_354 = 34
-    tmp_355 = eq e, tmp_354
-    !tmp_354
-    tmp_356 = stack_alloc 1
-    store tmp_356+0, tmp_355 as u8
-    br tmp_355 -> L_SC_SKIP_98, L_SC_RHS_97
+L_MERGE_52:
+    tmp_154 = 1
+    tmp_155 = add j, tmp_154
+    !tmp_154
+    EXPAND PTR_BYTE_AT tmp_153, data, tmp_155
+    !tmp_155
+    tmp_156 = 255
+    e = and tmp_153, tmp_156
+    !tmp_156
+    !tmp_153
+    tmp_157 = 34
+    tmp_158 = eq e, tmp_157
+    !tmp_157
+    tmp_159 = stack_alloc 1
+    store tmp_159+0, tmp_158 as u8
+    br tmp_158 -> L_SC_SKIP_54, L_SC_RHS_53
 
-L_SC_RHS_97:
-    tmp_357 = 92
-    tmp_358 = eq e, tmp_357
-    !tmp_357
-    store tmp_356+0, tmp_358 as u8
-    !tmp_358
-    jmp L_SC_MERGE_99
+L_SC_RHS_53:
+    tmp_160 = 92
+    tmp_161 = eq e, tmp_160
+    !tmp_160
+    store tmp_159+0, tmp_161 as u8
+    !tmp_161
+    jmp L_SC_MERGE_55
 
-L_SC_SKIP_98:
-    jmp L_SC_MERGE_99
+L_SC_SKIP_54:
+    jmp L_SC_MERGE_55
 
-L_SC_MERGE_99:
-    tmp_359 = load tmp_356+0 as u8
-    !tmp_355
-    tmp_360 = stack_alloc 1
-    store tmp_360+0, tmp_359 as u8
-    br tmp_359 -> L_SC_SKIP_101, L_SC_RHS_100
+L_SC_MERGE_55:
+    tmp_162 = load tmp_159+0 as u8
+    !tmp_158
+    tmp_163 = stack_alloc 1
+    store tmp_163+0, tmp_162 as u8
+    br tmp_162 -> L_SC_SKIP_57, L_SC_RHS_56
 
-L_SC_RHS_100:
-    tmp_361 = 47
-    tmp_362 = eq e, tmp_361
-    !tmp_361
-    store tmp_360+0, tmp_362 as u8
-    !tmp_362
-    jmp L_SC_MERGE_102
+L_SC_RHS_56:
+    tmp_164 = 47
+    tmp_165 = eq e, tmp_164
+    !tmp_164
+    store tmp_163+0, tmp_165 as u8
+    !tmp_165
+    jmp L_SC_MERGE_58
 
-L_SC_SKIP_101:
-    jmp L_SC_MERGE_102
+L_SC_SKIP_57:
+    jmp L_SC_MERGE_58
 
-L_SC_MERGE_102:
-    tmp_363 = load tmp_360+0 as u8
-    !tmp_359
-    tmp_364 = stack_alloc 1
-    store tmp_364+0, tmp_363 as u8
-    br tmp_363 -> L_SC_SKIP_104, L_SC_RHS_103
+L_SC_MERGE_58:
+    tmp_166 = load tmp_163+0 as u8
+    !tmp_162
+    tmp_167 = stack_alloc 1
+    store tmp_167+0, tmp_166 as u8
+    br tmp_166 -> L_SC_SKIP_60, L_SC_RHS_59
 
-L_SC_RHS_103:
-    tmp_365 = 98
-    tmp_366 = eq e, tmp_365
-    !tmp_365
-    store tmp_364+0, tmp_366 as u8
-    !tmp_366
-    jmp L_SC_MERGE_105
+L_SC_RHS_59:
+    tmp_168 = 98
+    tmp_169 = eq e, tmp_168
+    !tmp_168
+    store tmp_167+0, tmp_169 as u8
+    !tmp_169
+    jmp L_SC_MERGE_61
 
-L_SC_SKIP_104:
-    jmp L_SC_MERGE_105
+L_SC_SKIP_60:
+    jmp L_SC_MERGE_61
 
-L_SC_MERGE_105:
-    tmp_367 = load tmp_364+0 as u8
-    !tmp_363
-    tmp_368 = stack_alloc 1
-    store tmp_368+0, tmp_367 as u8
-    br tmp_367 -> L_SC_SKIP_107, L_SC_RHS_106
+L_SC_MERGE_61:
+    tmp_170 = load tmp_167+0 as u8
+    !tmp_166
+    tmp_171 = stack_alloc 1
+    store tmp_171+0, tmp_170 as u8
+    br tmp_170 -> L_SC_SKIP_63, L_SC_RHS_62
 
-L_SC_RHS_106:
-    tmp_369 = 102
-    tmp_370 = eq e, tmp_369
-    !tmp_369
-    store tmp_368+0, tmp_370 as u8
-    !tmp_370
-    jmp L_SC_MERGE_108
+L_SC_RHS_62:
+    tmp_172 = 102
+    tmp_173 = eq e, tmp_172
+    !tmp_172
+    store tmp_171+0, tmp_173 as u8
+    !tmp_173
+    jmp L_SC_MERGE_64
 
-L_SC_SKIP_107:
-    jmp L_SC_MERGE_108
+L_SC_SKIP_63:
+    jmp L_SC_MERGE_64
 
-L_SC_MERGE_108:
-    tmp_371 = load tmp_368+0 as u8
-    !tmp_367
-    tmp_372 = stack_alloc 1
-    store tmp_372+0, tmp_371 as u8
-    br tmp_371 -> L_SC_SKIP_110, L_SC_RHS_109
+L_SC_MERGE_64:
+    tmp_174 = load tmp_171+0 as u8
+    !tmp_170
+    tmp_175 = stack_alloc 1
+    store tmp_175+0, tmp_174 as u8
+    br tmp_174 -> L_SC_SKIP_66, L_SC_RHS_65
 
-L_SC_RHS_109:
-    tmp_373 = 110
-    tmp_374 = eq e, tmp_373
-    !tmp_373
-    store tmp_372+0, tmp_374 as u8
-    !tmp_374
-    jmp L_SC_MERGE_111
+L_SC_RHS_65:
+    tmp_176 = 110
+    tmp_177 = eq e, tmp_176
+    !tmp_176
+    store tmp_175+0, tmp_177 as u8
+    !tmp_177
+    jmp L_SC_MERGE_67
 
-L_SC_SKIP_110:
-    jmp L_SC_MERGE_111
+L_SC_SKIP_66:
+    jmp L_SC_MERGE_67
 
-L_SC_MERGE_111:
-    tmp_375 = load tmp_372+0 as u8
-    !tmp_371
-    tmp_376 = stack_alloc 1
-    store tmp_376+0, tmp_375 as u8
-    br tmp_375 -> L_SC_SKIP_113, L_SC_RHS_112
+L_SC_MERGE_67:
+    tmp_178 = load tmp_175+0 as u8
+    !tmp_174
+    tmp_179 = stack_alloc 1
+    store tmp_179+0, tmp_178 as u8
+    br tmp_178 -> L_SC_SKIP_69, L_SC_RHS_68
 
-L_SC_RHS_112:
-    tmp_377 = 114
-    tmp_378 = eq e, tmp_377
-    !tmp_377
-    store tmp_376+0, tmp_378 as u8
-    !tmp_378
-    jmp L_SC_MERGE_114
+L_SC_RHS_68:
+    tmp_180 = 114
+    tmp_181 = eq e, tmp_180
+    !tmp_180
+    store tmp_179+0, tmp_181 as u8
+    !tmp_181
+    jmp L_SC_MERGE_70
 
-L_SC_SKIP_113:
-    jmp L_SC_MERGE_114
+L_SC_SKIP_69:
+    jmp L_SC_MERGE_70
 
-L_SC_MERGE_114:
-    tmp_379 = load tmp_376+0 as u8
-    !tmp_375
-    tmp_380 = stack_alloc 1
-    store tmp_380+0, tmp_379 as u8
-    br tmp_379 -> L_SC_SKIP_116, L_SC_RHS_115
+L_SC_MERGE_70:
+    tmp_182 = load tmp_179+0 as u8
+    !tmp_178
+    tmp_183 = stack_alloc 1
+    store tmp_183+0, tmp_182 as u8
+    br tmp_182 -> L_SC_SKIP_72, L_SC_RHS_71
 
-L_SC_RHS_115:
-    tmp_381 = 116
-    tmp_382 = eq e, tmp_381
-    !tmp_381
-    store tmp_380+0, tmp_382 as u8
-    !tmp_382
-    jmp L_SC_MERGE_117
+L_SC_RHS_71:
+    tmp_184 = 116
+    tmp_185 = eq e, tmp_184
+    !tmp_184
+    store tmp_183+0, tmp_185 as u8
+    !tmp_185
+    jmp L_SC_MERGE_73
 
-L_SC_SKIP_116:
-    jmp L_SC_MERGE_117
+L_SC_SKIP_72:
+    jmp L_SC_MERGE_73
 
-L_SC_MERGE_117:
-    tmp_383 = load tmp_380+0 as u8
-    !tmp_379
-    br tmp_383 -> L_THEN_118, L_ELSE_119
+L_SC_MERGE_73:
+    tmp_186 = load tmp_183+0 as u8
+    !tmp_182
+    br tmp_186 -> L_THEN_74, L_ELSE_75
 
-L_THEN_118:
-    !tmp_383
-    tmp_384 = 1
-    tmp_385 = add dl, tmp_384
-    !tmp_384
+L_THEN_74:
+    !tmp_186
+    tmp_187 = 1
+    tmp_188 = add dl, tmp_187
+    !tmp_187
     !dl
-    dl = add tmp_385, 0
-    !tmp_385
-    tmp_386 = 2
-    tmp_387 = add j, tmp_386
-    !tmp_386
+    dl = add tmp_188, 0
+    !tmp_188
+    tmp_189 = 2
+    tmp_190 = add j, tmp_189
+    !tmp_189
     !j
-    j = add tmp_387, 0
-    !tmp_387
-    jmp L_MERGE_120
+    j = add tmp_190, 0
+    !tmp_190
+    jmp L_MERGE_76
 
-L_ELSE_119:
-    !tmp_383
-    tmp_388 = 117
-    tmp_389 = eq e, tmp_388
-    !tmp_388
-    br tmp_389 -> L_THEN_121, L_ELSE_122
+L_ELSE_75:
+    !tmp_186
+    tmp_191 = 117
+    tmp_192 = eq e, tmp_191
+    !tmp_191
+    br tmp_192 -> L_THEN_77, L_ELSE_78
 
-L_THEN_121:
-    !tmp_389
-    tmp_390 = 2
-    tmp_391 = add j, tmp_390
-    !tmp_390
-    tmp_392 = call @sla__read_hex4(data, tmp_391, n)
-    !tmp_391
-    cp = add tmp_392, 0
-    !tmp_392
-    tmp_393 = -1
-    tmp_394 = tmp_393 as u64
-    tmp_395 = eq cp, tmp_394
-    !tmp_394
-    br tmp_395 -> L_THEN_124, L_ELSE_125
+L_THEN_77:
+    !tmp_192
+    tmp_193 = 2
+    tmp_194 = add j, tmp_193
+    !tmp_193
+    tmp_195 = call @sla__read_hex4(data, tmp_194, n)
+    !tmp_194
+    cp = add tmp_195, 0
+    !tmp_195
+    tmp_196 = -1
+    tmp_197 = tmp_196 as u64
+    tmp_198 = eq cp, tmp_197
+    !tmp_197
+    br tmp_198 -> L_THEN_80, L_ELSE_81
 
-L_THEN_124:
-    !tmp_395
-    tmp_396 = 0
+L_THEN_80:
+    !tmp_198
+    tmp_199 = 0
     !cp
     !e
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
     !n
     !start
-    return tmp_396
+    return tmp_199
 
-L_ELSE_125:
-    !tmp_395
-    jmp L_MERGE_126
+L_ELSE_81:
+    !tmp_198
+    jmp L_MERGE_82
 
-L_MERGE_126:
-    tmp_398 = 6
-    tmp_399 = add j, tmp_398
-    !tmp_398
+L_MERGE_82:
+    tmp_201 = 6
+    tmp_202 = add j, tmp_201
+    !tmp_201
     !j
-    j = add tmp_399, 0
-    !tmp_399
-    tmp_400 = 55296
-    tmp_401 = uge cp, tmp_400
-    !tmp_400
-    tmp_402 = stack_alloc 1
-    store tmp_402+0, tmp_401 as u8
-    br tmp_401 -> L_SC_RHS_127, L_SC_SKIP_128
+    j = add tmp_202, 0
+    !tmp_202
+    tmp_203 = 55296
+    tmp_204 = uge cp, tmp_203
+    !tmp_203
+    tmp_205 = stack_alloc 1
+    store tmp_205+0, tmp_204 as u8
+    br tmp_204 -> L_SC_RHS_83, L_SC_SKIP_84
 
-L_SC_RHS_127:
-    tmp_403 = 56319
-    tmp_404 = ule cp, tmp_403
-    !tmp_403
-    store tmp_402+0, tmp_404 as u8
-    !tmp_404
-    jmp L_SC_MERGE_129
+L_SC_RHS_83:
+    tmp_206 = 56319
+    tmp_207 = ule cp, tmp_206
+    !tmp_206
+    store tmp_205+0, tmp_207 as u8
+    !tmp_207
+    jmp L_SC_MERGE_85
 
-L_SC_SKIP_128:
-    jmp L_SC_MERGE_129
+L_SC_SKIP_84:
+    jmp L_SC_MERGE_85
 
-L_SC_MERGE_129:
-    tmp_405 = load tmp_402+0 as u8
-    !tmp_401
-    br tmp_405 -> L_THEN_130, L_ELSE_131
+L_SC_MERGE_85:
+    tmp_208 = load tmp_205+0 as u8
+    !tmp_204
+    br tmp_208 -> L_THEN_86, L_ELSE_87
 
-L_THEN_130:
-    !tmp_405
-    tmp_406 = 6
-    tmp_407 = add j, tmp_406
-    !tmp_406
-    tmp_408 = ugt tmp_407, n
-    !tmp_407
-    tmp_409 = stack_alloc 1
-    store tmp_409+0, tmp_408 as u8
-    br tmp_408 -> L_SC_SKIP_134, L_SC_RHS_133
+L_THEN_86:
+    !tmp_208
+    tmp_209 = 6
+    tmp_210 = add j, tmp_209
+    !tmp_209
+    tmp_211 = ugt tmp_210, n
+    !tmp_210
+    tmp_212 = stack_alloc 1
+    store tmp_212+0, tmp_211 as u8
+    br tmp_211 -> L_SC_SKIP_90, L_SC_RHS_89
 
-L_SC_RHS_133:
-    EXPAND PTR_BYTE_AT tmp_410, data, j
-    tmp_411 = 92
-    tmp_412 = ne tmp_410, tmp_411
-    !tmp_410
-    !tmp_411
-    store tmp_409+0, tmp_412 as u8
-    !tmp_412
-    jmp L_SC_MERGE_135
+L_SC_RHS_89:
+    EXPAND PTR_BYTE_AT tmp_213, data, j
+    tmp_214 = 92
+    tmp_215 = ne tmp_213, tmp_214
+    !tmp_213
+    !tmp_214
+    store tmp_212+0, tmp_215 as u8
+    !tmp_215
+    jmp L_SC_MERGE_91
 
-L_SC_SKIP_134:
-    jmp L_SC_MERGE_135
+L_SC_SKIP_90:
+    jmp L_SC_MERGE_91
 
-L_SC_MERGE_135:
-    tmp_413 = load tmp_409+0 as u8
-    !tmp_408
-    tmp_414 = stack_alloc 1
-    store tmp_414+0, tmp_413 as u8
-    br tmp_413 -> L_SC_SKIP_137, L_SC_RHS_136
+L_SC_MERGE_91:
+    tmp_216 = load tmp_212+0 as u8
+    !tmp_211
+    tmp_217 = stack_alloc 1
+    store tmp_217+0, tmp_216 as u8
+    br tmp_216 -> L_SC_SKIP_93, L_SC_RHS_92
 
-L_SC_RHS_136:
-    tmp_416 = 1
-    tmp_417 = add j, tmp_416
-    !tmp_416
-    EXPAND PTR_BYTE_AT tmp_415, data, tmp_417
-    !tmp_417
-    tmp_418 = 117
-    tmp_419 = ne tmp_415, tmp_418
-    !tmp_415
-    !tmp_418
-    store tmp_414+0, tmp_419 as u8
-    !tmp_419
-    jmp L_SC_MERGE_138
+L_SC_RHS_92:
+    tmp_219 = 1
+    tmp_220 = add j, tmp_219
+    !tmp_219
+    EXPAND PTR_BYTE_AT tmp_218, data, tmp_220
+    !tmp_220
+    tmp_221 = 117
+    tmp_222 = ne tmp_218, tmp_221
+    !tmp_218
+    !tmp_221
+    store tmp_217+0, tmp_222 as u8
+    !tmp_222
+    jmp L_SC_MERGE_94
 
-L_SC_SKIP_137:
-    jmp L_SC_MERGE_138
+L_SC_SKIP_93:
+    jmp L_SC_MERGE_94
 
-L_SC_MERGE_138:
-    tmp_420 = load tmp_414+0 as u8
-    !tmp_413
-    br tmp_420 -> L_THEN_139, L_ELSE_140
+L_SC_MERGE_94:
+    tmp_223 = load tmp_217+0 as u8
+    !tmp_216
+    br tmp_223 -> L_THEN_95, L_ELSE_96
 
-L_THEN_139:
-    !tmp_420
-    tmp_421 = 0
+L_THEN_95:
+    !tmp_223
+    tmp_224 = 0
     !cp
     !e
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
     !n
     !start
-    return tmp_421
+    return tmp_224
 
-L_ELSE_140:
-    !tmp_420
-    jmp L_MERGE_141
+L_ELSE_96:
+    !tmp_223
+    jmp L_MERGE_97
 
-L_MERGE_141:
-    tmp_423 = 2
-    tmp_424 = add j, tmp_423
-    !tmp_423
-    tmp_425 = call @sla__read_hex4(data, tmp_424, n)
-    !tmp_424
-    lo = add tmp_425, 0
-    !tmp_425
-    tmp_426 = -1
-    tmp_427 = tmp_426 as u64
-    tmp_428 = eq lo, tmp_427
-    !tmp_427
-    tmp_429 = stack_alloc 1
-    store tmp_429+0, tmp_428 as u8
-    br tmp_428 -> L_SC_SKIP_143, L_SC_RHS_142
+L_MERGE_97:
+    tmp_226 = 2
+    tmp_227 = add j, tmp_226
+    !tmp_226
+    tmp_228 = call @sla__read_hex4(data, tmp_227, n)
+    !tmp_227
+    lo = add tmp_228, 0
+    !tmp_228
+    tmp_229 = -1
+    tmp_230 = tmp_229 as u64
+    tmp_231 = eq lo, tmp_230
+    !tmp_230
+    tmp_232 = stack_alloc 1
+    store tmp_232+0, tmp_231 as u8
+    br tmp_231 -> L_SC_SKIP_99, L_SC_RHS_98
 
-L_SC_RHS_142:
-    tmp_430 = 56320
-    tmp_431 = ult lo, tmp_430
-    !tmp_430
-    store tmp_429+0, tmp_431 as u8
-    !tmp_431
-    jmp L_SC_MERGE_144
+L_SC_RHS_98:
+    tmp_233 = 56320
+    tmp_234 = ult lo, tmp_233
+    !tmp_233
+    store tmp_232+0, tmp_234 as u8
+    !tmp_234
+    jmp L_SC_MERGE_100
 
-L_SC_SKIP_143:
-    jmp L_SC_MERGE_144
+L_SC_SKIP_99:
+    jmp L_SC_MERGE_100
 
-L_SC_MERGE_144:
-    tmp_432 = load tmp_429+0 as u8
-    !tmp_428
-    tmp_433 = stack_alloc 1
-    store tmp_433+0, tmp_432 as u8
-    br tmp_432 -> L_SC_SKIP_146, L_SC_RHS_145
+L_SC_MERGE_100:
+    tmp_235 = load tmp_232+0 as u8
+    !tmp_231
+    tmp_236 = stack_alloc 1
+    store tmp_236+0, tmp_235 as u8
+    br tmp_235 -> L_SC_SKIP_102, L_SC_RHS_101
 
-L_SC_RHS_145:
-    tmp_434 = 57343
-    tmp_435 = ugt lo, tmp_434
-    !tmp_434
-    store tmp_433+0, tmp_435 as u8
-    !tmp_435
-    jmp L_SC_MERGE_147
+L_SC_RHS_101:
+    tmp_237 = 57343
+    tmp_238 = ugt lo, tmp_237
+    !tmp_237
+    store tmp_236+0, tmp_238 as u8
+    !tmp_238
+    jmp L_SC_MERGE_103
 
-L_SC_SKIP_146:
-    jmp L_SC_MERGE_147
+L_SC_SKIP_102:
+    jmp L_SC_MERGE_103
 
-L_SC_MERGE_147:
-    tmp_436 = load tmp_433+0 as u8
-    !tmp_432
-    br tmp_436 -> L_THEN_148, L_ELSE_149
+L_SC_MERGE_103:
+    tmp_239 = load tmp_236+0 as u8
+    !tmp_235
+    br tmp_239 -> L_THEN_104, L_ELSE_105
 
-L_THEN_148:
-    !tmp_436
-    tmp_437 = 0
+L_THEN_104:
+    !tmp_239
+    tmp_240 = 0
     !lo
     !cp
     !e
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
     !n
     !start
-    return tmp_437
+    return tmp_240
 
-L_ELSE_149:
-    !tmp_436
-    jmp L_MERGE_150
+L_ELSE_105:
+    !tmp_239
+    jmp L_MERGE_106
 
-L_MERGE_150:
-    tmp_439 = 6
-    tmp_440 = add j, tmp_439
-    !tmp_439
+L_MERGE_106:
+    tmp_242 = 6
+    tmp_243 = add j, tmp_242
+    !tmp_242
     !j
-    j = add tmp_440, 0
-    !tmp_440
-    tmp_441 = 65536
-    tmp_442 = 55296
-    tmp_443 = sub cp, tmp_442
-    !tmp_442
-    tmp_444 = 1024
-    tmp_445 = mul tmp_443, tmp_444
-    !tmp_443
-    !tmp_444
-    tmp_446 = add tmp_441, tmp_445
-    !tmp_441
-    !tmp_445
-    tmp_447 = 56320
-    tmp_448 = sub lo, tmp_447
-    !tmp_447
-    tmp_449 = add tmp_446, tmp_448
-    !tmp_446
-    !tmp_448
-    full = add tmp_449, 0
-    !tmp_449
-    tmp_450 = call @sla__utf8_len(full)
-    tmp_451 = add dl, tmp_450
-    !tmp_450
+    j = add tmp_243, 0
+    !tmp_243
+    tmp_244 = 65536
+    tmp_245 = 55296
+    tmp_246 = sub cp, tmp_245
+    !tmp_245
+    tmp_247 = 1024
+    tmp_248 = mul tmp_246, tmp_247
+    !tmp_246
+    !tmp_247
+    tmp_249 = add tmp_244, tmp_248
+    !tmp_244
+    !tmp_248
+    tmp_250 = 56320
+    tmp_251 = sub lo, tmp_250
+    !tmp_250
+    tmp_252 = add tmp_249, tmp_251
+    !tmp_249
+    !tmp_251
+    full = add tmp_252, 0
+    !tmp_252
+    tmp_253 = call @sla__utf8_len(full)
+    tmp_254 = add dl, tmp_253
+    !tmp_253
     !dl
-    dl = add tmp_451, 0
-    !tmp_451
+    dl = add tmp_254, 0
+    !tmp_254
     !lo
     !full
-    jmp L_MERGE_132
+    jmp L_MERGE_88
 
-L_ELSE_131:
-    !tmp_405
-    tmp_452 = 56320
-    tmp_453 = uge cp, tmp_452
-    !tmp_452
-    tmp_454 = stack_alloc 1
-    store tmp_454+0, tmp_453 as u8
-    br tmp_453 -> L_SC_RHS_151, L_SC_SKIP_152
+L_ELSE_87:
+    !tmp_208
+    tmp_255 = 56320
+    tmp_256 = uge cp, tmp_255
+    !tmp_255
+    tmp_257 = stack_alloc 1
+    store tmp_257+0, tmp_256 as u8
+    br tmp_256 -> L_SC_RHS_107, L_SC_SKIP_108
 
-L_SC_RHS_151:
-    tmp_455 = 57343
-    tmp_456 = ule cp, tmp_455
-    !tmp_455
-    store tmp_454+0, tmp_456 as u8
-    !tmp_456
-    jmp L_SC_MERGE_153
+L_SC_RHS_107:
+    tmp_258 = 57343
+    tmp_259 = ule cp, tmp_258
+    !tmp_258
+    store tmp_257+0, tmp_259 as u8
+    !tmp_259
+    jmp L_SC_MERGE_109
 
-L_SC_SKIP_152:
-    jmp L_SC_MERGE_153
+L_SC_SKIP_108:
+    jmp L_SC_MERGE_109
 
-L_SC_MERGE_153:
-    tmp_457 = load tmp_454+0 as u8
-    !tmp_453
-    br tmp_457 -> L_THEN_154, L_ELSE_155
+L_SC_MERGE_109:
+    tmp_260 = load tmp_257+0 as u8
+    !tmp_256
+    br tmp_260 -> L_THEN_110, L_ELSE_111
 
-L_THEN_154:
-    !tmp_457
-    tmp_458 = 0
+L_THEN_110:
+    !tmp_260
+    tmp_261 = 0
     !cp
     !e
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
     !n
     !start
-    return tmp_458
+    return tmp_261
 
-L_ELSE_155:
-    !tmp_457
-    tmp_459 = call @sla__utf8_len(cp)
-    tmp_460 = add dl, tmp_459
-    !tmp_459
+L_ELSE_111:
+    !tmp_260
+    tmp_262 = call @sla__utf8_len(cp)
+    tmp_263 = add dl, tmp_262
+    !tmp_262
     !dl
-    dl = add tmp_460, 0
-    !tmp_460
-    jmp L_MERGE_156
+    dl = add tmp_263, 0
+    !tmp_263
+    jmp L_MERGE_112
 
-L_MERGE_156:
-    jmp L_MERGE_132
+L_MERGE_112:
+    jmp L_MERGE_88
 
-L_MERGE_132:
+L_MERGE_88:
     !cp
-    jmp L_MERGE_123
+    jmp L_MERGE_79
 
-L_ELSE_122:
-    !tmp_389
-    tmp_463 = 0
+L_ELSE_78:
+    !tmp_192
+    tmp_266 = 0
     !e
     !c
-    !has_byte
+    !rel
+    !p
+    !left
     !j
     !dl
     !data
     !n
     !start
-    return tmp_463
+    return tmp_266
 
-L_MERGE_123:
-    jmp L_MERGE_120
+L_MERGE_79:
+    jmp L_MERGE_76
 
-L_MERGE_120:
+L_MERGE_76:
     !e
-    jmp L_MERGE_93
+    jmp L_MERGE_49
 
-L_ELSE_92:
-    !tmp_344
-    tmp_466 = 1
-    tmp_467 = add dl, tmp_466
-    !tmp_466
+L_ELSE_48:
+    !tmp_147
+    tmp_269 = 1
+    tmp_270 = add dl, tmp_269
+    !tmp_269
     !dl
-    dl = add tmp_467, 0
-    !tmp_467
-    tmp_468 = 1
-    tmp_469 = add j, tmp_468
-    !tmp_468
+    dl = add tmp_270, 0
+    !tmp_270
+    tmp_271 = 1
+    tmp_272 = add j, tmp_271
+    !tmp_271
     !j
-    j = add tmp_469, 0
-    !tmp_469
-    jmp L_MERGE_93
+    j = add tmp_272, 0
+    !tmp_272
+    jmp L_MERGE_49
 
-L_MERGE_93:
+L_MERGE_49:
     !c
-    jmp L_MERGE_87
+    !rel
+    !left
+    !p
+    jmp L_WHILE_HEAD_37
 
-L_ELSE_86:
-    !tmp_327
-    jmp L_MERGE_87
+L_WHILE_COND_FALSE_39:
+    !tmp_120
+    jmp L_WHILE_EXIT_40
 
-L_MERGE_87:
-    !has_byte
-    jmp L_WHILE_HEAD_75
-
-L_WHILE_COND_FALSE_77:
-    !tmp_253
-    jmp L_WHILE_EXIT_78
-
-L_WHILE_EXIT_78:
-    tmp_472 = 0
+L_WHILE_EXIT_40:
+    tmp_274 = 0
     !j
     !dl
     !data
     !n
     !start
-    return tmp_472
+    return tmp_274
 
 @sla__scan_number(data: ptr, n: u64, start: u64, arena: ptr) -> u64:
 L_ENTRY:
     j = add start, 0
-    tmp_473 = 0
-    neg = or tmp_473, 0
-    !tmp_473
-    tmp_474 = ult j, n
-    tmp_475 = stack_alloc 1
-    store tmp_475+0, tmp_474 as u8
-    br tmp_474 -> L_SC_RHS_157, L_SC_SKIP_158
+    tmp_275 = 0
+    neg = or tmp_275, 0
+    !tmp_275
+    tmp_276 = ult j, n
+    tmp_277 = stack_alloc 1
+    store tmp_277+0, tmp_276 as u8
+    br tmp_276 -> L_SC_RHS_113, L_SC_SKIP_114
 
-L_SC_RHS_157:
-    EXPAND PTR_BYTE_AT tmp_476, data, j
-    tmp_477 = 45
-    tmp_478 = eq tmp_476, tmp_477
-    !tmp_476
-    !tmp_477
-    store tmp_475+0, tmp_478 as u8
-    !tmp_478
-    jmp L_SC_MERGE_159
+L_SC_RHS_113:
+    EXPAND PTR_BYTE_AT tmp_278, data, j
+    tmp_279 = 45
+    tmp_280 = eq tmp_278, tmp_279
+    !tmp_278
+    !tmp_279
+    store tmp_277+0, tmp_280 as u8
+    !tmp_280
+    jmp L_SC_MERGE_115
 
-L_SC_SKIP_158:
-    jmp L_SC_MERGE_159
+L_SC_SKIP_114:
+    jmp L_SC_MERGE_115
 
-L_SC_MERGE_159:
-    tmp_479 = load tmp_475+0 as u8
-    !tmp_474
-    br tmp_479 -> L_THEN_160, L_ELSE_161
+L_SC_MERGE_115:
+    tmp_281 = load tmp_277+0 as u8
+    !tmp_276
+    br tmp_281 -> L_THEN_116, L_ELSE_117
 
-L_THEN_160:
-    !tmp_479
-    tmp_480 = 1
+L_THEN_116:
+    !tmp_281
+    tmp_282 = 1
     !neg
-    neg = or tmp_480, 0
-    !tmp_480
-    tmp_481 = 1
-    tmp_482 = add j, tmp_481
-    !tmp_481
+    neg = or tmp_282, 0
+    !tmp_282
+    tmp_283 = 1
+    tmp_284 = add j, tmp_283
+    !tmp_283
     !j
-    j = add tmp_482, 0
-    !tmp_482
-    jmp L_MERGE_162
+    j = add tmp_284, 0
+    !tmp_284
+    jmp L_MERGE_118
 
-L_ELSE_161:
-    !tmp_479
-    jmp L_MERGE_162
+L_ELSE_117:
+    !tmp_281
+    jmp L_MERGE_118
 
-L_MERGE_162:
-    tmp_484 = uge j, n
-    br tmp_484 -> L_THEN_163, L_ELSE_164
+L_MERGE_118:
+    tmp_286 = uge j, n
+    br tmp_286 -> L_THEN_119, L_ELSE_120
 
-L_THEN_163:
-    !tmp_484
-    tmp_485 = 0
+L_THEN_119:
+    !tmp_286
+    tmp_287 = 0
     !j
     !neg
     !data
     !n
     !start
     !arena
-    return tmp_485
+    return tmp_287
+
+L_ELSE_120:
+    !tmp_286
+    jmp L_MERGE_121
+
+L_MERGE_121:
+    tmp_289 = 0
+    val = add tmp_289, 0
+    !tmp_289
+    EXPAND PTR_BYTE_AT tmp_290, data, j
+    tmp_291 = 255
+    c = and tmp_290, tmp_291
+    !tmp_291
+    !tmp_290
+    tmp_292 = 48
+    tmp_293 = eq c, tmp_292
+    !tmp_292
+    br tmp_293 -> L_THEN_122, L_ELSE_123
+
+L_THEN_122:
+    !tmp_293
+    tmp_294 = 1
+    tmp_295 = add j, tmp_294
+    !tmp_294
+    !j
+    j = add tmp_295, 0
+    !tmp_295
+    jmp L_MERGE_124
+
+L_ELSE_123:
+    !tmp_293
+    tmp_296 = 49
+    tmp_297 = uge c, tmp_296
+    !tmp_296
+    tmp_298 = stack_alloc 1
+    store tmp_298+0, tmp_297 as u8
+    br tmp_297 -> L_SC_RHS_125, L_SC_SKIP_126
+
+L_SC_RHS_125:
+    tmp_299 = 57
+    tmp_300 = ule c, tmp_299
+    !tmp_299
+    store tmp_298+0, tmp_300 as u8
+    !tmp_300
+    jmp L_SC_MERGE_127
+
+L_SC_SKIP_126:
+    jmp L_SC_MERGE_127
+
+L_SC_MERGE_127:
+    tmp_301 = load tmp_298+0 as u8
+    !tmp_297
+    br tmp_301 -> L_THEN_128, L_ELSE_129
+
+L_THEN_128:
+    !tmp_301
+    jmp L_WHILE_HEAD_131
+
+L_WHILE_HEAD_131:
+    tmp_302 = ult j, n
+    br tmp_302 -> L_WHILE_BODY_132, L_WHILE_COND_FALSE_133
+
+L_WHILE_BODY_132:
+    !tmp_302
+    EXPAND PTR_BYTE_AT tmp_304, data, j
+    tmp_305 = 255
+    tmp_303 = and tmp_304, tmp_305
+    !tmp_305
+    !tmp_304
+    tmp_306 = 48
+    tmp_307 = ult tmp_303, tmp_306
+    !tmp_306
+    tmp_308 = stack_alloc 1
+    store tmp_308+0, tmp_307 as u8
+    br tmp_307 -> L_SC_SKIP_136, L_SC_RHS_135
+
+L_SC_RHS_135:
+    tmp_309 = 57
+    tmp_310 = ugt tmp_303, tmp_309
+    !tmp_309
+    store tmp_308+0, tmp_310 as u8
+    !tmp_310
+    jmp L_SC_MERGE_137
+
+L_SC_SKIP_136:
+    jmp L_SC_MERGE_137
+
+L_SC_MERGE_137:
+    tmp_311 = load tmp_308+0 as u8
+    !tmp_307
+    br tmp_311 -> L_THEN_138, L_ELSE_139
+
+L_THEN_138:
+    !tmp_311
+    !tmp_303
+    jmp L_WHILE_EXIT_134
+
+L_ELSE_139:
+    !tmp_311
+    jmp L_MERGE_140
+
+L_MERGE_140:
+    tmp_313 = 10
+    tmp_314 = mul val, tmp_313
+    !tmp_313
+    tmp_315 = add tmp_303, 0
+    tmp_316 = tmp_315 as u64
+    tmp_317 = 48
+    tmp_318 = sub tmp_316, tmp_317
+    !tmp_316
+    !tmp_317
+    tmp_319 = add tmp_314, tmp_318
+    !tmp_314
+    !tmp_318
+    !val
+    val = add tmp_319, 0
+    !tmp_319
+    tmp_320 = 1
+    tmp_321 = add j, tmp_320
+    !tmp_320
+    !j
+    j = add tmp_321, 0
+    !tmp_321
+    !tmp_303
+    jmp L_WHILE_HEAD_131
+
+L_WHILE_COND_FALSE_133:
+    !tmp_302
+    jmp L_WHILE_EXIT_134
+
+L_WHILE_EXIT_134:
+    jmp L_MERGE_130
+
+L_ELSE_129:
+    !tmp_301
+    tmp_322 = 0
+    !j
+    !neg
+    !val
+    !c
+    !data
+    !n
+    !start
+    !arena
+    return tmp_322
+
+L_MERGE_130:
+    jmp L_MERGE_124
+
+L_MERGE_124:
+    tmp_325 = ult j, n
+    tmp_326 = stack_alloc 1
+    store tmp_326+0, tmp_325 as u8
+    br tmp_325 -> L_SC_RHS_141, L_SC_SKIP_142
+
+L_SC_RHS_141:
+    EXPAND PTR_BYTE_AT tmp_327, data, j
+    tmp_328 = 46
+    tmp_329 = eq tmp_327, tmp_328
+    !tmp_327
+    !tmp_328
+    store tmp_326+0, tmp_329 as u8
+    !tmp_329
+    jmp L_SC_MERGE_143
+
+L_SC_SKIP_142:
+    jmp L_SC_MERGE_143
+
+L_SC_MERGE_143:
+    tmp_330 = load tmp_326+0 as u8
+    !tmp_325
+    br tmp_330 -> L_THEN_144, L_ELSE_145
+
+L_THEN_144:
+    !tmp_330
+    tmp_331 = 1
+    tmp_332 = add j, tmp_331
+    !tmp_331
+    !j
+    j = add tmp_332, 0
+    !tmp_332
+    tmp_333 = uge j, n
+    br tmp_333 -> L_THEN_147, L_ELSE_148
+
+L_THEN_147:
+    !tmp_333
+    tmp_334 = 0
+    !j
+    !neg
+    !val
+    !c
+    !data
+    !n
+    !start
+    !arena
+    return tmp_334
+
+L_ELSE_148:
+    !tmp_333
+    jmp L_MERGE_149
+
+L_MERGE_149:
+    EXPAND PTR_BYTE_AT tmp_337, data, j
+    tmp_338 = 255
+    tmp_336 = and tmp_337, tmp_338
+    !tmp_338
+    !tmp_337
+    tmp_339 = 48
+    tmp_340 = ult tmp_336, tmp_339
+    !tmp_339
+    tmp_341 = stack_alloc 1
+    store tmp_341+0, tmp_340 as u8
+    br tmp_340 -> L_SC_SKIP_151, L_SC_RHS_150
+
+L_SC_RHS_150:
+    tmp_342 = 57
+    tmp_343 = ugt tmp_336, tmp_342
+    !tmp_342
+    store tmp_341+0, tmp_343 as u8
+    !tmp_343
+    jmp L_SC_MERGE_152
+
+L_SC_SKIP_151:
+    jmp L_SC_MERGE_152
+
+L_SC_MERGE_152:
+    tmp_344 = load tmp_341+0 as u8
+    !tmp_340
+    br tmp_344 -> L_THEN_153, L_ELSE_154
+
+L_THEN_153:
+    !tmp_344
+    tmp_345 = 0
+    !tmp_336
+    !j
+    !neg
+    !val
+    !c
+    !data
+    !n
+    !start
+    !arena
+    return tmp_345
+
+L_ELSE_154:
+    !tmp_344
+    jmp L_MERGE_155
+
+L_MERGE_155:
+    jmp L_WHILE_HEAD_156
+
+L_WHILE_HEAD_156:
+    tmp_347 = ult j, n
+    br tmp_347 -> L_WHILE_BODY_157, L_WHILE_COND_FALSE_158
+
+L_WHILE_BODY_157:
+    !tmp_347
+    EXPAND PTR_BYTE_AT tmp_349, data, j
+    tmp_350 = 255
+    tmp_348 = and tmp_349, tmp_350
+    !tmp_350
+    !tmp_349
+    tmp_351 = 48
+    tmp_352 = ult tmp_348, tmp_351
+    !tmp_351
+    tmp_353 = stack_alloc 1
+    store tmp_353+0, tmp_352 as u8
+    br tmp_352 -> L_SC_SKIP_161, L_SC_RHS_160
+
+L_SC_RHS_160:
+    tmp_354 = 57
+    tmp_355 = ugt tmp_348, tmp_354
+    !tmp_354
+    store tmp_353+0, tmp_355 as u8
+    !tmp_355
+    jmp L_SC_MERGE_162
+
+L_SC_SKIP_161:
+    jmp L_SC_MERGE_162
+
+L_SC_MERGE_162:
+    tmp_356 = load tmp_353+0 as u8
+    !tmp_352
+    br tmp_356 -> L_THEN_163, L_ELSE_164
+
+L_THEN_163:
+    !tmp_356
+    !tmp_348
+    jmp L_WHILE_EXIT_159
 
 L_ELSE_164:
-    !tmp_484
+    !tmp_356
     jmp L_MERGE_165
 
 L_MERGE_165:
-    tmp_487 = 0
-    val = add tmp_487, 0
-    !tmp_487
-    EXPAND PTR_BYTE_AT tmp_488, data, j
-    tmp_489 = 255
-    c = and tmp_488, tmp_489
-    !tmp_489
-    !tmp_488
-    tmp_490 = 48
-    tmp_491 = eq c, tmp_490
-    !tmp_490
-    br tmp_491 -> L_THEN_166, L_ELSE_167
-
-L_THEN_166:
-    !tmp_491
-    tmp_492 = 1
-    tmp_493 = add j, tmp_492
-    !tmp_492
+    tmp_358 = 1
+    tmp_359 = add j, tmp_358
+    !tmp_358
     !j
-    j = add tmp_493, 0
-    !tmp_493
-    jmp L_MERGE_168
+    j = add tmp_359, 0
+    !tmp_359
+    !tmp_348
+    jmp L_WHILE_HEAD_156
 
-L_ELSE_167:
-    !tmp_491
-    tmp_494 = 49
-    tmp_495 = uge c, tmp_494
-    !tmp_494
-    tmp_496 = stack_alloc 1
-    store tmp_496+0, tmp_495 as u8
-    br tmp_495 -> L_SC_RHS_169, L_SC_SKIP_170
+L_WHILE_COND_FALSE_158:
+    !tmp_347
+    jmp L_WHILE_EXIT_159
+
+L_WHILE_EXIT_159:
+    !tmp_336
+    jmp L_MERGE_146
+
+L_ELSE_145:
+    !tmp_330
+    jmp L_MERGE_146
+
+L_MERGE_146:
+    tmp_361 = ult j, n
+    tmp_362 = stack_alloc 1
+    store tmp_362+0, tmp_361 as u8
+    br tmp_361 -> L_SC_RHS_166, L_SC_SKIP_167
+
+L_SC_RHS_166:
+    EXPAND PTR_BYTE_AT tmp_363, data, j
+    tmp_364 = 101
+    tmp_365 = eq tmp_363, tmp_364
+    !tmp_363
+    !tmp_364
+    tmp_366 = stack_alloc 1
+    store tmp_366+0, tmp_365 as u8
+    br tmp_365 -> L_SC_SKIP_170, L_SC_RHS_169
 
 L_SC_RHS_169:
-    tmp_497 = 57
-    tmp_498 = ule c, tmp_497
-    !tmp_497
-    store tmp_496+0, tmp_498 as u8
-    !tmp_498
+    EXPAND PTR_BYTE_AT tmp_367, data, j
+    tmp_368 = 69
+    tmp_369 = eq tmp_367, tmp_368
+    !tmp_367
+    !tmp_368
+    store tmp_366+0, tmp_369 as u8
+    !tmp_369
     jmp L_SC_MERGE_171
 
 L_SC_SKIP_170:
     jmp L_SC_MERGE_171
 
 L_SC_MERGE_171:
-    tmp_499 = load tmp_496+0 as u8
-    !tmp_495
-    br tmp_499 -> L_THEN_172, L_ELSE_173
+    tmp_370 = load tmp_366+0 as u8
+    !tmp_365
+    store tmp_362+0, tmp_370 as u8
+    !tmp_370
+    jmp L_SC_MERGE_168
+
+L_SC_SKIP_167:
+    jmp L_SC_MERGE_168
+
+L_SC_MERGE_168:
+    tmp_371 = load tmp_362+0 as u8
+    !tmp_361
+    br tmp_371 -> L_THEN_172, L_ELSE_173
 
 L_THEN_172:
-    !tmp_499
-    jmp L_WHILE_HEAD_175
-
-L_WHILE_HEAD_175:
-    tmp_500 = ult j, n
-    br tmp_500 -> L_WHILE_BODY_176, L_WHILE_COND_FALSE_177
-
-L_WHILE_BODY_176:
-    !tmp_500
-    EXPAND PTR_BYTE_AT tmp_502, data, j
-    tmp_503 = 255
-    tmp_501 = and tmp_502, tmp_503
-    !tmp_503
-    !tmp_502
-    tmp_504 = 48
-    tmp_505 = ult tmp_501, tmp_504
-    !tmp_504
-    tmp_506 = stack_alloc 1
-    store tmp_506+0, tmp_505 as u8
-    br tmp_505 -> L_SC_SKIP_180, L_SC_RHS_179
-
-L_SC_RHS_179:
-    tmp_507 = 57
-    tmp_508 = ugt tmp_501, tmp_507
-    !tmp_507
-    store tmp_506+0, tmp_508 as u8
-    !tmp_508
-    jmp L_SC_MERGE_181
-
-L_SC_SKIP_180:
-    jmp L_SC_MERGE_181
-
-L_SC_MERGE_181:
-    tmp_509 = load tmp_506+0 as u8
-    !tmp_505
-    br tmp_509 -> L_THEN_182, L_ELSE_183
-
-L_THEN_182:
-    !tmp_509
-    !tmp_501
-    jmp L_WHILE_EXIT_178
-
-L_ELSE_183:
-    !tmp_509
-    jmp L_MERGE_184
-
-L_MERGE_184:
-    tmp_511 = 10
-    tmp_512 = mul val, tmp_511
-    !tmp_511
-    tmp_513 = add tmp_501, 0
-    tmp_514 = tmp_513 as u64
-    tmp_515 = 48
-    tmp_516 = sub tmp_514, tmp_515
-    !tmp_514
-    !tmp_515
-    tmp_517 = add tmp_512, tmp_516
-    !tmp_512
-    !tmp_516
-    !val
-    val = add tmp_517, 0
-    !tmp_517
-    tmp_518 = 1
-    tmp_519 = add j, tmp_518
-    !tmp_518
+    !tmp_371
+    tmp_372 = 1
+    tmp_373 = add j, tmp_372
+    !tmp_372
     !j
-    j = add tmp_519, 0
-    !tmp_519
-    !tmp_501
-    jmp L_WHILE_HEAD_175
+    j = add tmp_373, 0
+    !tmp_373
+    tmp_374 = ult j, n
+    tmp_375 = stack_alloc 1
+    store tmp_375+0, tmp_374 as u8
+    br tmp_374 -> L_SC_RHS_175, L_SC_SKIP_176
 
-L_WHILE_COND_FALSE_177:
-    !tmp_500
-    jmp L_WHILE_EXIT_178
+L_SC_RHS_175:
+    EXPAND PTR_BYTE_AT tmp_376, data, j
+    tmp_377 = 43
+    tmp_378 = eq tmp_376, tmp_377
+    !tmp_376
+    !tmp_377
+    tmp_379 = stack_alloc 1
+    store tmp_379+0, tmp_378 as u8
+    br tmp_378 -> L_SC_SKIP_179, L_SC_RHS_178
 
-L_WHILE_EXIT_178:
+L_SC_RHS_178:
+    EXPAND PTR_BYTE_AT tmp_380, data, j
+    tmp_381 = 45
+    tmp_382 = eq tmp_380, tmp_381
+    !tmp_380
+    !tmp_381
+    store tmp_379+0, tmp_382 as u8
+    !tmp_382
+    jmp L_SC_MERGE_180
+
+L_SC_SKIP_179:
+    jmp L_SC_MERGE_180
+
+L_SC_MERGE_180:
+    tmp_383 = load tmp_379+0 as u8
+    !tmp_378
+    store tmp_375+0, tmp_383 as u8
+    !tmp_383
+    jmp L_SC_MERGE_177
+
+L_SC_SKIP_176:
+    jmp L_SC_MERGE_177
+
+L_SC_MERGE_177:
+    tmp_384 = load tmp_375+0 as u8
+    !tmp_374
+    br tmp_384 -> L_THEN_181, L_ELSE_182
+
+L_THEN_181:
+    !tmp_384
+    tmp_385 = 1
+    tmp_386 = add j, tmp_385
+    !tmp_385
+    !j
+    j = add tmp_386, 0
+    !tmp_386
+    jmp L_MERGE_183
+
+L_ELSE_182:
+    !tmp_384
+    jmp L_MERGE_183
+
+L_MERGE_183:
+    tmp_388 = uge j, n
+    br tmp_388 -> L_THEN_184, L_ELSE_185
+
+L_THEN_184:
+    !tmp_388
+    tmp_389 = 0
+    !j
+    !neg
+    !val
+    !c
+    !data
+    !n
+    !start
+    !arena
+    return tmp_389
+
+L_ELSE_185:
+    !tmp_388
+    jmp L_MERGE_186
+
+L_MERGE_186:
+    EXPAND PTR_BYTE_AT tmp_392, data, j
+    tmp_393 = 255
+    tmp_391 = and tmp_392, tmp_393
+    !tmp_393
+    !tmp_392
+    tmp_394 = 48
+    tmp_395 = ult tmp_391, tmp_394
+    !tmp_394
+    tmp_396 = stack_alloc 1
+    store tmp_396+0, tmp_395 as u8
+    br tmp_395 -> L_SC_SKIP_188, L_SC_RHS_187
+
+L_SC_RHS_187:
+    tmp_397 = 57
+    tmp_398 = ugt tmp_391, tmp_397
+    !tmp_397
+    store tmp_396+0, tmp_398 as u8
+    !tmp_398
+    jmp L_SC_MERGE_189
+
+L_SC_SKIP_188:
+    jmp L_SC_MERGE_189
+
+L_SC_MERGE_189:
+    tmp_399 = load tmp_396+0 as u8
+    !tmp_395
+    br tmp_399 -> L_THEN_190, L_ELSE_191
+
+L_THEN_190:
+    !tmp_399
+    tmp_400 = 0
+    !tmp_391
+    !j
+    !neg
+    !val
+    !c
+    !data
+    !n
+    !start
+    !arena
+    return tmp_400
+
+L_ELSE_191:
+    !tmp_399
+    jmp L_MERGE_192
+
+L_MERGE_192:
+    jmp L_WHILE_HEAD_193
+
+L_WHILE_HEAD_193:
+    tmp_402 = ult j, n
+    br tmp_402 -> L_WHILE_BODY_194, L_WHILE_COND_FALSE_195
+
+L_WHILE_BODY_194:
+    !tmp_402
+    EXPAND PTR_BYTE_AT tmp_404, data, j
+    tmp_405 = 255
+    tmp_403 = and tmp_404, tmp_405
+    !tmp_405
+    !tmp_404
+    tmp_406 = 48
+    tmp_407 = ult tmp_403, tmp_406
+    !tmp_406
+    tmp_408 = stack_alloc 1
+    store tmp_408+0, tmp_407 as u8
+    br tmp_407 -> L_SC_SKIP_198, L_SC_RHS_197
+
+L_SC_RHS_197:
+    tmp_409 = 57
+    tmp_410 = ugt tmp_403, tmp_409
+    !tmp_409
+    store tmp_408+0, tmp_410 as u8
+    !tmp_410
+    jmp L_SC_MERGE_199
+
+L_SC_SKIP_198:
+    jmp L_SC_MERGE_199
+
+L_SC_MERGE_199:
+    tmp_411 = load tmp_408+0 as u8
+    !tmp_407
+    br tmp_411 -> L_THEN_200, L_ELSE_201
+
+L_THEN_200:
+    !tmp_411
+    !tmp_403
+    jmp L_WHILE_EXIT_196
+
+L_ELSE_201:
+    !tmp_411
+    jmp L_MERGE_202
+
+L_MERGE_202:
+    tmp_413 = 1
+    tmp_414 = add j, tmp_413
+    !tmp_413
+    !j
+    j = add tmp_414, 0
+    !tmp_414
+    !tmp_403
+    jmp L_WHILE_HEAD_193
+
+L_WHILE_COND_FALSE_195:
+    !tmp_402
+    jmp L_WHILE_EXIT_196
+
+L_WHILE_EXIT_196:
+    !tmp_391
     jmp L_MERGE_174
 
 L_ELSE_173:
-    !tmp_499
-    tmp_520 = 0
-    !j
-    !neg
-    !val
-    !c
-    !data
-    !n
-    !start
-    !arena
-    return tmp_520
+    !tmp_371
+    jmp L_MERGE_174
 
 L_MERGE_174:
-    jmp L_MERGE_168
-
-L_MERGE_168:
-    tmp_523 = ult j, n
-    tmp_524 = stack_alloc 1
-    store tmp_524+0, tmp_523 as u8
-    br tmp_523 -> L_SC_RHS_185, L_SC_SKIP_186
-
-L_SC_RHS_185:
-    EXPAND PTR_BYTE_AT tmp_525, data, j
-    tmp_526 = 46
-    tmp_527 = eq tmp_525, tmp_526
-    !tmp_525
-    !tmp_526
-    store tmp_524+0, tmp_527 as u8
-    !tmp_527
-    jmp L_SC_MERGE_187
-
-L_SC_SKIP_186:
-    jmp L_SC_MERGE_187
-
-L_SC_MERGE_187:
-    tmp_528 = load tmp_524+0 as u8
-    !tmp_523
-    br tmp_528 -> L_THEN_188, L_ELSE_189
-
-L_THEN_188:
-    !tmp_528
-    tmp_529 = 1
-    tmp_530 = add j, tmp_529
-    !tmp_529
-    !j
-    j = add tmp_530, 0
-    !tmp_530
-    tmp_531 = uge j, n
-    br tmp_531 -> L_THEN_191, L_ELSE_192
-
-L_THEN_191:
-    !tmp_531
-    tmp_532 = 0
-    !j
-    !neg
-    !val
-    !c
-    !data
-    !n
-    !start
-    !arena
-    return tmp_532
-
-L_ELSE_192:
-    !tmp_531
-    jmp L_MERGE_193
-
-L_MERGE_193:
-    EXPAND PTR_BYTE_AT tmp_535, data, j
-    tmp_536 = 255
-    tmp_534 = and tmp_535, tmp_536
-    !tmp_536
-    !tmp_535
-    tmp_537 = 48
-    tmp_538 = ult tmp_534, tmp_537
-    !tmp_537
-    tmp_539 = stack_alloc 1
-    store tmp_539+0, tmp_538 as u8
-    br tmp_538 -> L_SC_SKIP_195, L_SC_RHS_194
-
-L_SC_RHS_194:
-    tmp_540 = 57
-    tmp_541 = ugt tmp_534, tmp_540
-    !tmp_540
-    store tmp_539+0, tmp_541 as u8
-    !tmp_541
-    jmp L_SC_MERGE_196
-
-L_SC_SKIP_195:
-    jmp L_SC_MERGE_196
-
-L_SC_MERGE_196:
-    tmp_542 = load tmp_539+0 as u8
-    !tmp_538
-    br tmp_542 -> L_THEN_197, L_ELSE_198
-
-L_THEN_197:
-    !tmp_542
-    tmp_543 = 0
-    !tmp_534
-    !j
-    !neg
-    !val
-    !c
-    !data
-    !n
-    !start
-    !arena
-    return tmp_543
-
-L_ELSE_198:
-    !tmp_542
-    jmp L_MERGE_199
-
-L_MERGE_199:
-    jmp L_WHILE_HEAD_200
-
-L_WHILE_HEAD_200:
-    tmp_545 = ult j, n
-    br tmp_545 -> L_WHILE_BODY_201, L_WHILE_COND_FALSE_202
-
-L_WHILE_BODY_201:
-    !tmp_545
-    EXPAND PTR_BYTE_AT tmp_547, data, j
-    tmp_548 = 255
-    tmp_546 = and tmp_547, tmp_548
-    !tmp_548
-    !tmp_547
-    tmp_549 = 48
-    tmp_550 = ult tmp_546, tmp_549
-    !tmp_549
-    tmp_551 = stack_alloc 1
-    store tmp_551+0, tmp_550 as u8
-    br tmp_550 -> L_SC_SKIP_205, L_SC_RHS_204
-
-L_SC_RHS_204:
-    tmp_552 = 57
-    tmp_553 = ugt tmp_546, tmp_552
-    !tmp_552
-    store tmp_551+0, tmp_553 as u8
-    !tmp_553
-    jmp L_SC_MERGE_206
-
-L_SC_SKIP_205:
-    jmp L_SC_MERGE_206
-
-L_SC_MERGE_206:
-    tmp_554 = load tmp_551+0 as u8
-    !tmp_550
-    br tmp_554 -> L_THEN_207, L_ELSE_208
-
-L_THEN_207:
-    !tmp_554
-    !tmp_546
-    jmp L_WHILE_EXIT_203
-
-L_ELSE_208:
-    !tmp_554
-    jmp L_MERGE_209
-
-L_MERGE_209:
-    tmp_556 = 1
-    tmp_557 = add j, tmp_556
-    !tmp_556
-    !j
-    j = add tmp_557, 0
-    !tmp_557
-    !tmp_546
-    jmp L_WHILE_HEAD_200
-
-L_WHILE_COND_FALSE_202:
-    !tmp_545
-    jmp L_WHILE_EXIT_203
-
-L_WHILE_EXIT_203:
-    !tmp_534
-    jmp L_MERGE_190
-
-L_ELSE_189:
-    !tmp_528
-    jmp L_MERGE_190
-
-L_MERGE_190:
-    tmp_559 = ult j, n
-    tmp_560 = stack_alloc 1
-    store tmp_560+0, tmp_559 as u8
-    br tmp_559 -> L_SC_RHS_210, L_SC_SKIP_211
-
-L_SC_RHS_210:
-    EXPAND PTR_BYTE_AT tmp_561, data, j
-    tmp_562 = 101
-    tmp_563 = eq tmp_561, tmp_562
-    !tmp_561
-    !tmp_562
-    tmp_564 = stack_alloc 1
-    store tmp_564+0, tmp_563 as u8
-    br tmp_563 -> L_SC_SKIP_214, L_SC_RHS_213
-
-L_SC_RHS_213:
-    EXPAND PTR_BYTE_AT tmp_565, data, j
-    tmp_566 = 69
-    tmp_567 = eq tmp_565, tmp_566
-    !tmp_565
-    !tmp_566
-    store tmp_564+0, tmp_567 as u8
-    !tmp_567
-    jmp L_SC_MERGE_215
-
-L_SC_SKIP_214:
-    jmp L_SC_MERGE_215
-
-L_SC_MERGE_215:
-    tmp_568 = load tmp_564+0 as u8
-    !tmp_563
-    store tmp_560+0, tmp_568 as u8
-    !tmp_568
-    jmp L_SC_MERGE_212
-
-L_SC_SKIP_211:
-    jmp L_SC_MERGE_212
-
-L_SC_MERGE_212:
-    tmp_569 = load tmp_560+0 as u8
-    !tmp_559
-    br tmp_569 -> L_THEN_216, L_ELSE_217
-
-L_THEN_216:
-    !tmp_569
-    tmp_570 = 1
-    tmp_571 = add j, tmp_570
-    !tmp_570
-    !j
-    j = add tmp_571, 0
-    !tmp_571
-    tmp_572 = ult j, n
-    tmp_573 = stack_alloc 1
-    store tmp_573+0, tmp_572 as u8
-    br tmp_572 -> L_SC_RHS_219, L_SC_SKIP_220
-
-L_SC_RHS_219:
-    EXPAND PTR_BYTE_AT tmp_574, data, j
-    tmp_575 = 43
-    tmp_576 = eq tmp_574, tmp_575
-    !tmp_574
-    !tmp_575
-    tmp_577 = stack_alloc 1
-    store tmp_577+0, tmp_576 as u8
-    br tmp_576 -> L_SC_SKIP_223, L_SC_RHS_222
-
-L_SC_RHS_222:
-    EXPAND PTR_BYTE_AT tmp_578, data, j
-    tmp_579 = 45
-    tmp_580 = eq tmp_578, tmp_579
-    !tmp_578
-    !tmp_579
-    store tmp_577+0, tmp_580 as u8
-    !tmp_580
-    jmp L_SC_MERGE_224
-
-L_SC_SKIP_223:
-    jmp L_SC_MERGE_224
-
-L_SC_MERGE_224:
-    tmp_581 = load tmp_577+0 as u8
-    !tmp_576
-    store tmp_573+0, tmp_581 as u8
-    !tmp_581
-    jmp L_SC_MERGE_221
-
-L_SC_SKIP_220:
-    jmp L_SC_MERGE_221
-
-L_SC_MERGE_221:
-    tmp_582 = load tmp_573+0 as u8
-    !tmp_572
-    br tmp_582 -> L_THEN_225, L_ELSE_226
-
-L_THEN_225:
-    !tmp_582
-    tmp_583 = 1
-    tmp_584 = add j, tmp_583
-    !tmp_583
-    !j
-    j = add tmp_584, 0
-    !tmp_584
-    jmp L_MERGE_227
-
-L_ELSE_226:
-    !tmp_582
-    jmp L_MERGE_227
-
-L_MERGE_227:
-    tmp_586 = uge j, n
-    br tmp_586 -> L_THEN_228, L_ELSE_229
-
-L_THEN_228:
-    !tmp_586
-    tmp_587 = 0
-    !j
-    !neg
-    !val
-    !c
-    !data
-    !n
-    !start
-    !arena
-    return tmp_587
-
-L_ELSE_229:
-    !tmp_586
-    jmp L_MERGE_230
-
-L_MERGE_230:
-    EXPAND PTR_BYTE_AT tmp_590, data, j
-    tmp_591 = 255
-    tmp_589 = and tmp_590, tmp_591
-    !tmp_591
-    !tmp_590
-    tmp_592 = 48
-    tmp_593 = ult tmp_589, tmp_592
-    !tmp_592
-    tmp_594 = stack_alloc 1
-    store tmp_594+0, tmp_593 as u8
-    br tmp_593 -> L_SC_SKIP_232, L_SC_RHS_231
-
-L_SC_RHS_231:
-    tmp_595 = 57
-    tmp_596 = ugt tmp_589, tmp_595
-    !tmp_595
-    store tmp_594+0, tmp_596 as u8
-    !tmp_596
-    jmp L_SC_MERGE_233
-
-L_SC_SKIP_232:
-    jmp L_SC_MERGE_233
-
-L_SC_MERGE_233:
-    tmp_597 = load tmp_594+0 as u8
-    !tmp_593
-    br tmp_597 -> L_THEN_234, L_ELSE_235
-
-L_THEN_234:
-    !tmp_597
-    tmp_598 = 0
-    !tmp_589
-    !j
-    !neg
-    !val
-    !c
-    !data
-    !n
-    !start
-    !arena
-    return tmp_598
-
-L_ELSE_235:
-    !tmp_597
-    jmp L_MERGE_236
-
-L_MERGE_236:
-    jmp L_WHILE_HEAD_237
-
-L_WHILE_HEAD_237:
-    tmp_600 = ult j, n
-    br tmp_600 -> L_WHILE_BODY_238, L_WHILE_COND_FALSE_239
-
-L_WHILE_BODY_238:
-    !tmp_600
-    EXPAND PTR_BYTE_AT tmp_602, data, j
-    tmp_603 = 255
-    tmp_601 = and tmp_602, tmp_603
-    !tmp_603
-    !tmp_602
-    tmp_604 = 48
-    tmp_605 = ult tmp_601, tmp_604
-    !tmp_604
-    tmp_606 = stack_alloc 1
-    store tmp_606+0, tmp_605 as u8
-    br tmp_605 -> L_SC_SKIP_242, L_SC_RHS_241
-
-L_SC_RHS_241:
-    tmp_607 = 57
-    tmp_608 = ugt tmp_601, tmp_607
-    !tmp_607
-    store tmp_606+0, tmp_608 as u8
-    !tmp_608
-    jmp L_SC_MERGE_243
-
-L_SC_SKIP_242:
-    jmp L_SC_MERGE_243
-
-L_SC_MERGE_243:
-    tmp_609 = load tmp_606+0 as u8
-    !tmp_605
-    br tmp_609 -> L_THEN_244, L_ELSE_245
-
-L_THEN_244:
-    !tmp_609
-    !tmp_601
-    jmp L_WHILE_EXIT_240
-
-L_ELSE_245:
-    !tmp_609
-    jmp L_MERGE_246
-
-L_MERGE_246:
-    tmp_611 = 1
-    tmp_612 = add j, tmp_611
-    !tmp_611
-    !j
-    j = add tmp_612, 0
-    !tmp_612
-    !tmp_601
-    jmp L_WHILE_HEAD_237
-
-L_WHILE_COND_FALSE_239:
-    !tmp_600
-    jmp L_WHILE_EXIT_240
-
-L_WHILE_EXIT_240:
-    !tmp_589
-    jmp L_MERGE_218
-
-L_ELSE_217:
-    !tmp_569
-    jmp L_MERGE_218
-
-L_MERGE_218:
     bits = add val, 0
-    tmp_614 = or neg, 0
-    br tmp_614 -> L_THEN_247, L_ELSE_248
+    tmp_416 = or neg, 0
+    br tmp_416 -> L_THEN_203, L_ELSE_204
 
-L_THEN_247:
-    !tmp_614
-    tmp_615 = -1
-    tmp_616 = tmp_615 as u64
-    tmp_617 = sub tmp_616, val
-    !tmp_616
-    tmp_618 = 1
-    tmp_619 = add tmp_617, tmp_618
-    !tmp_617
-    !tmp_618
+L_THEN_203:
+    !tmp_416
+    tmp_417 = -1
+    tmp_418 = tmp_417 as u64
+    tmp_419 = sub tmp_418, val
+    !tmp_418
+    tmp_420 = 1
+    tmp_421 = add tmp_419, tmp_420
+    !tmp_419
+    !tmp_420
     !bits
-    bits = add tmp_619, 0
-    !tmp_619
-    jmp L_MERGE_249
+    bits = add tmp_421, 0
+    !tmp_421
+    jmp L_MERGE_205
 
-L_ELSE_248:
-    !tmp_614
-    jmp L_MERGE_249
+L_ELSE_204:
+    !tmp_416
+    jmp L_MERGE_205
 
-L_MERGE_249:
+L_MERGE_205:
     call @sla__put_scratch(arena, bits)
     !neg
     !val
@@ -2413,13 +1794,13 @@ L_MERGE_249:
 
 @sla__parse_value(data: ptr, n: u64, start: u64, arena: ptr, cap: u64, self: u64, parent: u64, depth: u64) -> u64:
 L_ENTRY:
-    tmp_621 = 64
-    tmp_622 = ugt depth, tmp_621
-    br tmp_622 -> L_THEN_250, L_ELSE_251
+    tmp_423 = 64
+    tmp_424 = ugt depth, tmp_423
+    br tmp_424 -> L_THEN_206, L_ELSE_207
 
-L_THEN_250:
-    !tmp_622
-    tmp_623 = 0
+L_THEN_206:
+    !tmp_424
+    tmp_425 = 0
     !data
     !n
     !start
@@ -2428,23 +1809,23 @@ L_THEN_250:
     !self
     !parent
     !depth
-    return tmp_623
+    return tmp_425
 
-L_ELSE_251:
-    !tmp_622
-    jmp L_MERGE_252
+L_ELSE_207:
+    !tmp_424
+    jmp L_MERGE_208
 
-L_MERGE_252:
-    tmp_625 = 1
-    tmp_626 = add self, tmp_625
-    !tmp_625
-    tmp_627 = ugt tmp_626, cap
-    !tmp_626
-    br tmp_627 -> L_THEN_253, L_ELSE_254
+L_MERGE_208:
+    tmp_427 = 1
+    tmp_428 = add self, tmp_427
+    !tmp_427
+    tmp_429 = ugt tmp_428, cap
+    !tmp_428
+    br tmp_429 -> L_THEN_209, L_ELSE_210
 
-L_THEN_253:
-    !tmp_627
-    tmp_628 = 0
+L_THEN_209:
+    !tmp_429
+    tmp_430 = 0
     !data
     !n
     !start
@@ -2453,22 +1834,22 @@ L_THEN_253:
     !self
     !parent
     !depth
-    return tmp_628
+    return tmp_430
 
-L_ELSE_254:
-    !tmp_627
-    jmp L_MERGE_255
+L_ELSE_210:
+    !tmp_429
+    jmp L_MERGE_211
 
-L_MERGE_255:
-    tmp_630 = call @sla__skip_ws(data, n, start)
-    i = add tmp_630, 0
-    !tmp_630
-    tmp_631 = uge i, n
-    br tmp_631 -> L_THEN_256, L_ELSE_257
+L_MERGE_211:
+    tmp_432 = call @sla__skip_ws(data, n, start)
+    i = add tmp_432, 0
+    !tmp_432
+    tmp_433 = uge i, n
+    br tmp_433 -> L_THEN_212, L_ELSE_213
 
-L_THEN_256:
-    !tmp_631
-    tmp_632 = 0
+L_THEN_212:
+    !tmp_433
+    tmp_434 = 0
     !i
     !data
     !n
@@ -2478,71 +1859,71 @@ L_THEN_256:
     !self
     !parent
     !depth
-    return tmp_632
+    return tmp_434
 
-L_ELSE_257:
-    !tmp_631
-    jmp L_MERGE_258
+L_ELSE_213:
+    !tmp_433
+    jmp L_MERGE_214
 
-L_MERGE_258:
-    EXPAND PTR_BYTE_AT tmp_634, data, i
-    tmp_635 = 255
-    c = and tmp_634, tmp_635
-    !tmp_635
-    !tmp_634
-    tmp_636 = 123
-    tmp_637 = eq c, tmp_636
-    !tmp_636
-    br tmp_637 -> L_THEN_259, L_ELSE_260
+L_MERGE_214:
+    EXPAND PTR_BYTE_AT tmp_436, data, i
+    tmp_437 = 255
+    c = and tmp_436, tmp_437
+    !tmp_437
+    !tmp_436
+    tmp_438 = 123
+    tmp_439 = eq c, tmp_438
+    !tmp_438
+    br tmp_439 -> L_THEN_215, L_ELSE_216
 
-L_THEN_259:
-    !tmp_637
-    tmp_638 = 6
-    tmp_639 = 0
-    tmp_640 = 0
-    tmp_641 = 0
-    tmp_642 = call @sla__put_node(arena, self, tmp_638, tmp_639, tmp_640, tmp_641, parent)
-    !tmp_638
-    !tmp_639
-    !tmp_640
-    !tmp_641
-    !tmp_642
-    tmp_644 = 1
-    tmp_645 = add self, tmp_644
-    !tmp_644
-    tmp_643 = add tmp_645, 0
-    !tmp_645
-    tmp_647 = 1
-    tmp_648 = add i, tmp_647
-    !tmp_647
-    tmp_646 = add tmp_648, 0
-    !tmp_648
-    tmp_649 = 1
-    expect_key = or tmp_649, 0
-    !tmp_649
-    tmp_650 = 0
-    seen_any = or tmp_650, 0
-    !tmp_650
-    jmp L_WHILE_HEAD_262
+L_THEN_215:
+    !tmp_439
+    tmp_440 = 6
+    tmp_441 = 0
+    tmp_442 = 0
+    tmp_443 = 0
+    tmp_444 = call @sla__put_node(arena, self, tmp_440, tmp_441, tmp_442, tmp_443, parent)
+    !tmp_440
+    !tmp_441
+    !tmp_442
+    !tmp_443
+    !tmp_444
+    tmp_446 = 1
+    tmp_447 = add self, tmp_446
+    !tmp_446
+    tmp_445 = add tmp_447, 0
+    !tmp_447
+    tmp_449 = 1
+    tmp_450 = add i, tmp_449
+    !tmp_449
+    tmp_448 = add tmp_450, 0
+    !tmp_450
+    tmp_451 = 1
+    expect_key = or tmp_451, 0
+    !tmp_451
+    tmp_452 = 0
+    seen_any = or tmp_452, 0
+    !tmp_452
+    jmp L_WHILE_HEAD_218
 
-L_WHILE_HEAD_262:
-    tmp_651 = 1
-    br tmp_651 -> L_WHILE_BODY_263, L_WHILE_COND_FALSE_264
+L_WHILE_HEAD_218:
+    tmp_453 = 1
+    br tmp_453 -> L_WHILE_BODY_219, L_WHILE_COND_FALSE_220
 
-L_WHILE_BODY_263:
-    !tmp_651
-    tmp_652 = call @sla__skip_ws(data, n, tmp_646)
-    !tmp_646
-    tmp_646 = add tmp_652, 0
-    !tmp_652
-    tmp_653 = uge tmp_646, n
-    br tmp_653 -> L_THEN_266, L_ELSE_267
+L_WHILE_BODY_219:
+    !tmp_453
+    tmp_454 = call @sla__skip_ws(data, n, tmp_448)
+    !tmp_448
+    tmp_448 = add tmp_454, 0
+    !tmp_454
+    tmp_455 = uge tmp_448, n
+    br tmp_455 -> L_THEN_222, L_ELSE_223
 
-L_THEN_266:
-    !tmp_653
-    tmp_654 = 0
-    !tmp_643
-    !tmp_646
+L_THEN_222:
+    !tmp_455
+    tmp_456 = 0
+    !tmp_445
+    !tmp_448
     !expect_key
     !seen_any
     !i
@@ -2555,51 +1936,51 @@ L_THEN_266:
     !self
     !parent
     !depth
-    return tmp_654
+    return tmp_456
 
-L_ELSE_267:
-    !tmp_653
-    jmp L_MERGE_268
+L_ELSE_223:
+    !tmp_455
+    jmp L_MERGE_224
 
-L_MERGE_268:
-    EXPAND PTR_BYTE_AT tmp_657, data, tmp_646
-    tmp_658 = 255
-    tmp_656 = and tmp_657, tmp_658
-    !tmp_658
-    !tmp_657
-    tmp_659 = 0
-    tmp_660 = eq expect_key, tmp_659
-    !tmp_659
-    br tmp_660 -> L_THEN_269, L_ELSE_270
+L_MERGE_224:
+    EXPAND PTR_BYTE_AT tmp_459, data, tmp_448
+    tmp_460 = 255
+    tmp_458 = and tmp_459, tmp_460
+    !tmp_460
+    !tmp_459
+    tmp_461 = 0
+    tmp_462 = eq expect_key, tmp_461
+    !tmp_461
+    br tmp_462 -> L_THEN_225, L_ELSE_226
 
-L_THEN_269:
-    !tmp_660
-    tmp_661 = 125
-    tmp_662 = eq tmp_656, tmp_661
-    !tmp_661
-    br tmp_662 -> L_THEN_272, L_ELSE_273
+L_THEN_225:
+    !tmp_462
+    tmp_463 = 125
+    tmp_464 = eq tmp_458, tmp_463
+    !tmp_463
+    br tmp_464 -> L_THEN_228, L_ELSE_229
 
-L_THEN_272:
-    !tmp_662
-    !tmp_656
-    jmp L_WHILE_EXIT_265
+L_THEN_228:
+    !tmp_464
+    !tmp_458
+    jmp L_WHILE_EXIT_221
 
-L_ELSE_273:
-    !tmp_662
-    jmp L_MERGE_274
+L_ELSE_229:
+    !tmp_464
+    jmp L_MERGE_230
 
-L_MERGE_274:
-    tmp_664 = 44
-    tmp_665 = ne tmp_656, tmp_664
-    !tmp_664
-    br tmp_665 -> L_THEN_275, L_ELSE_276
+L_MERGE_230:
+    tmp_466 = 44
+    tmp_467 = ne tmp_458, tmp_466
+    !tmp_466
+    br tmp_467 -> L_THEN_231, L_ELSE_232
 
-L_THEN_275:
-    !tmp_665
-    tmp_666 = 0
-    !tmp_656
-    !tmp_643
-    !tmp_646
+L_THEN_231:
+    !tmp_467
+    tmp_468 = 0
+    !tmp_458
+    !tmp_445
+    !tmp_448
     !expect_key
     !seen_any
     !i
@@ -2612,81 +1993,43 @@ L_THEN_275:
     !self
     !parent
     !depth
-    return tmp_666
+    return tmp_468
 
-L_ELSE_276:
-    !tmp_665
-    jmp L_MERGE_277
+L_ELSE_232:
+    !tmp_467
+    jmp L_MERGE_233
 
-L_MERGE_277:
-    tmp_668 = 1
-    tmp_669 = add tmp_646, tmp_668
-    !tmp_668
-    !tmp_646
-    tmp_646 = add tmp_669, 0
-    !tmp_669
-    tmp_670 = 1
+L_MERGE_233:
+    tmp_470 = 1
+    tmp_471 = add tmp_448, tmp_470
+    !tmp_470
+    !tmp_448
+    tmp_448 = add tmp_471, 0
+    !tmp_471
+    tmp_472 = 1
     !expect_key
-    expect_key = or tmp_670, 0
-    !tmp_670
-    jmp L_MERGE_271
+    expect_key = or tmp_472, 0
+    !tmp_472
+    jmp L_MERGE_227
 
-L_ELSE_270:
-    !tmp_660
-    tmp_671 = 125
-    tmp_672 = eq tmp_656, tmp_671
-    !tmp_671
-    br tmp_672 -> L_THEN_278, L_ELSE_279
+L_ELSE_226:
+    !tmp_462
+    tmp_473 = 125
+    tmp_474 = eq tmp_458, tmp_473
+    !tmp_473
+    br tmp_474 -> L_THEN_234, L_ELSE_235
 
-L_THEN_278:
-    !tmp_672
-    tmp_673 = or seen_any, 0
-    br tmp_673 -> L_THEN_281, L_ELSE_282
+L_THEN_234:
+    !tmp_474
+    tmp_475 = or seen_any, 0
+    br tmp_475 -> L_THEN_237, L_ELSE_238
 
-L_THEN_281:
-    !tmp_673
-    tmp_674 = 0
-    !tmp_656
-    !tmp_643
-    !tmp_646
-    !expect_key
-    !seen_any
-    !i
-    !c
-    !data
-    !n
-    !start
-    !arena
-    !cap
-    !self
-    !parent
-    !depth
-    return tmp_674
-
-L_ELSE_282:
-    !tmp_673
-    jmp L_MERGE_283
-
-L_MERGE_283:
-    !tmp_656
-    jmp L_WHILE_EXIT_265
-
-L_ELSE_279:
-    !tmp_672
-    jmp L_MERGE_280
-
-L_MERGE_280:
-    tmp_677 = 34
-    tmp_678 = ne tmp_656, tmp_677
-    !tmp_677
-    br tmp_678 -> L_THEN_284, L_ELSE_285
-
-L_THEN_284:
-    !tmp_678
-    tmp_679 = 0
-    !tmp_656
-    !tmp_643
-    !tmp_646
+L_THEN_237:
+    !tmp_475
+    tmp_476 = 0
+    !tmp_458
+    !tmp_445
+    !tmp_448
     !expect_key
     !seen_any
     !i
@@ -2699,28 +2042,66 @@ L_THEN_284:
     !self
     !parent
     !depth
-    return tmp_679
+    return tmp_476
 
-L_ELSE_285:
-    !tmp_678
-    jmp L_MERGE_286
+L_ELSE_238:
+    !tmp_475
+    jmp L_MERGE_239
 
-L_MERGE_286:
-    tmp_681 = call @sla__scan_string(data, n, tmp_646)
-    kr = add tmp_681, 0
-    !tmp_681
-    tmp_682 = 0
-    tmp_683 = eq kr, tmp_682
-    !tmp_682
-    br tmp_683 -> L_THEN_287, L_ELSE_288
+L_MERGE_239:
+    !tmp_458
+    jmp L_WHILE_EXIT_221
 
-L_THEN_287:
-    !tmp_683
-    tmp_684 = 0
+L_ELSE_235:
+    !tmp_474
+    jmp L_MERGE_236
+
+L_MERGE_236:
+    tmp_479 = 34
+    tmp_480 = ne tmp_458, tmp_479
+    !tmp_479
+    br tmp_480 -> L_THEN_240, L_ELSE_241
+
+L_THEN_240:
+    !tmp_480
+    tmp_481 = 0
+    !tmp_458
+    !tmp_445
+    !tmp_448
+    !expect_key
+    !seen_any
+    !i
+    !c
+    !data
+    !n
+    !start
+    !arena
+    !cap
+    !self
+    !parent
+    !depth
+    return tmp_481
+
+L_ELSE_241:
+    !tmp_480
+    jmp L_MERGE_242
+
+L_MERGE_242:
+    tmp_483 = call @sla__scan_string(data, n, tmp_448)
+    kr = add tmp_483, 0
+    !tmp_483
+    tmp_484 = 0
+    tmp_485 = eq kr, tmp_484
+    !tmp_484
+    br tmp_485 -> L_THEN_243, L_ELSE_244
+
+L_THEN_243:
+    !tmp_485
+    tmp_486 = 0
     !kr
-    !tmp_656
-    !tmp_643
-    !tmp_646
+    !tmp_458
+    !tmp_445
+    !tmp_448
     !expect_key
     !seen_any
     !i
@@ -2733,102 +2114,57 @@ L_THEN_287:
     !self
     !parent
     !depth
-    return tmp_684
+    return tmp_486
 
-L_ELSE_288:
-    !tmp_683
-    jmp L_MERGE_289
+L_ELSE_244:
+    !tmp_485
+    jmp L_MERGE_245
 
-L_MERGE_289:
-    tmp_686 = 0
-    hi32_11 = add tmp_686, 0
-    !tmp_686
-    tmp_687 = 32
-    tmp_688 = lshr kr, tmp_687
-    !tmp_687
+L_MERGE_245:
+    tmp_488 = 0
+    hi32_11 = add tmp_488, 0
+    !tmp_488
+    tmp_489 = 32
+    tmp_490 = lshr kr, tmp_489
+    !tmp_489
     !hi32_11
-    hi32_11 = add tmp_688, 0
-    !tmp_688
-    tmp_689 = call @sla__skip_ws(data, n, hi32_11)
-    after_key = add tmp_689, 0
-    !tmp_689
-    tmp_690 = uge after_key, n
-    tmp_691 = stack_alloc 1
-    store tmp_691+0, tmp_690 as u8
-    br tmp_690 -> L_SC_SKIP_291, L_SC_RHS_290
+    hi32_11 = add tmp_490, 0
+    !tmp_490
+    tmp_491 = call @sla__skip_ws(data, n, hi32_11)
+    after_key = add tmp_491, 0
+    !tmp_491
+    tmp_492 = uge after_key, n
+    tmp_493 = stack_alloc 1
+    store tmp_493+0, tmp_492 as u8
+    br tmp_492 -> L_SC_SKIP_247, L_SC_RHS_246
 
-L_SC_RHS_290:
-    EXPAND PTR_BYTE_AT tmp_692, data, after_key
-    tmp_693 = 58
-    tmp_694 = ne tmp_692, tmp_693
-    !tmp_692
-    !tmp_693
-    store tmp_691+0, tmp_694 as u8
-    !tmp_694
-    jmp L_SC_MERGE_292
+L_SC_RHS_246:
+    EXPAND PTR_BYTE_AT tmp_494, data, after_key
+    tmp_495 = 58
+    tmp_496 = ne tmp_494, tmp_495
+    !tmp_494
+    !tmp_495
+    store tmp_493+0, tmp_496 as u8
+    !tmp_496
+    jmp L_SC_MERGE_248
 
-L_SC_SKIP_291:
-    jmp L_SC_MERGE_292
+L_SC_SKIP_247:
+    jmp L_SC_MERGE_248
 
-L_SC_MERGE_292:
-    tmp_695 = load tmp_691+0 as u8
-    !tmp_690
-    br tmp_695 -> L_THEN_293, L_ELSE_294
+L_SC_MERGE_248:
+    tmp_497 = load tmp_493+0 as u8
+    !tmp_492
+    br tmp_497 -> L_THEN_249, L_ELSE_250
 
-L_THEN_293:
-    !tmp_695
-    tmp_696 = 0
-    !kr
-    !hi32_11
-    !after_key
-    !tmp_656
-    !tmp_643
-    !tmp_646
-    !expect_key
-    !seen_any
-    !i
-    !c
-    !data
-    !n
-    !start
-    !arena
-    !cap
-    !self
-    !parent
-    !depth
-    return tmp_696
-
-L_ELSE_294:
-    !tmp_695
-    jmp L_MERGE_295
-
-L_MERGE_295:
-    tmp_699 = 1
-    tmp_700 = add after_key, tmp_699
-    !tmp_699
-    tmp_701 = 1
-    tmp_702 = add depth, tmp_701
-    !tmp_701
-    tmp_703 = call @sla__parse_value(data, n, tmp_700, arena, cap, tmp_643, self, tmp_702)
-    !tmp_700
-    !tmp_702
-    tmp_698 = add tmp_703, 0
-    !tmp_703
-    tmp_704 = 0
-    tmp_705 = eq tmp_698, tmp_704
-    !tmp_704
-    br tmp_705 -> L_THEN_296, L_ELSE_297
-
-L_THEN_296:
-    !tmp_705
-    tmp_706 = 0
+L_THEN_249:
+    !tmp_497
+    tmp_498 = 0
     !kr
     !hi32_11
     !after_key
-    !tmp_698
-    !tmp_656
-    !tmp_643
-    !tmp_646
+    !tmp_458
+    !tmp_445
+    !tmp_448
     !expect_key
     !seen_any
     !i
@@ -2841,111 +2177,156 @@ L_THEN_296:
     !self
     !parent
     !depth
-    return tmp_706
+    return tmp_498
 
-L_ELSE_297:
-    !tmp_705
-    jmp L_MERGE_298
+L_ELSE_250:
+    !tmp_497
+    jmp L_MERGE_251
 
-L_MERGE_298:
-    tmp_709 = 40
-    tmp_710 = mul tmp_643, tmp_709
-    EXPAND PTR_BYTE_ADD tmp_708, arena, tmp_710
-    !tmp_710
-    p = add tmp_708, 0
-    ^tmp_708
-    tmp_711 = 0
-    lo32_12 = add tmp_711, 0
-    !tmp_711
-    tmp_712 = 4294967295
-    tmp_713 = and kr, tmp_712
-    !tmp_712
+L_MERGE_251:
+    tmp_501 = 1
+    tmp_502 = add after_key, tmp_501
+    !tmp_501
+    tmp_503 = 1
+    tmp_504 = add depth, tmp_503
+    !tmp_503
+    tmp_505 = call @sla__parse_value(data, n, tmp_502, arena, cap, tmp_445, self, tmp_504)
+    !tmp_502
+    !tmp_504
+    tmp_500 = add tmp_505, 0
+    !tmp_505
+    tmp_506 = 0
+    tmp_507 = eq tmp_500, tmp_506
+    !tmp_506
+    br tmp_507 -> L_THEN_252, L_ELSE_253
+
+L_THEN_252:
+    !tmp_507
+    tmp_508 = 0
+    !kr
+    !hi32_11
+    !after_key
+    !tmp_500
+    !tmp_458
+    !tmp_445
+    !tmp_448
+    !expect_key
+    !seen_any
+    !i
+    !c
+    !data
+    !n
+    !start
+    !arena
+    !cap
+    !self
+    !parent
+    !depth
+    return tmp_508
+
+L_ELSE_253:
+    !tmp_507
+    jmp L_MERGE_254
+
+L_MERGE_254:
+    tmp_511 = 40
+    tmp_512 = mul tmp_445, tmp_511
+    EXPAND PTR_BYTE_ADD tmp_510, arena, tmp_512
+    !tmp_512
+    p = add tmp_510, 0
+    ^tmp_510
+    tmp_513 = 0
+    lo32_12 = add tmp_513, 0
+    !tmp_513
+    tmp_514 = 4294967295
+    tmp_515 = and kr, tmp_514
+    !tmp_514
     !lo32_12
-    lo32_12 = add tmp_713, 0
-    !tmp_713
-    tmp_715 = 24
-    EXPAND PTR_BYTE_ADD tmp_714, p, tmp_715
-    !tmp_715
-    EXPAND PTR_WRITE_U64 tmp_714, lo32_12
-    !tmp_714
-    tmp_716 = 0
-    lo32_13 = add tmp_716, 0
-    !tmp_716
-    tmp_717 = 4294967295
-    tmp_718 = and tmp_698, tmp_717
-    !tmp_717
+    lo32_12 = add tmp_515, 0
+    !tmp_515
+    tmp_517 = 24
+    EXPAND PTR_BYTE_ADD tmp_516, p, tmp_517
+    !tmp_517
+    EXPAND PTR_WRITE_U64 tmp_516, lo32_12
+    !tmp_516
+    tmp_518 = 0
+    lo32_13 = add tmp_518, 0
+    !tmp_518
+    tmp_519 = 4294967295
+    tmp_520 = and tmp_500, tmp_519
+    !tmp_519
     !lo32_13
-    lo32_13 = add tmp_718, 0
-    !tmp_718
-    !tmp_643
-    tmp_643 = add lo32_13, 0
-    tmp_719 = 0
-    hi32_14 = add tmp_719, 0
-    !tmp_719
-    tmp_720 = 32
-    tmp_721 = lshr tmp_698, tmp_720
-    !tmp_720
+    lo32_13 = add tmp_520, 0
+    !tmp_520
+    !tmp_445
+    tmp_445 = add lo32_13, 0
+    tmp_521 = 0
+    hi32_14 = add tmp_521, 0
+    !tmp_521
+    tmp_522 = 32
+    tmp_523 = lshr tmp_500, tmp_522
+    !tmp_522
     !hi32_14
-    hi32_14 = add tmp_721, 0
-    !tmp_721
-    !tmp_646
-    tmp_646 = add hi32_14, 0
-    tmp_722 = 0
+    hi32_14 = add tmp_523, 0
+    !tmp_523
+    !tmp_448
+    tmp_448 = add hi32_14, 0
+    tmp_524 = 0
     !expect_key
-    expect_key = or tmp_722, 0
-    !tmp_722
-    tmp_723 = 1
+    expect_key = or tmp_524, 0
+    !tmp_524
+    tmp_525 = 1
     !seen_any
-    seen_any = or tmp_723, 0
-    !tmp_723
+    seen_any = or tmp_525, 0
+    !tmp_525
     !kr
     !hi32_11
     !after_key
-    !tmp_698
+    !tmp_500
     !lo32_12
     !lo32_13
     !hi32_14
-    jmp L_MERGE_271
+    jmp L_MERGE_227
 
-L_MERGE_271:
-    !tmp_656
-    jmp L_WHILE_HEAD_262
+L_MERGE_227:
+    !tmp_458
+    jmp L_WHILE_HEAD_218
 
-L_WHILE_COND_FALSE_264:
-    !tmp_651
-    jmp L_WHILE_EXIT_265
+L_WHILE_COND_FALSE_220:
+    !tmp_453
+    jmp L_WHILE_EXIT_221
 
-L_WHILE_EXIT_265:
-    call @sla__put_link(arena, self, tmp_643)
-    tmp_725 = 0
-    pk_2 = add tmp_725, 0
-    !tmp_725
-    tmp_726 = 1
-    tmp_727 = add tmp_646, tmp_726
-    !tmp_726
-    tmp_728 = 4294967295
-    tmp_729 = and tmp_727, tmp_728
-    !tmp_728
-    __sla_macro_pack2_h_35 = add tmp_729, 0
-    !tmp_729
-    tmp_730 = 4294967296
-    tmp_731 = mul __sla_macro_pack2_h_35, tmp_730
-    !tmp_730
-    __sla_macro_pack2_shifted_36 = add tmp_731, 0
-    !tmp_731
-    tmp_732 = 4294967295
-    tmp_733 = and tmp_643, tmp_732
-    !tmp_732
-    tmp_734 = add __sla_macro_pack2_shifted_36, tmp_733
-    !tmp_733
+L_WHILE_EXIT_221:
+    call @sla__put_link(arena, self, tmp_445)
+    tmp_527 = 0
+    pk_2 = add tmp_527, 0
+    !tmp_527
+    tmp_528 = 1
+    tmp_529 = add tmp_448, tmp_528
+    !tmp_528
+    tmp_530 = 4294967295
+    tmp_531 = and tmp_529, tmp_530
+    !tmp_530
+    __sla_macro_pack2_h_2 = add tmp_531, 0
+    !tmp_531
+    tmp_532 = 4294967296
+    tmp_533 = mul __sla_macro_pack2_h_2, tmp_532
+    !tmp_532
+    __sla_macro_pack2_shifted_3 = add tmp_533, 0
+    !tmp_533
+    tmp_534 = 4294967295
+    tmp_535 = and tmp_445, tmp_534
+    !tmp_534
+    tmp_536 = add __sla_macro_pack2_shifted_3, tmp_535
+    !tmp_535
     !pk_2
-    pk_2 = add tmp_734, 0
-    !tmp_734
-    !__sla_macro_pack2_h_35
-    !__sla_macro_pack2_shifted_36
-    !tmp_727
-    !tmp_643
-    !tmp_646
+    pk_2 = add tmp_536, 0
+    !tmp_536
+    !__sla_macro_pack2_h_2
+    !__sla_macro_pack2_shifted_3
+    !tmp_529
+    !tmp_445
+    !tmp_448
     !expect_key
     !seen_any
     !i
@@ -2960,61 +2341,61 @@ L_WHILE_EXIT_265:
     !depth
     return pk_2
 
-L_ELSE_260:
-    !tmp_637
-    jmp L_MERGE_261
+L_ELSE_216:
+    !tmp_439
+    jmp L_MERGE_217
 
-L_MERGE_261:
-    tmp_736 = 91
-    tmp_737 = eq c, tmp_736
-    !tmp_736
-    br tmp_737 -> L_THEN_299, L_ELSE_300
+L_MERGE_217:
+    tmp_538 = 91
+    tmp_539 = eq c, tmp_538
+    !tmp_538
+    br tmp_539 -> L_THEN_255, L_ELSE_256
 
-L_THEN_299:
-    !tmp_737
-    tmp_738 = 5
-    tmp_739 = 0
-    tmp_740 = 0
-    tmp_741 = 0
-    tmp_742 = call @sla__put_node(arena, self, tmp_738, tmp_739, tmp_740, tmp_741, parent)
-    !tmp_738
-    !tmp_739
-    !tmp_740
-    !tmp_741
-    !tmp_742
-    tmp_744 = 1
-    tmp_745 = add self, tmp_744
-    !tmp_744
-    tmp_743 = add tmp_745, 0
-    !tmp_745
-    tmp_747 = 1
-    tmp_748 = add i, tmp_747
-    !tmp_747
-    tmp_746 = add tmp_748, 0
-    !tmp_748
-    tmp_749 = 1
-    expect_value = or tmp_749, 0
-    !tmp_749
-    jmp L_WHILE_HEAD_302
+L_THEN_255:
+    !tmp_539
+    tmp_540 = 5
+    tmp_541 = 0
+    tmp_542 = 0
+    tmp_543 = 0
+    tmp_544 = call @sla__put_node(arena, self, tmp_540, tmp_541, tmp_542, tmp_543, parent)
+    !tmp_540
+    !tmp_541
+    !tmp_542
+    !tmp_543
+    !tmp_544
+    tmp_546 = 1
+    tmp_547 = add self, tmp_546
+    !tmp_546
+    tmp_545 = add tmp_547, 0
+    !tmp_547
+    tmp_549 = 1
+    tmp_550 = add i, tmp_549
+    !tmp_549
+    tmp_548 = add tmp_550, 0
+    !tmp_550
+    tmp_551 = 1
+    expect_value = or tmp_551, 0
+    !tmp_551
+    jmp L_WHILE_HEAD_258
 
-L_WHILE_HEAD_302:
-    tmp_750 = 1
-    br tmp_750 -> L_WHILE_BODY_303, L_WHILE_COND_FALSE_304
+L_WHILE_HEAD_258:
+    tmp_552 = 1
+    br tmp_552 -> L_WHILE_BODY_259, L_WHILE_COND_FALSE_260
 
-L_WHILE_BODY_303:
-    !tmp_750
-    tmp_751 = call @sla__skip_ws(data, n, tmp_746)
-    !tmp_746
-    tmp_746 = add tmp_751, 0
-    !tmp_751
-    tmp_752 = uge tmp_746, n
-    br tmp_752 -> L_THEN_306, L_ELSE_307
+L_WHILE_BODY_259:
+    !tmp_552
+    tmp_553 = call @sla__skip_ws(data, n, tmp_548)
+    !tmp_548
+    tmp_548 = add tmp_553, 0
+    !tmp_553
+    tmp_554 = uge tmp_548, n
+    br tmp_554 -> L_THEN_262, L_ELSE_263
 
-L_THEN_306:
-    !tmp_752
-    tmp_753 = 0
-    !tmp_743
-    !tmp_746
+L_THEN_262:
+    !tmp_554
+    tmp_555 = 0
+    !tmp_545
+    !tmp_548
     !expect_value
     !i
     !c
@@ -3026,51 +2407,51 @@ L_THEN_306:
     !self
     !parent
     !depth
-    return tmp_753
+    return tmp_555
 
-L_ELSE_307:
-    !tmp_752
-    jmp L_MERGE_308
+L_ELSE_263:
+    !tmp_554
+    jmp L_MERGE_264
 
-L_MERGE_308:
-    EXPAND PTR_BYTE_AT tmp_756, data, tmp_746
-    tmp_757 = 255
-    tmp_755 = and tmp_756, tmp_757
-    !tmp_757
-    !tmp_756
-    tmp_758 = 0
-    tmp_759 = eq expect_value, tmp_758
-    !tmp_758
-    br tmp_759 -> L_THEN_309, L_ELSE_310
+L_MERGE_264:
+    EXPAND PTR_BYTE_AT tmp_558, data, tmp_548
+    tmp_559 = 255
+    tmp_557 = and tmp_558, tmp_559
+    !tmp_559
+    !tmp_558
+    tmp_560 = 0
+    tmp_561 = eq expect_value, tmp_560
+    !tmp_560
+    br tmp_561 -> L_THEN_265, L_ELSE_266
 
-L_THEN_309:
-    !tmp_759
-    tmp_760 = 93
-    tmp_761 = eq tmp_755, tmp_760
-    !tmp_760
-    br tmp_761 -> L_THEN_312, L_ELSE_313
+L_THEN_265:
+    !tmp_561
+    tmp_562 = 93
+    tmp_563 = eq tmp_557, tmp_562
+    !tmp_562
+    br tmp_563 -> L_THEN_268, L_ELSE_269
 
-L_THEN_312:
-    !tmp_761
-    !tmp_755
-    jmp L_WHILE_EXIT_305
+L_THEN_268:
+    !tmp_563
+    !tmp_557
+    jmp L_WHILE_EXIT_261
 
-L_ELSE_313:
-    !tmp_761
-    jmp L_MERGE_314
+L_ELSE_269:
+    !tmp_563
+    jmp L_MERGE_270
 
-L_MERGE_314:
-    tmp_763 = 44
-    tmp_764 = ne tmp_755, tmp_763
-    !tmp_763
-    br tmp_764 -> L_THEN_315, L_ELSE_316
+L_MERGE_270:
+    tmp_565 = 44
+    tmp_566 = ne tmp_557, tmp_565
+    !tmp_565
+    br tmp_566 -> L_THEN_271, L_ELSE_272
 
-L_THEN_315:
-    !tmp_764
-    tmp_765 = 0
-    !tmp_755
-    !tmp_743
-    !tmp_746
+L_THEN_271:
+    !tmp_566
+    tmp_567 = 0
+    !tmp_557
+    !tmp_545
+    !tmp_548
     !expect_value
     !i
     !c
@@ -3082,61 +2463,61 @@ L_THEN_315:
     !self
     !parent
     !depth
-    return tmp_765
+    return tmp_567
 
-L_ELSE_316:
-    !tmp_764
-    jmp L_MERGE_317
+L_ELSE_272:
+    !tmp_566
+    jmp L_MERGE_273
 
-L_MERGE_317:
-    tmp_767 = 1
-    tmp_768 = add tmp_746, tmp_767
-    !tmp_767
-    !tmp_746
-    tmp_746 = add tmp_768, 0
-    !tmp_768
-    tmp_769 = 1
+L_MERGE_273:
+    tmp_569 = 1
+    tmp_570 = add tmp_548, tmp_569
+    !tmp_569
+    !tmp_548
+    tmp_548 = add tmp_570, 0
+    !tmp_570
+    tmp_571 = 1
     !expect_value
-    expect_value = or tmp_769, 0
-    !tmp_769
-    jmp L_MERGE_311
+    expect_value = or tmp_571, 0
+    !tmp_571
+    jmp L_MERGE_267
 
-L_ELSE_310:
-    !tmp_759
-    tmp_770 = 93
-    tmp_771 = eq tmp_755, tmp_770
-    !tmp_770
-    br tmp_771 -> L_THEN_318, L_ELSE_319
+L_ELSE_266:
+    !tmp_561
+    tmp_572 = 93
+    tmp_573 = eq tmp_557, tmp_572
+    !tmp_572
+    br tmp_573 -> L_THEN_274, L_ELSE_275
 
-L_THEN_318:
-    !tmp_771
-    !tmp_755
-    jmp L_WHILE_EXIT_305
+L_THEN_274:
+    !tmp_573
+    !tmp_557
+    jmp L_WHILE_EXIT_261
 
-L_ELSE_319:
-    !tmp_771
-    jmp L_MERGE_320
+L_ELSE_275:
+    !tmp_573
+    jmp L_MERGE_276
 
-L_MERGE_320:
-    tmp_774 = 1
-    tmp_775 = add depth, tmp_774
-    !tmp_774
-    tmp_776 = call @sla__parse_value(data, n, tmp_746, arena, cap, tmp_743, self, tmp_775)
-    !tmp_775
-    tmp_773 = add tmp_776, 0
-    !tmp_776
-    tmp_777 = 0
-    tmp_778 = eq tmp_773, tmp_777
-    !tmp_777
-    br tmp_778 -> L_THEN_321, L_ELSE_322
+L_MERGE_276:
+    tmp_576 = 1
+    tmp_577 = add depth, tmp_576
+    !tmp_576
+    tmp_578 = call @sla__parse_value(data, n, tmp_548, arena, cap, tmp_545, self, tmp_577)
+    !tmp_577
+    tmp_575 = add tmp_578, 0
+    !tmp_578
+    tmp_579 = 0
+    tmp_580 = eq tmp_575, tmp_579
+    !tmp_579
+    br tmp_580 -> L_THEN_277, L_ELSE_278
 
-L_THEN_321:
-    !tmp_778
-    tmp_779 = 0
-    !tmp_773
-    !tmp_755
-    !tmp_743
-    !tmp_746
+L_THEN_277:
+    !tmp_580
+    tmp_581 = 0
+    !tmp_575
+    !tmp_557
+    !tmp_545
+    !tmp_548
     !expect_value
     !i
     !c
@@ -3148,83 +2529,83 @@ L_THEN_321:
     !self
     !parent
     !depth
-    return tmp_779
+    return tmp_581
 
-L_ELSE_322:
-    !tmp_778
-    jmp L_MERGE_323
+L_ELSE_278:
+    !tmp_580
+    jmp L_MERGE_279
 
-L_MERGE_323:
-    tmp_781 = 0
-    lo32_15 = add tmp_781, 0
-    !tmp_781
-    tmp_782 = 4294967295
-    tmp_783 = and tmp_773, tmp_782
-    !tmp_782
+L_MERGE_279:
+    tmp_583 = 0
+    lo32_15 = add tmp_583, 0
+    !tmp_583
+    tmp_584 = 4294967295
+    tmp_585 = and tmp_575, tmp_584
+    !tmp_584
     !lo32_15
-    lo32_15 = add tmp_783, 0
-    !tmp_783
-    !tmp_743
-    tmp_743 = add lo32_15, 0
-    tmp_784 = 0
-    hi32_16 = add tmp_784, 0
-    !tmp_784
-    tmp_785 = 32
-    tmp_786 = lshr tmp_773, tmp_785
-    !tmp_785
+    lo32_15 = add tmp_585, 0
+    !tmp_585
+    !tmp_545
+    tmp_545 = add lo32_15, 0
+    tmp_586 = 0
+    hi32_16 = add tmp_586, 0
+    !tmp_586
+    tmp_587 = 32
+    tmp_588 = lshr tmp_575, tmp_587
+    !tmp_587
     !hi32_16
-    hi32_16 = add tmp_786, 0
-    !tmp_786
-    !tmp_746
-    tmp_746 = add hi32_16, 0
-    tmp_787 = 0
+    hi32_16 = add tmp_588, 0
+    !tmp_588
+    !tmp_548
+    tmp_548 = add hi32_16, 0
+    tmp_589 = 0
     !expect_value
-    expect_value = or tmp_787, 0
-    !tmp_787
-    !tmp_773
+    expect_value = or tmp_589, 0
+    !tmp_589
+    !tmp_575
     !lo32_15
     !hi32_16
-    jmp L_MERGE_311
+    jmp L_MERGE_267
 
-L_MERGE_311:
-    !tmp_755
-    jmp L_WHILE_HEAD_302
+L_MERGE_267:
+    !tmp_557
+    jmp L_WHILE_HEAD_258
 
-L_WHILE_COND_FALSE_304:
-    !tmp_750
-    jmp L_WHILE_EXIT_305
+L_WHILE_COND_FALSE_260:
+    !tmp_552
+    jmp L_WHILE_EXIT_261
 
-L_WHILE_EXIT_305:
-    call @sla__put_link(arena, self, tmp_743)
-    tmp_789 = 0
-    pk_3 = add tmp_789, 0
-    !tmp_789
-    tmp_790 = 1
-    tmp_791 = add tmp_746, tmp_790
-    !tmp_790
-    tmp_792 = 4294967295
-    tmp_793 = and tmp_791, tmp_792
-    !tmp_792
-    __sla_macro_pack2_h_37 = add tmp_793, 0
-    !tmp_793
-    tmp_794 = 4294967296
-    tmp_795 = mul __sla_macro_pack2_h_37, tmp_794
-    !tmp_794
-    __sla_macro_pack2_shifted_38 = add tmp_795, 0
-    !tmp_795
-    tmp_796 = 4294967295
-    tmp_797 = and tmp_743, tmp_796
-    !tmp_796
-    tmp_798 = add __sla_macro_pack2_shifted_38, tmp_797
-    !tmp_797
+L_WHILE_EXIT_261:
+    call @sla__put_link(arena, self, tmp_545)
+    tmp_591 = 0
+    pk_3 = add tmp_591, 0
+    !tmp_591
+    tmp_592 = 1
+    tmp_593 = add tmp_548, tmp_592
+    !tmp_592
+    tmp_594 = 4294967295
+    tmp_595 = and tmp_593, tmp_594
+    !tmp_594
+    __sla_macro_pack2_h_4 = add tmp_595, 0
+    !tmp_595
+    tmp_596 = 4294967296
+    tmp_597 = mul __sla_macro_pack2_h_4, tmp_596
+    !tmp_596
+    __sla_macro_pack2_shifted_5 = add tmp_597, 0
+    !tmp_597
+    tmp_598 = 4294967295
+    tmp_599 = and tmp_545, tmp_598
+    !tmp_598
+    tmp_600 = add __sla_macro_pack2_shifted_5, tmp_599
+    !tmp_599
     !pk_3
-    pk_3 = add tmp_798, 0
-    !tmp_798
-    !__sla_macro_pack2_h_37
-    !__sla_macro_pack2_shifted_38
-    !tmp_791
-    !tmp_743
-    !tmp_746
+    pk_3 = add tmp_600, 0
+    !tmp_600
+    !__sla_macro_pack2_h_4
+    !__sla_macro_pack2_shifted_5
+    !tmp_593
+    !tmp_545
+    !tmp_548
     !expect_value
     !i
     !c
@@ -3238,29 +2619,29 @@ L_WHILE_EXIT_305:
     !depth
     return pk_3
 
-L_ELSE_300:
-    !tmp_737
-    jmp L_MERGE_301
+L_ELSE_256:
+    !tmp_539
+    jmp L_MERGE_257
 
-L_MERGE_301:
-    tmp_800 = 34
-    tmp_801 = eq c, tmp_800
-    !tmp_800
-    br tmp_801 -> L_THEN_324, L_ELSE_325
+L_MERGE_257:
+    tmp_602 = 34
+    tmp_603 = eq c, tmp_602
+    !tmp_602
+    br tmp_603 -> L_THEN_280, L_ELSE_281
 
-L_THEN_324:
-    !tmp_801
-    tmp_802 = call @sla__scan_string(data, n, i)
-    sr = add tmp_802, 0
-    !tmp_802
-    tmp_803 = 0
-    tmp_804 = eq sr, tmp_803
-    !tmp_803
-    br tmp_804 -> L_THEN_327, L_ELSE_328
+L_THEN_280:
+    !tmp_603
+    tmp_604 = call @sla__scan_string(data, n, i)
+    sr = add tmp_604, 0
+    !tmp_604
+    tmp_605 = 0
+    tmp_606 = eq sr, tmp_605
+    !tmp_605
+    br tmp_606 -> L_THEN_283, L_ELSE_284
 
-L_THEN_327:
-    !tmp_804
-    tmp_805 = 0
+L_THEN_283:
+    !tmp_606
+    tmp_607 = 0
     !sr
     !i
     !c
@@ -3272,66 +2653,66 @@ L_THEN_327:
     !self
     !parent
     !depth
-    return tmp_805
+    return tmp_607
 
-L_ELSE_328:
-    !tmp_804
-    jmp L_MERGE_329
+L_ELSE_284:
+    !tmp_606
+    jmp L_MERGE_285
 
-L_MERGE_329:
-    tmp_807 = 0
-    lo32_17 = add tmp_807, 0
-    !tmp_807
-    tmp_808 = 4294967295
-    tmp_809 = and sr, tmp_808
-    !tmp_808
+L_MERGE_285:
+    tmp_609 = 0
+    lo32_17 = add tmp_609, 0
+    !tmp_609
+    tmp_610 = 4294967295
+    tmp_611 = and sr, tmp_610
+    !tmp_610
     !lo32_17
-    lo32_17 = add tmp_809, 0
-    !tmp_809
-    tmp_810 = 4
-    tmp_811 = 0
-    tmp_812 = 0
-    tmp_813 = call @sla__put_node(arena, self, tmp_810, lo32_17, tmp_811, tmp_812, parent)
-    !tmp_810
-    !tmp_811
-    !tmp_812
-    !tmp_813
-    tmp_814 = 0
-    pk_4 = add tmp_814, 0
-    !tmp_814
-    tmp_815 = 0
-    hi32_18 = add tmp_815, 0
-    !tmp_815
-    tmp_816 = 32
-    tmp_817 = lshr sr, tmp_816
-    !tmp_816
+    lo32_17 = add tmp_611, 0
+    !tmp_611
+    tmp_612 = 4
+    tmp_613 = 0
+    tmp_614 = 0
+    tmp_615 = call @sla__put_node(arena, self, tmp_612, lo32_17, tmp_613, tmp_614, parent)
+    !tmp_612
+    !tmp_613
+    !tmp_614
+    !tmp_615
+    tmp_616 = 0
+    pk_4 = add tmp_616, 0
+    !tmp_616
+    tmp_617 = 0
+    hi32_18 = add tmp_617, 0
+    !tmp_617
+    tmp_618 = 32
+    tmp_619 = lshr sr, tmp_618
+    !tmp_618
     !hi32_18
-    hi32_18 = add tmp_817, 0
-    !tmp_817
-    tmp_818 = 1
-    tmp_819 = add self, tmp_818
-    !tmp_818
-    tmp_820 = 4294967295
-    tmp_821 = and hi32_18, tmp_820
-    !tmp_820
-    __sla_macro_pack2_h_39 = add tmp_821, 0
-    !tmp_821
-    tmp_822 = 4294967296
-    tmp_823 = mul __sla_macro_pack2_h_39, tmp_822
-    !tmp_822
-    __sla_macro_pack2_shifted_40 = add tmp_823, 0
-    !tmp_823
-    tmp_824 = 4294967295
-    tmp_825 = and tmp_819, tmp_824
-    !tmp_824
-    tmp_826 = add __sla_macro_pack2_shifted_40, tmp_825
-    !tmp_825
+    hi32_18 = add tmp_619, 0
+    !tmp_619
+    tmp_620 = 1
+    tmp_621 = add self, tmp_620
+    !tmp_620
+    tmp_622 = 4294967295
+    tmp_623 = and hi32_18, tmp_622
+    !tmp_622
+    __sla_macro_pack2_h_6 = add tmp_623, 0
+    !tmp_623
+    tmp_624 = 4294967296
+    tmp_625 = mul __sla_macro_pack2_h_6, tmp_624
+    !tmp_624
+    __sla_macro_pack2_shifted_7 = add tmp_625, 0
+    !tmp_625
+    tmp_626 = 4294967295
+    tmp_627 = and tmp_621, tmp_626
+    !tmp_626
+    tmp_628 = add __sla_macro_pack2_shifted_7, tmp_627
+    !tmp_627
     !pk_4
-    pk_4 = add tmp_826, 0
-    !tmp_826
-    !__sla_macro_pack2_h_39
-    !__sla_macro_pack2_shifted_40
-    !tmp_819
+    pk_4 = add tmp_628, 0
+    !tmp_628
+    !__sla_macro_pack2_h_6
+    !__sla_macro_pack2_shifted_7
+    !tmp_621
     !sr
     !lo32_17
     !hi32_18
@@ -3347,151 +2728,151 @@ L_MERGE_329:
     !depth
     return pk_4
 
-L_ELSE_325:
-    !tmp_801
-    jmp L_MERGE_326
+L_ELSE_281:
+    !tmp_603
+    jmp L_MERGE_282
 
-L_MERGE_326:
-    tmp_828 = 116
-    tmp_829 = eq c, tmp_828
-    !tmp_828
-    tmp_830 = stack_alloc 1
-    store tmp_830+0, tmp_829 as u8
-    br tmp_829 -> L_SC_RHS_330, L_SC_SKIP_331
+L_MERGE_282:
+    tmp_630 = 116
+    tmp_631 = eq c, tmp_630
+    !tmp_630
+    tmp_632 = stack_alloc 1
+    store tmp_632+0, tmp_631 as u8
+    br tmp_631 -> L_SC_RHS_286, L_SC_SKIP_287
 
-L_SC_RHS_330:
-    tmp_831 = 4
-    tmp_832 = add i, tmp_831
-    !tmp_831
-    tmp_833 = ule tmp_832, n
-    !tmp_832
-    store tmp_830+0, tmp_833 as u8
-    !tmp_833
-    jmp L_SC_MERGE_332
+L_SC_RHS_286:
+    tmp_633 = 4
+    tmp_634 = add i, tmp_633
+    !tmp_633
+    tmp_635 = ule tmp_634, n
+    !tmp_634
+    store tmp_632+0, tmp_635 as u8
+    !tmp_635
+    jmp L_SC_MERGE_288
 
-L_SC_SKIP_331:
-    jmp L_SC_MERGE_332
+L_SC_SKIP_287:
+    jmp L_SC_MERGE_288
 
-L_SC_MERGE_332:
-    tmp_834 = load tmp_830+0 as u8
-    !tmp_829
-    tmp_835 = stack_alloc 1
-    store tmp_835+0, tmp_834 as u8
-    br tmp_834 -> L_SC_RHS_333, L_SC_SKIP_334
+L_SC_MERGE_288:
+    tmp_636 = load tmp_632+0 as u8
+    !tmp_631
+    tmp_637 = stack_alloc 1
+    store tmp_637+0, tmp_636 as u8
+    br tmp_636 -> L_SC_RHS_289, L_SC_SKIP_290
 
-L_SC_RHS_333:
-    tmp_837 = 1
-    tmp_838 = add i, tmp_837
-    !tmp_837
-    EXPAND PTR_BYTE_AT tmp_836, data, tmp_838
-    !tmp_838
-    tmp_839 = 114
-    tmp_840 = eq tmp_836, tmp_839
-    !tmp_836
-    !tmp_839
-    store tmp_835+0, tmp_840 as u8
-    !tmp_840
-    jmp L_SC_MERGE_335
+L_SC_RHS_289:
+    tmp_639 = 1
+    tmp_640 = add i, tmp_639
+    !tmp_639
+    EXPAND PTR_BYTE_AT tmp_638, data, tmp_640
+    !tmp_640
+    tmp_641 = 114
+    tmp_642 = eq tmp_638, tmp_641
+    !tmp_638
+    !tmp_641
+    store tmp_637+0, tmp_642 as u8
+    !tmp_642
+    jmp L_SC_MERGE_291
 
-L_SC_SKIP_334:
-    jmp L_SC_MERGE_335
+L_SC_SKIP_290:
+    jmp L_SC_MERGE_291
 
-L_SC_MERGE_335:
-    tmp_841 = load tmp_835+0 as u8
-    !tmp_834
-    tmp_842 = stack_alloc 1
-    store tmp_842+0, tmp_841 as u8
-    br tmp_841 -> L_SC_RHS_336, L_SC_SKIP_337
+L_SC_MERGE_291:
+    tmp_643 = load tmp_637+0 as u8
+    !tmp_636
+    tmp_644 = stack_alloc 1
+    store tmp_644+0, tmp_643 as u8
+    br tmp_643 -> L_SC_RHS_292, L_SC_SKIP_293
 
-L_SC_RHS_336:
-    tmp_844 = 2
-    tmp_845 = add i, tmp_844
-    !tmp_844
-    EXPAND PTR_BYTE_AT tmp_843, data, tmp_845
-    !tmp_845
-    tmp_846 = 117
-    tmp_847 = eq tmp_843, tmp_846
-    !tmp_843
-    !tmp_846
-    store tmp_842+0, tmp_847 as u8
-    !tmp_847
-    jmp L_SC_MERGE_338
+L_SC_RHS_292:
+    tmp_646 = 2
+    tmp_647 = add i, tmp_646
+    !tmp_646
+    EXPAND PTR_BYTE_AT tmp_645, data, tmp_647
+    !tmp_647
+    tmp_648 = 117
+    tmp_649 = eq tmp_645, tmp_648
+    !tmp_645
+    !tmp_648
+    store tmp_644+0, tmp_649 as u8
+    !tmp_649
+    jmp L_SC_MERGE_294
 
-L_SC_SKIP_337:
-    jmp L_SC_MERGE_338
+L_SC_SKIP_293:
+    jmp L_SC_MERGE_294
 
-L_SC_MERGE_338:
-    tmp_848 = load tmp_842+0 as u8
-    !tmp_841
-    tmp_849 = stack_alloc 1
-    store tmp_849+0, tmp_848 as u8
-    br tmp_848 -> L_SC_RHS_339, L_SC_SKIP_340
+L_SC_MERGE_294:
+    tmp_650 = load tmp_644+0 as u8
+    !tmp_643
+    tmp_651 = stack_alloc 1
+    store tmp_651+0, tmp_650 as u8
+    br tmp_650 -> L_SC_RHS_295, L_SC_SKIP_296
 
-L_SC_RHS_339:
-    tmp_851 = 3
-    tmp_852 = add i, tmp_851
-    !tmp_851
-    EXPAND PTR_BYTE_AT tmp_850, data, tmp_852
-    !tmp_852
-    tmp_853 = 101
-    tmp_854 = eq tmp_850, tmp_853
-    !tmp_850
-    !tmp_853
-    store tmp_849+0, tmp_854 as u8
-    !tmp_854
-    jmp L_SC_MERGE_341
+L_SC_RHS_295:
+    tmp_653 = 3
+    tmp_654 = add i, tmp_653
+    !tmp_653
+    EXPAND PTR_BYTE_AT tmp_652, data, tmp_654
+    !tmp_654
+    tmp_655 = 101
+    tmp_656 = eq tmp_652, tmp_655
+    !tmp_652
+    !tmp_655
+    store tmp_651+0, tmp_656 as u8
+    !tmp_656
+    jmp L_SC_MERGE_297
 
-L_SC_SKIP_340:
-    jmp L_SC_MERGE_341
+L_SC_SKIP_296:
+    jmp L_SC_MERGE_297
 
-L_SC_MERGE_341:
-    tmp_855 = load tmp_849+0 as u8
-    !tmp_848
-    br tmp_855 -> L_THEN_342, L_ELSE_343
+L_SC_MERGE_297:
+    tmp_657 = load tmp_651+0 as u8
+    !tmp_650
+    br tmp_657 -> L_THEN_298, L_ELSE_299
 
-L_THEN_342:
-    !tmp_855
-    tmp_856 = 2
-    tmp_857 = 1
-    tmp_858 = 0
-    tmp_859 = 0
-    tmp_860 = call @sla__put_node(arena, self, tmp_856, tmp_857, tmp_858, tmp_859, parent)
-    !tmp_856
-    !tmp_857
-    !tmp_858
-    !tmp_859
-    !tmp_860
-    tmp_861 = 0
-    pk_5 = add tmp_861, 0
-    !tmp_861
-    tmp_862 = 4
-    tmp_863 = add i, tmp_862
-    !tmp_862
-    tmp_864 = 1
-    tmp_865 = add self, tmp_864
-    !tmp_864
-    tmp_866 = 4294967295
-    tmp_867 = and tmp_863, tmp_866
-    !tmp_866
-    __sla_macro_pack2_h_41 = add tmp_867, 0
-    !tmp_867
-    tmp_868 = 4294967296
-    tmp_869 = mul __sla_macro_pack2_h_41, tmp_868
-    !tmp_868
-    __sla_macro_pack2_shifted_42 = add tmp_869, 0
-    !tmp_869
-    tmp_870 = 4294967295
-    tmp_871 = and tmp_865, tmp_870
-    !tmp_870
-    tmp_872 = add __sla_macro_pack2_shifted_42, tmp_871
-    !tmp_871
+L_THEN_298:
+    !tmp_657
+    tmp_658 = 2
+    tmp_659 = 1
+    tmp_660 = 0
+    tmp_661 = 0
+    tmp_662 = call @sla__put_node(arena, self, tmp_658, tmp_659, tmp_660, tmp_661, parent)
+    !tmp_658
+    !tmp_659
+    !tmp_660
+    !tmp_661
+    !tmp_662
+    tmp_663 = 0
+    pk_5 = add tmp_663, 0
+    !tmp_663
+    tmp_664 = 4
+    tmp_665 = add i, tmp_664
+    !tmp_664
+    tmp_666 = 1
+    tmp_667 = add self, tmp_666
+    !tmp_666
+    tmp_668 = 4294967295
+    tmp_669 = and tmp_665, tmp_668
+    !tmp_668
+    __sla_macro_pack2_h_8 = add tmp_669, 0
+    !tmp_669
+    tmp_670 = 4294967296
+    tmp_671 = mul __sla_macro_pack2_h_8, tmp_670
+    !tmp_670
+    __sla_macro_pack2_shifted_9 = add tmp_671, 0
+    !tmp_671
+    tmp_672 = 4294967295
+    tmp_673 = and tmp_667, tmp_672
+    !tmp_672
+    tmp_674 = add __sla_macro_pack2_shifted_9, tmp_673
+    !tmp_673
     !pk_5
-    pk_5 = add tmp_872, 0
-    !tmp_872
-    !__sla_macro_pack2_h_41
-    !__sla_macro_pack2_shifted_42
-    !tmp_863
-    !tmp_865
+    pk_5 = add tmp_674, 0
+    !tmp_674
+    !__sla_macro_pack2_h_8
+    !__sla_macro_pack2_shifted_9
+    !tmp_665
+    !tmp_667
     !i
     !c
     !data
@@ -3504,175 +2885,175 @@ L_THEN_342:
     !depth
     return pk_5
 
-L_ELSE_343:
-    !tmp_855
-    jmp L_MERGE_344
+L_ELSE_299:
+    !tmp_657
+    jmp L_MERGE_300
 
-L_MERGE_344:
-    tmp_874 = 102
-    tmp_875 = eq c, tmp_874
-    !tmp_874
-    tmp_876 = stack_alloc 1
-    store tmp_876+0, tmp_875 as u8
-    br tmp_875 -> L_SC_RHS_345, L_SC_SKIP_346
+L_MERGE_300:
+    tmp_676 = 102
+    tmp_677 = eq c, tmp_676
+    !tmp_676
+    tmp_678 = stack_alloc 1
+    store tmp_678+0, tmp_677 as u8
+    br tmp_677 -> L_SC_RHS_301, L_SC_SKIP_302
 
-L_SC_RHS_345:
-    tmp_877 = 5
-    tmp_878 = add i, tmp_877
-    !tmp_877
-    tmp_879 = ule tmp_878, n
-    !tmp_878
-    store tmp_876+0, tmp_879 as u8
-    !tmp_879
-    jmp L_SC_MERGE_347
+L_SC_RHS_301:
+    tmp_679 = 5
+    tmp_680 = add i, tmp_679
+    !tmp_679
+    tmp_681 = ule tmp_680, n
+    !tmp_680
+    store tmp_678+0, tmp_681 as u8
+    !tmp_681
+    jmp L_SC_MERGE_303
 
-L_SC_SKIP_346:
-    jmp L_SC_MERGE_347
+L_SC_SKIP_302:
+    jmp L_SC_MERGE_303
 
-L_SC_MERGE_347:
-    tmp_880 = load tmp_876+0 as u8
-    !tmp_875
-    tmp_881 = stack_alloc 1
-    store tmp_881+0, tmp_880 as u8
-    br tmp_880 -> L_SC_RHS_348, L_SC_SKIP_349
+L_SC_MERGE_303:
+    tmp_682 = load tmp_678+0 as u8
+    !tmp_677
+    tmp_683 = stack_alloc 1
+    store tmp_683+0, tmp_682 as u8
+    br tmp_682 -> L_SC_RHS_304, L_SC_SKIP_305
 
-L_SC_RHS_348:
-    tmp_883 = 1
-    tmp_884 = add i, tmp_883
-    !tmp_883
-    EXPAND PTR_BYTE_AT tmp_882, data, tmp_884
-    !tmp_884
-    tmp_885 = 97
-    tmp_886 = eq tmp_882, tmp_885
-    !tmp_882
-    !tmp_885
-    store tmp_881+0, tmp_886 as u8
-    !tmp_886
-    jmp L_SC_MERGE_350
+L_SC_RHS_304:
+    tmp_685 = 1
+    tmp_686 = add i, tmp_685
+    !tmp_685
+    EXPAND PTR_BYTE_AT tmp_684, data, tmp_686
+    !tmp_686
+    tmp_687 = 97
+    tmp_688 = eq tmp_684, tmp_687
+    !tmp_684
+    !tmp_687
+    store tmp_683+0, tmp_688 as u8
+    !tmp_688
+    jmp L_SC_MERGE_306
 
-L_SC_SKIP_349:
-    jmp L_SC_MERGE_350
+L_SC_SKIP_305:
+    jmp L_SC_MERGE_306
 
-L_SC_MERGE_350:
-    tmp_887 = load tmp_881+0 as u8
-    !tmp_880
-    tmp_888 = stack_alloc 1
-    store tmp_888+0, tmp_887 as u8
-    br tmp_887 -> L_SC_RHS_351, L_SC_SKIP_352
+L_SC_MERGE_306:
+    tmp_689 = load tmp_683+0 as u8
+    !tmp_682
+    tmp_690 = stack_alloc 1
+    store tmp_690+0, tmp_689 as u8
+    br tmp_689 -> L_SC_RHS_307, L_SC_SKIP_308
 
-L_SC_RHS_351:
-    tmp_890 = 2
-    tmp_891 = add i, tmp_890
-    !tmp_890
-    EXPAND PTR_BYTE_AT tmp_889, data, tmp_891
-    !tmp_891
-    tmp_892 = 108
-    tmp_893 = eq tmp_889, tmp_892
-    !tmp_889
-    !tmp_892
-    store tmp_888+0, tmp_893 as u8
-    !tmp_893
-    jmp L_SC_MERGE_353
+L_SC_RHS_307:
+    tmp_692 = 2
+    tmp_693 = add i, tmp_692
+    !tmp_692
+    EXPAND PTR_BYTE_AT tmp_691, data, tmp_693
+    !tmp_693
+    tmp_694 = 108
+    tmp_695 = eq tmp_691, tmp_694
+    !tmp_691
+    !tmp_694
+    store tmp_690+0, tmp_695 as u8
+    !tmp_695
+    jmp L_SC_MERGE_309
 
-L_SC_SKIP_352:
-    jmp L_SC_MERGE_353
+L_SC_SKIP_308:
+    jmp L_SC_MERGE_309
 
-L_SC_MERGE_353:
-    tmp_894 = load tmp_888+0 as u8
-    !tmp_887
-    tmp_895 = stack_alloc 1
-    store tmp_895+0, tmp_894 as u8
-    br tmp_894 -> L_SC_RHS_354, L_SC_SKIP_355
+L_SC_MERGE_309:
+    tmp_696 = load tmp_690+0 as u8
+    !tmp_689
+    tmp_697 = stack_alloc 1
+    store tmp_697+0, tmp_696 as u8
+    br tmp_696 -> L_SC_RHS_310, L_SC_SKIP_311
 
-L_SC_RHS_354:
-    tmp_897 = 3
-    tmp_898 = add i, tmp_897
-    !tmp_897
-    EXPAND PTR_BYTE_AT tmp_896, data, tmp_898
-    !tmp_898
-    tmp_899 = 115
-    tmp_900 = eq tmp_896, tmp_899
-    !tmp_896
-    !tmp_899
-    store tmp_895+0, tmp_900 as u8
-    !tmp_900
-    jmp L_SC_MERGE_356
+L_SC_RHS_310:
+    tmp_699 = 3
+    tmp_700 = add i, tmp_699
+    !tmp_699
+    EXPAND PTR_BYTE_AT tmp_698, data, tmp_700
+    !tmp_700
+    tmp_701 = 115
+    tmp_702 = eq tmp_698, tmp_701
+    !tmp_698
+    !tmp_701
+    store tmp_697+0, tmp_702 as u8
+    !tmp_702
+    jmp L_SC_MERGE_312
 
-L_SC_SKIP_355:
-    jmp L_SC_MERGE_356
+L_SC_SKIP_311:
+    jmp L_SC_MERGE_312
 
-L_SC_MERGE_356:
-    tmp_901 = load tmp_895+0 as u8
-    !tmp_894
-    tmp_902 = stack_alloc 1
-    store tmp_902+0, tmp_901 as u8
-    br tmp_901 -> L_SC_RHS_357, L_SC_SKIP_358
+L_SC_MERGE_312:
+    tmp_703 = load tmp_697+0 as u8
+    !tmp_696
+    tmp_704 = stack_alloc 1
+    store tmp_704+0, tmp_703 as u8
+    br tmp_703 -> L_SC_RHS_313, L_SC_SKIP_314
 
-L_SC_RHS_357:
-    tmp_904 = 4
-    tmp_905 = add i, tmp_904
-    !tmp_904
-    EXPAND PTR_BYTE_AT tmp_903, data, tmp_905
-    !tmp_905
-    tmp_906 = 101
-    tmp_907 = eq tmp_903, tmp_906
-    !tmp_903
-    !tmp_906
-    store tmp_902+0, tmp_907 as u8
-    !tmp_907
-    jmp L_SC_MERGE_359
+L_SC_RHS_313:
+    tmp_706 = 4
+    tmp_707 = add i, tmp_706
+    !tmp_706
+    EXPAND PTR_BYTE_AT tmp_705, data, tmp_707
+    !tmp_707
+    tmp_708 = 101
+    tmp_709 = eq tmp_705, tmp_708
+    !tmp_705
+    !tmp_708
+    store tmp_704+0, tmp_709 as u8
+    !tmp_709
+    jmp L_SC_MERGE_315
 
-L_SC_SKIP_358:
-    jmp L_SC_MERGE_359
+L_SC_SKIP_314:
+    jmp L_SC_MERGE_315
 
-L_SC_MERGE_359:
-    tmp_908 = load tmp_902+0 as u8
-    !tmp_901
-    br tmp_908 -> L_THEN_360, L_ELSE_361
+L_SC_MERGE_315:
+    tmp_710 = load tmp_704+0 as u8
+    !tmp_703
+    br tmp_710 -> L_THEN_316, L_ELSE_317
 
-L_THEN_360:
-    !tmp_908
-    tmp_909 = 2
-    tmp_910 = 0
-    tmp_911 = 0
-    tmp_912 = 0
-    tmp_913 = call @sla__put_node(arena, self, tmp_909, tmp_910, tmp_911, tmp_912, parent)
-    !tmp_909
-    !tmp_910
-    !tmp_911
-    !tmp_912
-    !tmp_913
-    tmp_914 = 0
-    pk_6 = add tmp_914, 0
-    !tmp_914
-    tmp_915 = 5
-    tmp_916 = add i, tmp_915
-    !tmp_915
-    tmp_917 = 1
-    tmp_918 = add self, tmp_917
-    !tmp_917
-    tmp_919 = 4294967295
-    tmp_920 = and tmp_916, tmp_919
-    !tmp_919
-    __sla_macro_pack2_h_43 = add tmp_920, 0
-    !tmp_920
-    tmp_921 = 4294967296
-    tmp_922 = mul __sla_macro_pack2_h_43, tmp_921
-    !tmp_921
-    __sla_macro_pack2_shifted_44 = add tmp_922, 0
-    !tmp_922
-    tmp_923 = 4294967295
-    tmp_924 = and tmp_918, tmp_923
-    !tmp_923
-    tmp_925 = add __sla_macro_pack2_shifted_44, tmp_924
-    !tmp_924
+L_THEN_316:
+    !tmp_710
+    tmp_711 = 2
+    tmp_712 = 0
+    tmp_713 = 0
+    tmp_714 = 0
+    tmp_715 = call @sla__put_node(arena, self, tmp_711, tmp_712, tmp_713, tmp_714, parent)
+    !tmp_711
+    !tmp_712
+    !tmp_713
+    !tmp_714
+    !tmp_715
+    tmp_716 = 0
+    pk_6 = add tmp_716, 0
+    !tmp_716
+    tmp_717 = 5
+    tmp_718 = add i, tmp_717
+    !tmp_717
+    tmp_719 = 1
+    tmp_720 = add self, tmp_719
+    !tmp_719
+    tmp_721 = 4294967295
+    tmp_722 = and tmp_718, tmp_721
+    !tmp_721
+    __sla_macro_pack2_h_10 = add tmp_722, 0
+    !tmp_722
+    tmp_723 = 4294967296
+    tmp_724 = mul __sla_macro_pack2_h_10, tmp_723
+    !tmp_723
+    __sla_macro_pack2_shifted_11 = add tmp_724, 0
+    !tmp_724
+    tmp_725 = 4294967295
+    tmp_726 = and tmp_720, tmp_725
+    !tmp_725
+    tmp_727 = add __sla_macro_pack2_shifted_11, tmp_726
+    !tmp_726
     !pk_6
-    pk_6 = add tmp_925, 0
-    !tmp_925
-    !__sla_macro_pack2_h_43
-    !__sla_macro_pack2_shifted_44
-    !tmp_916
-    !tmp_918
+    pk_6 = add tmp_727, 0
+    !tmp_727
+    !__sla_macro_pack2_h_10
+    !__sla_macro_pack2_shifted_11
+    !tmp_718
+    !tmp_720
     !i
     !c
     !data
@@ -3685,151 +3066,151 @@ L_THEN_360:
     !depth
     return pk_6
 
-L_ELSE_361:
-    !tmp_908
-    jmp L_MERGE_362
+L_ELSE_317:
+    !tmp_710
+    jmp L_MERGE_318
 
-L_MERGE_362:
-    tmp_927 = 110
-    tmp_928 = eq c, tmp_927
-    !tmp_927
-    tmp_929 = stack_alloc 1
-    store tmp_929+0, tmp_928 as u8
-    br tmp_928 -> L_SC_RHS_363, L_SC_SKIP_364
+L_MERGE_318:
+    tmp_729 = 110
+    tmp_730 = eq c, tmp_729
+    !tmp_729
+    tmp_731 = stack_alloc 1
+    store tmp_731+0, tmp_730 as u8
+    br tmp_730 -> L_SC_RHS_319, L_SC_SKIP_320
 
-L_SC_RHS_363:
-    tmp_930 = 4
-    tmp_931 = add i, tmp_930
-    !tmp_930
-    tmp_932 = ule tmp_931, n
-    !tmp_931
-    store tmp_929+0, tmp_932 as u8
-    !tmp_932
-    jmp L_SC_MERGE_365
+L_SC_RHS_319:
+    tmp_732 = 4
+    tmp_733 = add i, tmp_732
+    !tmp_732
+    tmp_734 = ule tmp_733, n
+    !tmp_733
+    store tmp_731+0, tmp_734 as u8
+    !tmp_734
+    jmp L_SC_MERGE_321
 
-L_SC_SKIP_364:
-    jmp L_SC_MERGE_365
+L_SC_SKIP_320:
+    jmp L_SC_MERGE_321
 
-L_SC_MERGE_365:
-    tmp_933 = load tmp_929+0 as u8
-    !tmp_928
-    tmp_934 = stack_alloc 1
-    store tmp_934+0, tmp_933 as u8
-    br tmp_933 -> L_SC_RHS_366, L_SC_SKIP_367
+L_SC_MERGE_321:
+    tmp_735 = load tmp_731+0 as u8
+    !tmp_730
+    tmp_736 = stack_alloc 1
+    store tmp_736+0, tmp_735 as u8
+    br tmp_735 -> L_SC_RHS_322, L_SC_SKIP_323
 
-L_SC_RHS_366:
-    tmp_936 = 1
-    tmp_937 = add i, tmp_936
-    !tmp_936
-    EXPAND PTR_BYTE_AT tmp_935, data, tmp_937
-    !tmp_937
-    tmp_938 = 117
-    tmp_939 = eq tmp_935, tmp_938
-    !tmp_935
-    !tmp_938
-    store tmp_934+0, tmp_939 as u8
-    !tmp_939
-    jmp L_SC_MERGE_368
+L_SC_RHS_322:
+    tmp_738 = 1
+    tmp_739 = add i, tmp_738
+    !tmp_738
+    EXPAND PTR_BYTE_AT tmp_737, data, tmp_739
+    !tmp_739
+    tmp_740 = 117
+    tmp_741 = eq tmp_737, tmp_740
+    !tmp_737
+    !tmp_740
+    store tmp_736+0, tmp_741 as u8
+    !tmp_741
+    jmp L_SC_MERGE_324
 
-L_SC_SKIP_367:
-    jmp L_SC_MERGE_368
+L_SC_SKIP_323:
+    jmp L_SC_MERGE_324
 
-L_SC_MERGE_368:
-    tmp_940 = load tmp_934+0 as u8
-    !tmp_933
-    tmp_941 = stack_alloc 1
-    store tmp_941+0, tmp_940 as u8
-    br tmp_940 -> L_SC_RHS_369, L_SC_SKIP_370
+L_SC_MERGE_324:
+    tmp_742 = load tmp_736+0 as u8
+    !tmp_735
+    tmp_743 = stack_alloc 1
+    store tmp_743+0, tmp_742 as u8
+    br tmp_742 -> L_SC_RHS_325, L_SC_SKIP_326
 
-L_SC_RHS_369:
-    tmp_943 = 2
-    tmp_944 = add i, tmp_943
-    !tmp_943
-    EXPAND PTR_BYTE_AT tmp_942, data, tmp_944
-    !tmp_944
-    tmp_945 = 108
-    tmp_946 = eq tmp_942, tmp_945
-    !tmp_942
-    !tmp_945
-    store tmp_941+0, tmp_946 as u8
-    !tmp_946
-    jmp L_SC_MERGE_371
+L_SC_RHS_325:
+    tmp_745 = 2
+    tmp_746 = add i, tmp_745
+    !tmp_745
+    EXPAND PTR_BYTE_AT tmp_744, data, tmp_746
+    !tmp_746
+    tmp_747 = 108
+    tmp_748 = eq tmp_744, tmp_747
+    !tmp_744
+    !tmp_747
+    store tmp_743+0, tmp_748 as u8
+    !tmp_748
+    jmp L_SC_MERGE_327
 
-L_SC_SKIP_370:
-    jmp L_SC_MERGE_371
+L_SC_SKIP_326:
+    jmp L_SC_MERGE_327
 
-L_SC_MERGE_371:
-    tmp_947 = load tmp_941+0 as u8
-    !tmp_940
-    tmp_948 = stack_alloc 1
-    store tmp_948+0, tmp_947 as u8
-    br tmp_947 -> L_SC_RHS_372, L_SC_SKIP_373
+L_SC_MERGE_327:
+    tmp_749 = load tmp_743+0 as u8
+    !tmp_742
+    tmp_750 = stack_alloc 1
+    store tmp_750+0, tmp_749 as u8
+    br tmp_749 -> L_SC_RHS_328, L_SC_SKIP_329
 
-L_SC_RHS_372:
-    tmp_950 = 3
-    tmp_951 = add i, tmp_950
-    !tmp_950
-    EXPAND PTR_BYTE_AT tmp_949, data, tmp_951
-    !tmp_951
-    tmp_952 = 108
-    tmp_953 = eq tmp_949, tmp_952
-    !tmp_949
-    !tmp_952
-    store tmp_948+0, tmp_953 as u8
-    !tmp_953
-    jmp L_SC_MERGE_374
+L_SC_RHS_328:
+    tmp_752 = 3
+    tmp_753 = add i, tmp_752
+    !tmp_752
+    EXPAND PTR_BYTE_AT tmp_751, data, tmp_753
+    !tmp_753
+    tmp_754 = 108
+    tmp_755 = eq tmp_751, tmp_754
+    !tmp_751
+    !tmp_754
+    store tmp_750+0, tmp_755 as u8
+    !tmp_755
+    jmp L_SC_MERGE_330
 
-L_SC_SKIP_373:
-    jmp L_SC_MERGE_374
+L_SC_SKIP_329:
+    jmp L_SC_MERGE_330
 
-L_SC_MERGE_374:
-    tmp_954 = load tmp_948+0 as u8
-    !tmp_947
-    br tmp_954 -> L_THEN_375, L_ELSE_376
+L_SC_MERGE_330:
+    tmp_756 = load tmp_750+0 as u8
+    !tmp_749
+    br tmp_756 -> L_THEN_331, L_ELSE_332
 
-L_THEN_375:
-    !tmp_954
-    tmp_955 = 1
-    tmp_956 = 0
-    tmp_957 = 0
-    tmp_958 = 0
-    tmp_959 = call @sla__put_node(arena, self, tmp_955, tmp_956, tmp_957, tmp_958, parent)
-    !tmp_955
-    !tmp_956
-    !tmp_957
-    !tmp_958
-    !tmp_959
-    tmp_960 = 0
-    pk_7 = add tmp_960, 0
-    !tmp_960
-    tmp_961 = 4
-    tmp_962 = add i, tmp_961
-    !tmp_961
-    tmp_963 = 1
-    tmp_964 = add self, tmp_963
-    !tmp_963
-    tmp_965 = 4294967295
-    tmp_966 = and tmp_962, tmp_965
-    !tmp_965
-    __sla_macro_pack2_h_45 = add tmp_966, 0
-    !tmp_966
-    tmp_967 = 4294967296
-    tmp_968 = mul __sla_macro_pack2_h_45, tmp_967
-    !tmp_967
-    __sla_macro_pack2_shifted_46 = add tmp_968, 0
-    !tmp_968
-    tmp_969 = 4294967295
-    tmp_970 = and tmp_964, tmp_969
-    !tmp_969
-    tmp_971 = add __sla_macro_pack2_shifted_46, tmp_970
-    !tmp_970
+L_THEN_331:
+    !tmp_756
+    tmp_757 = 1
+    tmp_758 = 0
+    tmp_759 = 0
+    tmp_760 = 0
+    tmp_761 = call @sla__put_node(arena, self, tmp_757, tmp_758, tmp_759, tmp_760, parent)
+    !tmp_757
+    !tmp_758
+    !tmp_759
+    !tmp_760
+    !tmp_761
+    tmp_762 = 0
+    pk_7 = add tmp_762, 0
+    !tmp_762
+    tmp_763 = 4
+    tmp_764 = add i, tmp_763
+    !tmp_763
+    tmp_765 = 1
+    tmp_766 = add self, tmp_765
+    !tmp_765
+    tmp_767 = 4294967295
+    tmp_768 = and tmp_764, tmp_767
+    !tmp_767
+    __sla_macro_pack2_h_12 = add tmp_768, 0
+    !tmp_768
+    tmp_769 = 4294967296
+    tmp_770 = mul __sla_macro_pack2_h_12, tmp_769
+    !tmp_769
+    __sla_macro_pack2_shifted_13 = add tmp_770, 0
+    !tmp_770
+    tmp_771 = 4294967295
+    tmp_772 = and tmp_766, tmp_771
+    !tmp_771
+    tmp_773 = add __sla_macro_pack2_shifted_13, tmp_772
+    !tmp_772
     !pk_7
-    pk_7 = add tmp_971, 0
-    !tmp_971
-    !__sla_macro_pack2_h_45
-    !__sla_macro_pack2_shifted_46
-    !tmp_962
-    !tmp_964
+    pk_7 = add tmp_773, 0
+    !tmp_773
+    !__sla_macro_pack2_h_12
+    !__sla_macro_pack2_shifted_13
+    !tmp_764
+    !tmp_766
     !i
     !c
     !data
@@ -3842,65 +3223,65 @@ L_THEN_375:
     !depth
     return pk_7
 
-L_ELSE_376:
-    !tmp_954
-    jmp L_MERGE_377
+L_ELSE_332:
+    !tmp_756
+    jmp L_MERGE_333
 
-L_MERGE_377:
-    tmp_973 = 45
-    tmp_974 = eq c, tmp_973
-    !tmp_973
-    tmp_975 = stack_alloc 1
-    store tmp_975+0, tmp_974 as u8
-    br tmp_974 -> L_SC_SKIP_379, L_SC_RHS_378
+L_MERGE_333:
+    tmp_775 = 45
+    tmp_776 = eq c, tmp_775
+    !tmp_775
+    tmp_777 = stack_alloc 1
+    store tmp_777+0, tmp_776 as u8
+    br tmp_776 -> L_SC_SKIP_335, L_SC_RHS_334
 
-L_SC_RHS_378:
-    tmp_976 = 48
-    tmp_977 = uge c, tmp_976
-    !tmp_976
-    tmp_978 = stack_alloc 1
-    store tmp_978+0, tmp_977 as u8
-    br tmp_977 -> L_SC_RHS_381, L_SC_SKIP_382
+L_SC_RHS_334:
+    tmp_778 = 48
+    tmp_779 = uge c, tmp_778
+    !tmp_778
+    tmp_780 = stack_alloc 1
+    store tmp_780+0, tmp_779 as u8
+    br tmp_779 -> L_SC_RHS_337, L_SC_SKIP_338
 
-L_SC_RHS_381:
-    tmp_979 = 57
-    tmp_980 = ule c, tmp_979
-    !tmp_979
-    store tmp_978+0, tmp_980 as u8
-    !tmp_980
-    jmp L_SC_MERGE_383
+L_SC_RHS_337:
+    tmp_781 = 57
+    tmp_782 = ule c, tmp_781
+    !tmp_781
+    store tmp_780+0, tmp_782 as u8
+    !tmp_782
+    jmp L_SC_MERGE_339
 
-L_SC_SKIP_382:
-    jmp L_SC_MERGE_383
+L_SC_SKIP_338:
+    jmp L_SC_MERGE_339
 
-L_SC_MERGE_383:
-    tmp_981 = load tmp_978+0 as u8
-    !tmp_977
-    store tmp_975+0, tmp_981 as u8
-    !tmp_981
-    jmp L_SC_MERGE_380
+L_SC_MERGE_339:
+    tmp_783 = load tmp_780+0 as u8
+    !tmp_779
+    store tmp_777+0, tmp_783 as u8
+    !tmp_783
+    jmp L_SC_MERGE_336
 
-L_SC_SKIP_379:
-    jmp L_SC_MERGE_380
+L_SC_SKIP_335:
+    jmp L_SC_MERGE_336
 
-L_SC_MERGE_380:
-    tmp_982 = load tmp_975+0 as u8
-    !tmp_974
-    br tmp_982 -> L_THEN_384, L_ELSE_385
+L_SC_MERGE_336:
+    tmp_784 = load tmp_777+0 as u8
+    !tmp_776
+    br tmp_784 -> L_THEN_340, L_ELSE_341
 
-L_THEN_384:
-    !tmp_982
-    tmp_983 = call @sla__scan_number(data, n, i, arena)
-    nr = add tmp_983, 0
-    !tmp_983
-    tmp_984 = 0
-    tmp_985 = eq nr, tmp_984
-    !tmp_984
-    br tmp_985 -> L_THEN_387, L_ELSE_388
+L_THEN_340:
+    !tmp_784
+    tmp_785 = call @sla__scan_number(data, n, i, arena)
+    nr = add tmp_785, 0
+    !tmp_785
+    tmp_786 = 0
+    tmp_787 = eq nr, tmp_786
+    !tmp_786
+    br tmp_787 -> L_THEN_343, L_ELSE_344
 
-L_THEN_387:
-    !tmp_985
-    tmp_986 = 0
+L_THEN_343:
+    !tmp_787
+    tmp_788 = 0
     !nr
     !i
     !c
@@ -3912,51 +3293,51 @@ L_THEN_387:
     !self
     !parent
     !depth
-    return tmp_986
+    return tmp_788
 
-L_ELSE_388:
-    !tmp_985
-    jmp L_MERGE_389
+L_ELSE_344:
+    !tmp_787
+    jmp L_MERGE_345
 
-L_MERGE_389:
-    tmp_988 = call @sla__get_scratch(arena)
-    nbits = add tmp_988, 0
-    !tmp_988
-    tmp_989 = 3
-    tmp_990 = 0
-    tmp_991 = 0
-    tmp_992 = call @sla__put_node(arena, self, tmp_989, nbits, tmp_990, tmp_991, parent)
-    !tmp_989
-    !tmp_990
-    !tmp_991
-    !tmp_992
-    tmp_993 = 0
-    pk_8 = add tmp_993, 0
-    !tmp_993
-    tmp_994 = 1
-    tmp_995 = add self, tmp_994
-    !tmp_994
-    tmp_996 = 4294967295
-    tmp_997 = and nr, tmp_996
-    !tmp_996
-    __sla_macro_pack2_h_47 = add tmp_997, 0
-    !tmp_997
-    tmp_998 = 4294967296
-    tmp_999 = mul __sla_macro_pack2_h_47, tmp_998
-    !tmp_998
-    __sla_macro_pack2_shifted_48 = add tmp_999, 0
-    !tmp_999
-    tmp_1000 = 4294967295
-    tmp_1001 = and tmp_995, tmp_1000
-    !tmp_1000
-    tmp_1002 = add __sla_macro_pack2_shifted_48, tmp_1001
-    !tmp_1001
+L_MERGE_345:
+    tmp_790 = call @sla__get_scratch(arena)
+    nbits = add tmp_790, 0
+    !tmp_790
+    tmp_791 = 3
+    tmp_792 = 0
+    tmp_793 = 0
+    tmp_794 = call @sla__put_node(arena, self, tmp_791, nbits, tmp_792, tmp_793, parent)
+    !tmp_791
+    !tmp_792
+    !tmp_793
+    !tmp_794
+    tmp_795 = 0
+    pk_8 = add tmp_795, 0
+    !tmp_795
+    tmp_796 = 1
+    tmp_797 = add self, tmp_796
+    !tmp_796
+    tmp_798 = 4294967295
+    tmp_799 = and nr, tmp_798
+    !tmp_798
+    __sla_macro_pack2_h_14 = add tmp_799, 0
+    !tmp_799
+    tmp_800 = 4294967296
+    tmp_801 = mul __sla_macro_pack2_h_14, tmp_800
+    !tmp_800
+    __sla_macro_pack2_shifted_15 = add tmp_801, 0
+    !tmp_801
+    tmp_802 = 4294967295
+    tmp_803 = and tmp_797, tmp_802
+    !tmp_802
+    tmp_804 = add __sla_macro_pack2_shifted_15, tmp_803
+    !tmp_803
     !pk_8
-    pk_8 = add tmp_1002, 0
-    !tmp_1002
-    !__sla_macro_pack2_h_47
-    !__sla_macro_pack2_shifted_48
-    !tmp_995
+    pk_8 = add tmp_804, 0
+    !tmp_804
+    !__sla_macro_pack2_h_14
+    !__sla_macro_pack2_shifted_15
+    !tmp_797
     !nr
     !nbits
     !i
@@ -3971,12 +3352,12 @@ L_MERGE_389:
     !depth
     return pk_8
 
-L_ELSE_385:
-    !tmp_982
-    jmp L_MERGE_386
+L_ELSE_341:
+    !tmp_784
+    jmp L_MERGE_342
 
-L_MERGE_386:
-    tmp_1004 = 0
+L_MERGE_342:
+    tmp_806 = 0
     !i
     !c
     !data
@@ -3987,111 +3368,111 @@ L_MERGE_386:
     !self
     !parent
     !depth
-    return tmp_1004
+    return tmp_806
 
 @sla__dom_sum(arena: ptr, idx: u64) -> u64:
 L_ENTRY:
-    tmp_1005 = call @sla__node_kind(arena, idx)
-    k = add tmp_1005, 0
-    !tmp_1005
-    tmp_1006 = 6
-    tmp_1007 = eq k, tmp_1006
-    tmp_1008 = stack_alloc 1
-    store tmp_1008+0, tmp_1007 as u8
-    br tmp_1007 -> L_SC_SKIP_391, L_SC_RHS_390
+    tmp_807 = call @sla__node_kind(arena, idx)
+    k = add tmp_807, 0
+    !tmp_807
+    tmp_808 = 6
+    tmp_809 = eq k, tmp_808
+    tmp_810 = stack_alloc 1
+    store tmp_810+0, tmp_809 as u8
+    br tmp_809 -> L_SC_SKIP_347, L_SC_RHS_346
 
-L_SC_RHS_390:
-    tmp_1009 = 5
-    tmp_1010 = eq k, tmp_1009
-    store tmp_1008+0, tmp_1010 as u8
-    !tmp_1010
-    jmp L_SC_MERGE_392
+L_SC_RHS_346:
+    tmp_811 = 5
+    tmp_812 = eq k, tmp_811
+    store tmp_810+0, tmp_812 as u8
+    !tmp_812
+    jmp L_SC_MERGE_348
 
-L_SC_SKIP_391:
-    jmp L_SC_MERGE_392
+L_SC_SKIP_347:
+    jmp L_SC_MERGE_348
 
-L_SC_MERGE_392:
-    tmp_1011 = load tmp_1008+0 as u8
-    !tmp_1007
-    br tmp_1011 -> L_THEN_393, L_ELSE_394
+L_SC_MERGE_348:
+    tmp_813 = load tmp_810+0 as u8
+    !tmp_809
+    br tmp_813 -> L_THEN_349, L_ELSE_350
 
-L_THEN_393:
-    !tmp_1011
-    tmp_1012 = call @sla__node_link(arena, idx)
-    end = add tmp_1012, 0
-    !tmp_1012
-    tmp_1013 = 1
-    tmp_1014 = add idx, tmp_1013
-    !tmp_1013
-    j = add tmp_1014, 0
-    !tmp_1014
-    tmp_1015 = 0
-    acc = add tmp_1015, 0
-    !tmp_1015
-    jmp L_WHILE_HEAD_396
+L_THEN_349:
+    !tmp_813
+    tmp_814 = call @sla__node_link(arena, idx)
+    end = add tmp_814, 0
+    !tmp_814
+    tmp_815 = 1
+    tmp_816 = add idx, tmp_815
+    !tmp_815
+    j = add tmp_816, 0
+    !tmp_816
+    tmp_817 = 0
+    acc = add tmp_817, 0
+    !tmp_817
+    jmp L_WHILE_HEAD_352
 
-L_WHILE_HEAD_396:
-    tmp_1016 = ult j, end
-    br tmp_1016 -> L_WHILE_BODY_397, L_WHILE_COND_FALSE_398
+L_WHILE_HEAD_352:
+    tmp_818 = ult j, end
+    br tmp_818 -> L_WHILE_BODY_353, L_WHILE_COND_FALSE_354
 
-L_WHILE_BODY_397:
-    !tmp_1016
-    tmp_1017 = call @sla__node_parent(arena, j)
-    tmp_1018 = eq tmp_1017, idx
-    !tmp_1017
-    br tmp_1018 -> L_THEN_400, L_ELSE_401
+L_WHILE_BODY_353:
+    !tmp_818
+    tmp_819 = call @sla__node_parent(arena, j)
+    tmp_820 = eq tmp_819, idx
+    !tmp_819
+    br tmp_820 -> L_THEN_356, L_ELSE_357
 
-L_THEN_400:
-    !tmp_1018
-    tmp_1019 = call @sla__dom_sum(arena, j)
-    child = add tmp_1019, 0
-    !tmp_1019
-    tmp_1020 = 6
-    tmp_1021 = eq k, tmp_1020
-    br tmp_1021 -> L_THEN_403, L_ELSE_404
+L_THEN_356:
+    !tmp_820
+    tmp_821 = call @sla__dom_sum(arena, j)
+    child = add tmp_821, 0
+    !tmp_821
+    tmp_822 = 6
+    tmp_823 = eq k, tmp_822
+    br tmp_823 -> L_THEN_359, L_ELSE_360
 
-L_THEN_403:
-    !tmp_1021
-    tmp_1022 = call @sla__node_key_len(arena, j)
-    tmp_1023 = add acc, tmp_1022
-    !tmp_1022
-    tmp_1024 = add tmp_1023, child
-    !tmp_1023
+L_THEN_359:
+    !tmp_823
+    tmp_824 = call @sla__node_key_len(arena, j)
+    tmp_825 = add acc, tmp_824
+    !tmp_824
+    tmp_826 = add tmp_825, child
+    !tmp_825
     !acc
-    acc = add tmp_1024, 0
-    !tmp_1024
-    jmp L_MERGE_405
+    acc = add tmp_826, 0
+    !tmp_826
+    jmp L_MERGE_361
 
-L_ELSE_404:
-    !tmp_1021
-    tmp_1025 = add acc, child
+L_ELSE_360:
+    !tmp_823
+    tmp_827 = add acc, child
     !acc
-    acc = add tmp_1025, 0
-    !tmp_1025
-    jmp L_MERGE_405
+    acc = add tmp_827, 0
+    !tmp_827
+    jmp L_MERGE_361
 
-L_MERGE_405:
+L_MERGE_361:
     !child
-    jmp L_MERGE_402
+    jmp L_MERGE_358
 
-L_ELSE_401:
-    !tmp_1018
-    jmp L_MERGE_402
+L_ELSE_357:
+    !tmp_820
+    jmp L_MERGE_358
 
-L_MERGE_402:
-    tmp_1028 = 1
-    tmp_1029 = add j, tmp_1028
-    !tmp_1028
+L_MERGE_358:
+    tmp_830 = 1
+    tmp_831 = add j, tmp_830
+    !tmp_830
     !j
-    j = add tmp_1029, 0
-    !tmp_1029
-    jmp L_WHILE_HEAD_396
+    j = add tmp_831, 0
+    !tmp_831
+    jmp L_WHILE_HEAD_352
 
-L_WHILE_COND_FALSE_398:
-    !tmp_1016
-    jmp L_WHILE_EXIT_399
+L_WHILE_COND_FALSE_354:
+    !tmp_818
+    jmp L_WHILE_EXIT_355
 
-L_WHILE_EXIT_399:
+L_WHILE_EXIT_355:
     !end
     !j
     !k
@@ -4099,135 +3480,135 @@ L_WHILE_EXIT_399:
     !idx
     return acc
 
-L_ELSE_394:
-    !tmp_1011
-    jmp L_MERGE_395
+L_ELSE_350:
+    !tmp_813
+    jmp L_MERGE_351
 
-L_MERGE_395:
-    tmp_1031 = call @sla__node_payload(arena, idx)
+L_MERGE_351:
+    tmp_833 = call @sla__node_payload(arena, idx)
     !k
     !arena
     !idx
-    return tmp_1031
+    return tmp_833
 
 @sla__json_dom_checksum(data: ptr, n: u64, arena: ptr, cap: u64) -> u64:
 L_ENTRY:
-    tmp_1032 = 0
-    tmp_1033 = call @sla__skip_ws(data, n, tmp_1032)
-    !tmp_1032
-    i = add tmp_1033, 0
-    !tmp_1033
-    tmp_1034 = uge i, n
-    tmp_1035 = stack_alloc 1
-    store tmp_1035+0, tmp_1034 as u8
-    br tmp_1034 -> L_SC_SKIP_407, L_SC_RHS_406
+    tmp_834 = 0
+    tmp_835 = call @sla__skip_ws(data, n, tmp_834)
+    !tmp_834
+    i = add tmp_835, 0
+    !tmp_835
+    tmp_836 = uge i, n
+    tmp_837 = stack_alloc 1
+    store tmp_837+0, tmp_836 as u8
+    br tmp_836 -> L_SC_SKIP_363, L_SC_RHS_362
 
-L_SC_RHS_406:
-    EXPAND PTR_BYTE_AT tmp_1036, data, i
-    tmp_1037 = 91
-    tmp_1038 = ne tmp_1036, tmp_1037
-    !tmp_1036
-    !tmp_1037
-    store tmp_1035+0, tmp_1038 as u8
-    !tmp_1038
-    jmp L_SC_MERGE_408
+L_SC_RHS_362:
+    EXPAND PTR_BYTE_AT tmp_838, data, i
+    tmp_839 = 91
+    tmp_840 = ne tmp_838, tmp_839
+    !tmp_838
+    !tmp_839
+    store tmp_837+0, tmp_840 as u8
+    !tmp_840
+    jmp L_SC_MERGE_364
 
-L_SC_SKIP_407:
-    jmp L_SC_MERGE_408
+L_SC_SKIP_363:
+    jmp L_SC_MERGE_364
 
-L_SC_MERGE_408:
-    tmp_1039 = load tmp_1035+0 as u8
-    !tmp_1034
-    br tmp_1039 -> L_THEN_409, L_ELSE_410
+L_SC_MERGE_364:
+    tmp_841 = load tmp_837+0 as u8
+    !tmp_836
+    br tmp_841 -> L_THEN_365, L_ELSE_366
 
-L_THEN_409:
-    !tmp_1039
-    tmp_1040 = 0
+L_THEN_365:
+    !tmp_841
+    tmp_842 = 0
     !i
     !data
     !n
     !arena
     !cap
-    return tmp_1040
+    return tmp_842
 
-L_ELSE_410:
-    !tmp_1039
-    jmp L_MERGE_411
+L_ELSE_366:
+    !tmp_841
+    jmp L_MERGE_367
 
-L_MERGE_411:
-    tmp_1042 = 1
-    tmp_1043 = add i, tmp_1042
-    !tmp_1042
+L_MERGE_367:
+    tmp_844 = 1
+    tmp_845 = add i, tmp_844
+    !tmp_844
     !i
-    i = add tmp_1043, 0
-    !tmp_1043
-    tmp_1044 = 0
-    acc = add tmp_1044, 0
-    !tmp_1044
-    jmp L_WHILE_HEAD_412
+    i = add tmp_845, 0
+    !tmp_845
+    tmp_846 = 0
+    acc = add tmp_846, 0
+    !tmp_846
+    jmp L_WHILE_HEAD_368
 
-L_WHILE_HEAD_412:
-    tmp_1045 = 1
-    br tmp_1045 -> L_WHILE_BODY_413, L_WHILE_COND_FALSE_414
+L_WHILE_HEAD_368:
+    tmp_847 = 1
+    br tmp_847 -> L_WHILE_BODY_369, L_WHILE_COND_FALSE_370
 
-L_WHILE_BODY_413:
-    !tmp_1045
-    tmp_1046 = call @sla__skip_ws(data, n, i)
+L_WHILE_BODY_369:
+    !tmp_847
+    tmp_848 = call @sla__skip_ws(data, n, i)
     !i
-    i = add tmp_1046, 0
-    !tmp_1046
-    tmp_1047 = uge i, n
-    br tmp_1047 -> L_THEN_416, L_ELSE_417
+    i = add tmp_848, 0
+    !tmp_848
+    tmp_849 = uge i, n
+    br tmp_849 -> L_THEN_372, L_ELSE_373
 
-L_THEN_416:
-    !tmp_1047
-    tmp_1048 = 0
+L_THEN_372:
+    !tmp_849
+    tmp_850 = 0
     !i
     !acc
     !data
     !n
     !arena
     !cap
-    return tmp_1048
+    return tmp_850
 
-L_ELSE_417:
-    !tmp_1047
-    jmp L_MERGE_418
+L_ELSE_373:
+    !tmp_849
+    jmp L_MERGE_374
 
-L_MERGE_418:
-    EXPAND PTR_BYTE_AT tmp_1050, data, i
-    tmp_1051 = 93
-    tmp_1052 = eq tmp_1050, tmp_1051
-    !tmp_1050
-    !tmp_1051
-    br tmp_1052 -> L_THEN_419, L_ELSE_420
+L_MERGE_374:
+    EXPAND PTR_BYTE_AT tmp_852, data, i
+    tmp_853 = 93
+    tmp_854 = eq tmp_852, tmp_853
+    !tmp_852
+    !tmp_853
+    br tmp_854 -> L_THEN_375, L_ELSE_376
 
-L_THEN_419:
-    !tmp_1052
-    jmp L_WHILE_EXIT_415
+L_THEN_375:
+    !tmp_854
+    jmp L_WHILE_EXIT_371
 
-L_ELSE_420:
-    !tmp_1052
-    jmp L_MERGE_421
+L_ELSE_376:
+    !tmp_854
+    jmp L_MERGE_377
 
-L_MERGE_421:
-    tmp_1054 = 0
-    tmp_1055 = 0
-    tmp_1056 = 0
-    tmp_1057 = call @sla__parse_value(data, n, i, arena, cap, tmp_1054, tmp_1055, tmp_1056)
-    !tmp_1054
-    !tmp_1055
-    !tmp_1056
-    vr = add tmp_1057, 0
-    !tmp_1057
-    tmp_1058 = 0
-    tmp_1059 = eq vr, tmp_1058
-    !tmp_1058
-    br tmp_1059 -> L_THEN_422, L_ELSE_423
+L_MERGE_377:
+    tmp_856 = 0
+    tmp_857 = 0
+    tmp_858 = 0
+    tmp_859 = call @sla__parse_value(data, n, i, arena, cap, tmp_856, tmp_857, tmp_858)
+    !tmp_856
+    !tmp_857
+    !tmp_858
+    vr = add tmp_859, 0
+    !tmp_859
+    tmp_860 = 0
+    tmp_861 = eq vr, tmp_860
+    !tmp_860
+    br tmp_861 -> L_THEN_378, L_ELSE_379
 
-L_THEN_422:
-    !tmp_1059
-    tmp_1060 = 0
+L_THEN_378:
+    !tmp_861
+    tmp_862 = 0
     !vr
     !i
     !acc
@@ -4235,90 +3616,40 @@ L_THEN_422:
     !n
     !arena
     !cap
-    return tmp_1060
+    return tmp_862
 
-L_ELSE_423:
-    !tmp_1059
-    jmp L_MERGE_424
+L_ELSE_379:
+    !tmp_861
+    jmp L_MERGE_380
 
-L_MERGE_424:
-    tmp_1062 = 0
-    tmp_1063 = call @sla__dom_sum(arena, tmp_1062)
-    !tmp_1062
-    tmp_1064 = add acc, tmp_1063
-    !tmp_1063
+L_MERGE_380:
+    tmp_864 = 0
+    tmp_865 = call @sla__dom_sum(arena, tmp_864)
+    !tmp_864
+    tmp_866 = add acc, tmp_865
+    !tmp_865
     !acc
-    acc = add tmp_1064, 0
-    !tmp_1064
-    tmp_1065 = 0
-    hi32_19 = add tmp_1065, 0
-    !tmp_1065
-    tmp_1066 = 32
-    tmp_1067 = lshr vr, tmp_1066
-    !tmp_1066
+    acc = add tmp_866, 0
+    !tmp_866
+    tmp_867 = 0
+    hi32_19 = add tmp_867, 0
+    !tmp_867
+    tmp_868 = 32
+    tmp_869 = lshr vr, tmp_868
+    !tmp_868
     !hi32_19
-    hi32_19 = add tmp_1067, 0
-    !tmp_1067
-    tmp_1068 = call @sla__skip_ws(data, n, hi32_19)
+    hi32_19 = add tmp_869, 0
+    !tmp_869
+    tmp_870 = call @sla__skip_ws(data, n, hi32_19)
     !i
-    i = add tmp_1068, 0
-    !tmp_1068
-    tmp_1069 = uge i, n
-    br tmp_1069 -> L_THEN_425, L_ELSE_426
+    i = add tmp_870, 0
+    !tmp_870
+    tmp_871 = uge i, n
+    br tmp_871 -> L_THEN_381, L_ELSE_382
 
-L_THEN_425:
-    !tmp_1069
-    tmp_1070 = 0
-    !vr
-    !hi32_19
-    !i
-    !acc
-    !data
-    !n
-    !arena
-    !cap
-    return tmp_1070
-
-L_ELSE_426:
-    !tmp_1069
-    jmp L_MERGE_427
-
-L_MERGE_427:
-    EXPAND PTR_BYTE_AT tmp_1072, data, i
-    tmp_1073 = 44
-    tmp_1074 = eq tmp_1072, tmp_1073
-    !tmp_1072
-    !tmp_1073
-    br tmp_1074 -> L_THEN_428, L_ELSE_429
-
-L_THEN_428:
-    !tmp_1074
-    tmp_1075 = 1
-    tmp_1076 = add i, tmp_1075
-    !tmp_1075
-    !i
-    i = add tmp_1076, 0
-    !tmp_1076
-    jmp L_MERGE_430
-
-L_ELSE_429:
-    !tmp_1074
-    EXPAND PTR_BYTE_AT tmp_1077, data, i
-    tmp_1078 = 93
-    tmp_1079 = eq tmp_1077, tmp_1078
-    !tmp_1077
-    !tmp_1078
-    br tmp_1079 -> L_THEN_431, L_ELSE_432
-
-L_THEN_431:
-    !tmp_1079
-    !vr
-    !hi32_19
-    jmp L_WHILE_EXIT_415
-
-L_ELSE_432:
-    !tmp_1079
-    tmp_1080 = 0
+L_THEN_381:
+    !tmp_871
+    tmp_872 = 0
     !vr
     !hi32_19
     !i
@@ -4327,19 +3658,69 @@ L_ELSE_432:
     !n
     !arena
     !cap
-    return tmp_1080
+    return tmp_872
 
+L_ELSE_382:
+    !tmp_871
+    jmp L_MERGE_383
 
-L_MERGE_430:
+L_MERGE_383:
+    EXPAND PTR_BYTE_AT tmp_874, data, i
+    tmp_875 = 44
+    tmp_876 = eq tmp_874, tmp_875
+    !tmp_874
+    !tmp_875
+    br tmp_876 -> L_THEN_384, L_ELSE_385
+
+L_THEN_384:
+    !tmp_876
+    tmp_877 = 1
+    tmp_878 = add i, tmp_877
+    !tmp_877
+    !i
+    i = add tmp_878, 0
+    !tmp_878
+    jmp L_MERGE_386
+
+L_ELSE_385:
+    !tmp_876
+    EXPAND PTR_BYTE_AT tmp_879, data, i
+    tmp_880 = 93
+    tmp_881 = eq tmp_879, tmp_880
+    !tmp_879
+    !tmp_880
+    br tmp_881 -> L_THEN_387, L_ELSE_388
+
+L_THEN_387:
+    !tmp_881
     !vr
     !hi32_19
-    jmp L_WHILE_HEAD_412
+    jmp L_WHILE_EXIT_371
 
-L_WHILE_COND_FALSE_414:
-    !tmp_1045
-    jmp L_WHILE_EXIT_415
+L_ELSE_388:
+    !tmp_881
+    tmp_882 = 0
+    !vr
+    !hi32_19
+    !i
+    !acc
+    !data
+    !n
+    !arena
+    !cap
+    return tmp_882
 
-L_WHILE_EXIT_415:
+
+L_MERGE_386:
+    !vr
+    !hi32_19
+    jmp L_WHILE_HEAD_368
+
+L_WHILE_COND_FALSE_370:
+    !tmp_847
+    jmp L_WHILE_EXIT_371
+
+L_WHILE_EXIT_371:
     !i
     !data
     !n
@@ -4358,7 +3739,7 @@ L_WHILE_EXIT_415:
 @import "sa_std/io/file/fs.sai"
 @import "sa_std/time/time.sai"
 
-@const PATH = utf8:"/media/vdb/cb-seg65-work/experiments/asm_exp/json_bench/corpus/deep_1m.json"
+@const PATH = utf8:"/media/vdb/cb-seg79-work/experiments/asm_exp/json_bench/corpus/deep_1m.json"
 
 @main() -> i32:
 L_ENTRY:

@@ -543,3 +543,143 @@
 [MACRO] PTR_WRITE_U32 %ptr_reg, %value
     store %ptr_reg+0, %value as u32
 [END_MACRO]
+
+// PTR_SKIP_WS %out_index, %ptr_reg, %byte_count, %start -- %out_index =
+// first index in [%start, %byte_count) whose byte is not JSON whitespace
+// (space, tab, LF, CR), or %byte_count when the range is entirely
+// whitespace / empty. This is the portable scalar fallback; the asm backend
+// intercepts EXPAND PTR_SKIP_WS (SEG-79) and lowers it to a register-only
+// byte loop, so the JSON parser's hottest small helper stops paying a call
+// plus a stack-slot round-trip for every one of its temporaries.
+[MACRO] PTR_SKIP_WS %out_index, %ptr_reg, %byte_count, %start
+    __skip_ws_i_%out_index = add %start, 0
+    jmp L_PTR_SKIP_WS_HEAD_%out_index
+
+L_PTR_SKIP_WS_HEAD_%out_index:
+    __skip_ws_done_%out_index = uge __skip_ws_i_%out_index, %byte_count
+    br __skip_ws_done_%out_index -> L_PTR_SKIP_WS_DONE_%out_index, L_PTR_SKIP_WS_BODY_%out_index
+
+L_PTR_SKIP_WS_BODY_%out_index:
+    __skip_ws_addr_%out_index = ptr_add %ptr_reg, __skip_ws_i_%out_index
+    __skip_ws_byte_%out_index = load __skip_ws_addr_%out_index+0 as u8
+    __skip_ws_space_%out_index = eq __skip_ws_byte_%out_index, 32
+    __skip_ws_tab_%out_index = eq __skip_ws_byte_%out_index, 9
+    __skip_ws_lf_%out_index = eq __skip_ws_byte_%out_index, 10
+    __skip_ws_cr_%out_index = eq __skip_ws_byte_%out_index, 13
+    __skip_ws_or1_%out_index = or __skip_ws_space_%out_index, __skip_ws_tab_%out_index
+    __skip_ws_or2_%out_index = or __skip_ws_or1_%out_index, __skip_ws_lf_%out_index
+    __skip_ws_is_ws_%out_index = or __skip_ws_or2_%out_index, __skip_ws_cr_%out_index
+    br __skip_ws_is_ws_%out_index -> L_PTR_SKIP_WS_NEXT_%out_index, L_PTR_SKIP_WS_DONE_%out_index
+
+L_PTR_SKIP_WS_NEXT_%out_index:
+    __skip_ws_i_%out_index = add __skip_ws_i_%out_index, 1
+    !__skip_ws_is_ws_%out_index
+    !__skip_ws_or2_%out_index
+    !__skip_ws_or1_%out_index
+    !__skip_ws_cr_%out_index
+    !__skip_ws_lf_%out_index
+    !__skip_ws_tab_%out_index
+    !__skip_ws_space_%out_index
+    !__skip_ws_byte_%out_index
+    !__skip_ws_addr_%out_index
+    !__skip_ws_done_%out_index
+    jmp L_PTR_SKIP_WS_HEAD_%out_index
+
+L_PTR_SKIP_WS_DONE_%out_index:
+    %out_index = add __skip_ws_i_%out_index, 0
+[END_MACRO]
+
+// PTR_WRITE_NODE %out, %arena, %idx, %kind, %payload, %link, %key_len, %parent
+// -- write the five u64 words of DOM node %idx and return %idx + 1. The
+// JSON parser calls this once per parsed value (several times per object),
+// and on the unoptimising asm emitter each individual PTR_WRITE_U64 costs a
+// pointer-temp round trip plus a materialised offset. The asm backend
+// intercepts EXPAND PTR_WRITE_NODE (SEG-79) and emits one base computation
+// followed by five stores; other backends expand this portable body.
+[MACRO] PTR_WRITE_NODE %out, %arena, %idx, %kind, %payload, %link, %key_len, %parent
+    __wn_off_%out = mul %idx, 40
+    __wn_base_%out = ptr_add %arena, __wn_off_%out
+    store __wn_base_%out+0, %kind as u64
+    store __wn_base_%out+8, %payload as u64
+    store __wn_base_%out+16, %link as u64
+    store __wn_base_%out+24, %key_len as u64
+    store __wn_base_%out+32, %parent as u64
+    !__wn_base_%out
+    !__wn_off_%out
+    %out = add %idx, 1
+[END_MACRO]
+
+// PTR_SCAN_U8_PAIR %out_index, %ptr_reg, %byte_a, %byte_b, %byte_count
+// -- first index in [0, %byte_count) whose byte is %byte_a or %byte_b,
+// else %byte_count. Portable word-at-a-time fallback (zero-byte detection
+// + O(1) lane select); the asm backend intercepts EXPAND PTR_SCAN_U8_PAIR
+// and lowers it to a register-only vector scan. Used by the JSON string
+// scanner to find a quote or a backslash in one pass.
+[MACRO] PTR_SCAN_U8_PAIR %out_index, %ptr_reg, %byte_a, %byte_b, %byte_count
+    __ps_pair_i_%out_index = 0
+    jmp L_PS_PAIR_HEAD_%out_index
+
+L_PS_PAIR_HEAD_%out_index:
+    __ps_pair_left_%out_index = sub %byte_count, __ps_pair_i_%out_index
+    __ps_pair_small_%out_index = ule __ps_pair_left_%out_index, 8
+    br __ps_pair_small_%out_index -> L_PS_PAIR_TAIL_%out_index, L_PS_PAIR_WORD_%out_index
+
+L_PS_PAIR_WORD_%out_index:
+    __ps_pair_addr_%out_index = ptr_add %ptr_reg, __ps_pair_i_%out_index
+    __ps_pair_w_%out_index = load __ps_pair_addr_%out_index+0 as u64
+    __ps_pair_ba_%out_index = mul %byte_a, 72340172838076673
+    __ps_pair_bb_%out_index = mul %byte_b, 72340172838076673
+    __ps_pair_xa_%out_index = xor __ps_pair_w_%out_index, __ps_pair_ba_%out_index
+    __ps_pair_xb_%out_index = xor __ps_pair_w_%out_index, __ps_pair_bb_%out_index
+    __ps_pair_za_%out_index = sub __ps_pair_xa_%out_index, 72340172838076673
+    __ps_pair_zb_%out_index = sub __ps_pair_xb_%out_index, 72340172838076673
+    __ps_pair_na_%out_index = xor __ps_pair_xa_%out_index, -1
+    __ps_pair_nb_%out_index = xor __ps_pair_xb_%out_index, -1
+    __ps_pair_ma_%out_index = and __ps_pair_za_%out_index, __ps_pair_na_%out_index
+    __ps_pair_mb_%out_index = and __ps_pair_zb_%out_index, __ps_pair_nb_%out_index
+    __ps_pair_ma_%out_index = and __ps_pair_ma_%out_index, 9259542123273814144
+    __ps_pair_mb_%out_index = and __ps_pair_mb_%out_index, 9259542123273814144
+    __ps_pair_m_%out_index = or __ps_pair_ma_%out_index, __ps_pair_mb_%out_index
+    __ps_pair_any_%out_index = ne __ps_pair_m_%out_index, 0
+    br __ps_pair_any_%out_index -> L_PS_PAIR_LANE_%out_index, L_PS_PAIR_ADV_%out_index
+
+L_PS_PAIR_LANE_%out_index:
+    __ps_pair_t_%out_index = sub __ps_pair_m_%out_index, 1
+    __ps_pair_t_%out_index = xor __ps_pair_m_%out_index, __ps_pair_t_%out_index
+    __ps_pair_t_%out_index = and __ps_pair_t_%out_index, 9259542123273814144
+    __ps_pair_t_%out_index = lshr __ps_pair_t_%out_index, 7
+    __ps_pair_p_%out_index = mul __ps_pair_t_%out_index, 72340172838076673
+    __ps_pair_lane_%out_index = lshr __ps_pair_p_%out_index, 56
+    __ps_pair_lane_%out_index = sub __ps_pair_lane_%out_index, 1
+    %out_index = add __ps_pair_i_%out_index, __ps_pair_lane_%out_index
+    jmp L_PS_PAIR_END_%out_index
+
+L_PS_PAIR_ADV_%out_index:
+    __ps_pair_i_%out_index = add __ps_pair_i_%out_index, 8
+    jmp L_PS_PAIR_HEAD_%out_index
+
+L_PS_PAIR_TAIL_%out_index:
+    __ps_pair_done_%out_index = eq __ps_pair_i_%out_index, %byte_count
+    br __ps_pair_done_%out_index -> L_PS_PAIR_MISS_%out_index, L_PS_PAIR_TBODY_%out_index
+
+L_PS_PAIR_TBODY_%out_index:
+    __ps_pair_ip_%out_index = ptr_add %ptr_reg, __ps_pair_i_%out_index
+    __ps_pair_byte_%out_index = load __ps_pair_ip_%out_index+0 as u8
+    __ps_pair_ha_%out_index = eq __ps_pair_byte_%out_index, %byte_a
+    __ps_pair_hb_%out_index = eq __ps_pair_byte_%out_index, %byte_b
+    __ps_pair_hit_%out_index = or __ps_pair_ha_%out_index, __ps_pair_hb_%out_index
+    br __ps_pair_hit_%out_index -> L_PS_PAIR_THIT_%out_index, L_PS_PAIR_TNEXT_%out_index
+
+L_PS_PAIR_TNEXT_%out_index:
+    __ps_pair_i_%out_index = add __ps_pair_i_%out_index, 1
+    jmp L_PS_PAIR_TAIL_%out_index
+
+L_PS_PAIR_THIT_%out_index:
+    %out_index = add __ps_pair_i_%out_index, 0
+    jmp L_PS_PAIR_END_%out_index
+
+L_PS_PAIR_MISS_%out_index:
+    %out_index = add %byte_count, 0
+
+L_PS_PAIR_END_%out_index:
+[END_MACRO]
