@@ -1,0 +1,12 @@
+// SEG61 C-emitter repro: sa_http_server_websocket_read body reads
+// a0,a2,a3,a4; a1 is left uncovered by the voids mask (all_void ^ 0b11111).
+@extern sa_http_server_websocket_read(ws: ptr, max_len: u64, &out_opcode: ptr, &out_data: ptr, &out_len: ptr) -> u32
+
+@main() -> i32:
+L_ENTRY:
+    opcode = 0 as ptr
+    data = 0 as ptr
+    len = 0 as ptr
+    rc = call @sa_http_server_websocket_read(0 as ptr, 4096, &opcode, &data, &len)
+    !rc
+    return 0

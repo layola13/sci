@@ -280,7 +280,7 @@ pub fn bindingForStdHttp(name: []const u8) ?Binding {
     else if (std.mem.eql(u8, name, "sa_http_server_websocket_upgrade"))
         .{ .voids = all_void ^ 0b11, .tag = .hs_ws_upgrade }
     else if (std.mem.eql(u8, name, "sa_http_server_websocket_read"))
-        .{ .voids = all_void ^ 0b11111, .tag = .hc_ws_read }
+        .{ .voids = all_void ^ 0b11101, .tag = .hc_ws_read }
     else if (std.mem.eql(u8, name, "sa_http_server_websocket_write"))
         .{ .voids = all_void ^ 0b1111, .tag = .hc_ws_write }
     else if (std.mem.eql(u8, name, "sa_http_server_websocket_free"))
