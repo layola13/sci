@@ -34,6 +34,9 @@ const Func = struct {
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
     heap_vars: std.StringHashMap(void),
+    /// Fixed-size `tmp = stack_alloc <size>` slots: the variable IS the frame
+    /// address, so a bare use must lea the slot, not load its contents.
+    stack_vars: std.StringHashMap(void),
     /// `tmp = stack_alloc <runtime expr>` variables whose frame size is not
     /// known until run time (e.g. sa_std/core/slice/sort.sa:7 `elem_size`).
     dyn_stack: std.StringHashMap([]const u8),
@@ -706,6 +709,7 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
             if (dest.len > 0 and isIdentChar(dest[0])) {
                 _ = try func.reserve(dest, size);
                 if (std.mem.startsWith(u8, rhs, "alloc ")) try func.heap_vars.put(dest, {});
+                if (stack_expr != null and !dynamic) try func.stack_vars.put(dest, {});
                 if (dynamic) {
                     // The slot holds the runtime pointer, not the bytes.
                     try func.heap_vars.put(dest, {});
@@ -995,6 +999,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .body = std.array_list.Managed([]const u8).init(allocator),
                 .var_offsets = std.StringHashMap(i64).init(allocator),
                 .heap_vars = std.StringHashMap(void).init(allocator),
+                .stack_vars = std.StringHashMap(void).init(allocator),
                 .dyn_stack = std.StringHashMap([]const u8).init(allocator),
                 .var_width = std.StringHashMap([]const u8).init(allocator),
                 .var_sizes = std.StringHashMap(i64).init(allocator),
@@ -1023,7 +1028,16 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
             try encoder.line(writer, "    movabsq ${d}, %rax", .{bits});
             if (!std.mem.eql(u8, reg, "rax")) try encoder.line(writer, "    movq %rax, %{s}", .{reg});
         },
-        .variable => |name| try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg }),
+        .variable => |name| {
+            // `stack_alloc` slots are addresses, not scalar values. A bare
+            // use (ptr_add base, bitcast, pointer arg, ...) must take the
+            // frame address; loading the slot yields its last stored value
+            // and dereferences it (DEF-ASM-PTRADD-STACKALLOC).
+            if (func.stack_vars.contains(name))
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg })
+            else
+                try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg });
+        },
         .addr => |name| {
             const n = plainName(name);
             if (func.dyn_stack.contains(n) or func.heap_vars.contains(n)) {
@@ -1527,6 +1541,9 @@ const ptr_returning_calls = [_][]const u8{
     "sa_set_symmetric_difference",
     "sa_set_union",
     "sa_set_with_capacity",
+    // sa_std/http/request/multipart.sai declares `-> &ptr` too; without it
+    // `&bdata` for the re-parse passes the frame slot address, not the bytes.
+    "sa_std_multipart_buffer_data",
     "sa_vec_append",
     "sa_vec_deque_new",
     "sa_vec_deque_with_capacity",
@@ -3880,6 +3897,55 @@ test "emits pointer, take and cast forms" {
     };
     for (needles) |needle|
         try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
+test "DEF-ASM-PTRADD-STACKALLOC: ptr_add on a stack_alloc slot uses its frame address" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    h = stack_alloc 8
+        \\    store h+0, 41 as u64
+        \\    ho = ptr_add h, 0
+        \\    v = load ho+0 as u64
+        \\    r = trunc v as i32
+        \\    return r
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    // The base of ptr_add must be the rbp-relative address of h's slot.
+    // Loading the slot would yield 41 and the load would dereference 41.
+    try std.testing.expect(std.mem.indexOf(u8, out,
+        "leaq -8(%rbp), %rax\n    movq $0, %rcx\n    addq %rcx, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out,
+        "movq -8(%rbp), %rax\n    movq $0, %rcx\n    addq %rcx, %rax") == null);
+}
+
+test "DEF-ASM-PTRADD-STACKALLOC sibling: pointer-returning call value used by &dest" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = call @sa_std_multipart_buffer_data(7)
+        \\    st = call @sa_std_multipart_parse(&p, 1, &CT, 1, &h)
+        \\    return st
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    // sa_std_multipart_buffer_data returns a pointer: `&p` must pass the
+    // pointer value, not the frame slot address of the slot holding it.
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq -8(%rbp), %rdi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq -8(%rbp), %rdi") == null);
 }
 
 test "emits br_null with null target first" {
