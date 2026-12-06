@@ -1,6 +1,7 @@
 const std = @import("std");
 const encoder = @import("encoder.zig");
 const peephole = @import("peephole.zig");
+const mir = @import("mir.zig");
 
 pub const Buffer = encoder.Buffer;
 
@@ -9,6 +10,10 @@ pub const Buffer = encoder.Buffer;
 /// lives here for the emitter helpers. `emitSourceWithOpts` resets it on every
 /// entry; the legacy wrappers always pass `.{}` (all passes off).
 var opt_config: peephole.Options = .{};
+
+/// SEG91 step 2 master switch. Step 1's byte-identical assignment is
+/// preserved in commit a65c67f5; setting this to false re-enables it here.
+pub var use_precise_slot_assignment: bool = true;
 
 const Operand = union(enum) {
     imm: i64,
@@ -48,6 +53,12 @@ const Func = struct {
     /// buffered pass have a dead frame slot to drop.
     has_write_only: bool = false,
     next_offset: i64,
+    /// SEG91: per-function machine IR + CFG-aware liveness. Built under the
+    /// current emitter; in the identity step it is a shadow analysis only.
+    mir: ?mir.Mir = null,
+    /// SEG91: original (pre-reuse) offsets, so the precise assignment starts
+    /// from distinct slots instead of the legacy pass's collapsed offsets.
+    orig_offsets: std.StringHashMap(i64),
 
     fn slotOffset(self: *Func, name: []const u8) i64 {
         return self.var_offsets.get(name) orelse 0;
@@ -942,6 +953,175 @@ fn reuseSlots(func: *Func) !void {
     func.next_offset = min_off;
 }
 
+/// SEG91 step 1: lower the active SA-IR body into machine IR and compute
+/// precise CFG liveness. This call is a pure shadow analysis in the identity
+/// step: no slot offset, no emitted line and no frame size is read from it.
+fn buildMirForFunc(func: *Func) !void {
+    const a = func.var_offsets.allocator;
+    var inputs = std.array_list.Managed(mir.SlotInput).init(a);
+    defer inputs.deinit();
+    var it = func.var_offsets.iterator();
+    while (it.next()) |e| {
+        try inputs.append(.{ .name = e.key_ptr.*, .size = func.var_sizes.get(e.key_ptr.*) orelse 8 });
+    }
+    var body = std.array_list.Managed([]const u8).init(a);
+    defer body.deinit();
+    for (func.body.items) |raw| try body.append(stripComment(raw));
+    func.mir = try mir.build(a, body.items, inputs.items, .{});
+    // Parameters are spilled by the prologue before body line 0. Same rule
+    // the legacy reuseSlots applies to its source-order spans.
+    for (func.params.items) |p| {
+        for (func.mir.?.slots, 0..) |s, i| {
+            if (std.mem.eql(u8, s, p)) {
+                func.mir.?.intervals[i].first = 0;
+                break;
+            }
+        }
+    }
+}
+
+fn frameSize(func: *const Func) i64 {
+    return std.mem.alignForward(i64, -func.next_offset, 16);
+}
+
+/// Verify that no two distinct variables that were assigned the same frame
+/// offset have overlapping precise live intervals. This is the runtime
+/// assertion behind the step-2 slot assignment: if MIR liveness were unsound,
+/// the checksum would drift; this catches it at emit time.
+fn verifyPreciseSharing(func: *const Func) !void {
+    const m = &func.mir.?;
+    var names = std.array_list.Managed([]const u8).init(func.var_offsets.allocator);
+    defer names.deinit();
+    var it = func.var_offsets.iterator();
+    while (it.next()) |e| try names.append(e.key_ptr.*);
+    for (names.items, 0..) |a, i| {
+        for (names.items[0..i]) |b| {
+            if (func.var_offsets.get(a).? != func.var_offsets.get(b).?) continue;
+            const ia = indexOfSlot(m, a) orelse continue;
+            const ib = indexOfSlot(m, b) orelse continue;
+            if (!m.liveSetsDisjoint(ia, ib)) return error.UnsoundSlotSharing;
+        }
+    }
+}
+
+fn indexOfSlot(m: *const mir.Mir, name: []const u8) ?usize {
+    for (m.slots, 0..) |s, i| if (std.mem.eql(u8, s, name)) return i;
+    return null;
+}
+
+/// SEG91 step 2: linear scan over precise machine-IR live intervals. Same
+/// size-class / pinned / back-edge rules as the byte-identical `reuseSlots`,
+/// but the live interval is a CFG dataflow result instead of a source-order
+/// first/last mention span. Slots with no live point are kept in their own
+/// frame slot (their stores are still emitted) and cannot donate or borrow.
+fn reuseSlotsPrecise(func: *Func) !void {
+    const allocator = func.var_offsets.allocator;
+    const m = &func.mir.?;
+    const Span = struct {
+        name: []const u8,
+        first_idx: usize,
+        last_idx: usize,
+        off: i64,
+        size: i64,
+        pinned: bool,
+        loop_live: bool,
+    };
+    var spans = std.array_list.Managed(Span).init(allocator);
+    defer spans.deinit();
+    var it = func.var_offsets.iterator();
+    while (it.next()) |e| {
+        const name = e.key_ptr.*;
+        const idx = indexOfSlot(m, name) orelse continue;
+        const iv = m.intervals[idx];
+        const dead = iv.first > iv.last;
+        const orig = func.orig_offsets.get(name) orelse e.value_ptr.*;
+        // A dead slot still has its store emitted, so it must never be
+        // donated to (or borrow) a live slot. Keep its own frame offset.
+        try spans.append(.{
+            .name = name,
+            .first_idx = if (dead) 0 else iv.first,
+            .last_idx = if (dead) std.math.maxInt(usize) else iv.last,
+            .off = orig,
+            .size = func.var_sizes.get(name) orelse 8,
+            .pinned = m.slot_pinned[idx] or dead,
+            .loop_live = m.slot_pinned[idx] or dead or iv.live_at_backedge,
+        });
+    }
+    const SpanLess = struct {
+        fn lessThan(_: void, a: Span, b: Span) bool {
+            if (a.first_idx != b.first_idx) return a.first_idx < b.first_idx;
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    };
+    std.mem.sort(Span, spans.items, {}, SpanLess.lessThan);
+
+    const Slot = struct {
+        off: i64,
+        last_idx: usize,
+        size: i64,
+        loop_live: bool = false,
+        occupants: std.array_list.Managed(usize),
+    };
+    var free_slots = std.array_list.Managed(Slot).init(allocator);
+    defer free_slots.deinit();
+    for (spans.items) |sp| {
+        if (sp.pinned) continue;
+        var chosen: ?usize = null;
+        const sp_idx = indexOfSlot(m, sp.name) orelse continue;
+        for (free_slots.items, 0..) |s, idx| {
+            if (s.loop_live or s.size != sp.size) continue;
+            var ok = true;
+            for (s.occupants.items) |occ| {
+                if (!m.liveSetsDisjoint(occ, sp_idx)) { ok = false; break; }
+            }
+            if (ok) { chosen = idx; break; }
+        }
+        if (chosen) |idx| {
+            try func.var_offsets.put(sp.name, free_slots.items[idx].off);
+            free_slots.items[idx].last_idx = sp.last_idx;
+            try free_slots.items[idx].occupants.append(sp_idx);
+            if (sp.loop_live) free_slots.items[idx].loop_live = true;
+        } else {
+            // Restore the original distinct offset. The legacy reuse pass
+            // already collapsed offsets in `var_offsets`; without this reset
+            // a non-donor would silently inherit a legacy (unsound) slot.
+            try func.var_offsets.put(sp.name, sp.off);
+            try free_slots.append(.{ .off = sp.off, .last_idx = sp.last_idx, .size = sp.size, .loop_live = sp.loop_live, .occupants = blk: {
+                var occ = std.array_list.Managed(usize).init(allocator);
+                try occ.append(sp_idx);
+                break :blk occ;
+            } });
+        }
+    }
+    var min_off: i64 = 0;
+    var final_it = func.var_offsets.iterator();
+    while (final_it.next()) |e| min_off = @min(min_off, e.value_ptr.*);
+    func.next_offset = min_off;
+    try verifyPreciseSharing(func);
+}
+
+/// Apply the precise assignment only when it strictly reduces the frame.
+/// `parse_value` is the known Q1 case where source-order spans beat precise
+/// liveness on a huge flattened body; falling back keeps step 2 monotone
+/// against the byte-identical base on every shape.
+fn chooseSlotAssignment(func: *Func) !bool {
+    var legacy_offsets = std.StringHashMap(i64).init(func.var_offsets.allocator);
+    var copy_it = func.var_offsets.iterator();
+    while (copy_it.next()) |e| try legacy_offsets.put(e.key_ptr.*, e.value_ptr.*);
+    const legacy_next = func.next_offset;
+    const legacy_has_write_only = func.has_write_only;
+    try reuseSlotsPrecise(func);
+    const precise_frame = frameSize(func);
+    const legacy_frame = std.mem.alignForward(i64, -legacy_next, 16);
+    if (precise_frame >= legacy_frame) {
+        func.var_offsets = legacy_offsets;
+        func.next_offset = legacy_next;
+        func.has_write_only = legacy_has_write_only;
+        return false;
+    }
+    return true;
+}
+
 fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
     var funcs = std.array_list.Managed(Func).init(allocator);
     var current: ?Func = null;
@@ -950,7 +1130,12 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         const line = stripComment(raw);
         if (line.len == 0) continue;
         if (std.mem.startsWith(u8, line, "@") and std.mem.endsWith(u8, line, ":")) {
-            if (current) |f| try funcs.append(f);
+            if (current) |f| {
+                var fcopy = f;
+                var oit = fcopy.var_offsets.iterator();
+                while (oit.next()) |e| try fcopy.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
+                try funcs.append(fcopy);
+            }
             const paren = std.mem.indexOfScalar(u8, line, '(') orelse return error.BadFunctionHeader;
             var head = std.mem.trim(u8, line[1..paren], " \t");
             // Declaration-kind prefixes are not part of the symbol name
@@ -1004,6 +1189,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .var_width = std.StringHashMap([]const u8).init(allocator),
                 .var_sizes = std.StringHashMap(i64).init(allocator),
                 .next_offset = 0,
+                .orig_offsets = std.StringHashMap(i64).init(allocator),
             };
             for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
             for (ptr_params.items) |p| try current.?.heap_vars.put(p, {});
@@ -1014,9 +1200,24 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             try collectVarNames(f, raw);
         }
     }
-    if (current) |f| try funcs.append(f);
-    if (opt_config.emitter_roundtrip)
+    if (current) |f| {
+        var fcopy = f;
+        var oit = fcopy.var_offsets.iterator();
+        while (oit.next()) |e| try fcopy.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
+        try funcs.append(fcopy);
+    }
+    if (opt_config.emitter_roundtrip) {
         for (funcs.items) |*f| try reuseSlots(f);
+        // SEG91 step 1: MIR + precise liveness under the original emitter.
+        for (funcs.items) |*f| try buildMirForFunc(f);
+        // SEG91 step 2: switch slot assignment to the precise intervals only
+        // when it strictly shrinks the frame; never regress a shape.
+        if (use_precise_slot_assignment) {
+            for (funcs.items) |*f| {
+                _ = try chooseSlotAssignment(f);
+            }
+        }
+    }
     return funcs;
 }
 
