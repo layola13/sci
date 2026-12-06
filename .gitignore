@@ -129,3 +129,6 @@ cxu.code-workspace
 /experiments/asm_exp/out_t5/
 /experiments/asm_exp/out_t5_link/
 /experiments/asm_exp/__pycache__/
+
+# SEG91 scratch evidence (not part of the deliverable)
+seg91-scratch/

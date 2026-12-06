@@ -69,6 +69,9 @@ pub const Mir = struct {
     intervals: []Interval,
     live_in: []u64,
     live_out: []u64,
+    /// Per-op (live-before | live-after) bits, used for exact disjoint-live-set
+    /// slot sharing (stricter than interval overlap, still sound).
+    op_live: []u64,
     words_per_block: usize,
     back_edges: usize,
 
@@ -99,6 +102,19 @@ pub const Mir = struct {
 
     /// Slots never live at any op are provably unread; Step 2 may drop their
     /// store traffic, but only where no address alias exists (pinned check).
+    /// Exact rule: two slots may share iff they are never live at the same
+    /// op. Back edges are folded into the per-op sets by the fixpoint.
+    pub fn liveSetsDisjoint(self: *const Mir, a: usize, b: usize) bool {
+        if (a == b or self.slot_pinned[a] or self.slot_pinned[b]) return false;
+        if (self.slot_sizes[a] != self.slot_sizes[b]) return false;
+        for (0..self.ops.len) |i| {
+            const w = self.words_per_block;
+            const base = i * w;
+            if (getBit(self.op_live[base..], a) and getBit(self.op_live[base..], b)) return false;
+        }
+        return true;
+    }
+
     pub fn isNeverRead(self: *const Mir, slot: usize) bool {
         return self.intervals[slot].first == std.math.maxInt(usize);
     }
@@ -118,6 +134,7 @@ pub const Mir = struct {
         self.allocator.free(self.intervals);
         self.allocator.free(self.live_in);
         self.allocator.free(self.live_out);
+        self.allocator.free(self.op_live);
     }
 };
 
@@ -406,6 +423,7 @@ pub fn build(allocator: std.mem.Allocator, body: []const []const u8, slot_inputs
     const cur = try allocBits(allocator, wpb);
     const after_bits = try allocBits(allocator, wpb);
     const before_bits = try allocBits(allocator, wpb);
+    const op_live = try allocBits(allocator, ops.items.len * wpb);
     for (0..nblocks) |b| {
         const st = block_start.items[b];
         const en = block_end.items[b];
@@ -422,6 +440,7 @@ pub fn build(allocator: std.mem.Allocator, body: []const []const u8, slot_inputs
             for (op.defs) |d| Mir.clearBit(before_bits, d);
             for (op.uses) |u| Mir.setBit(before_bits, u);
             @memcpy(cur, before_bits);
+            for (0..wpb) |w| op_live[i * wpb + w] = before_bits[w] | after_bits[w];
             const is_back_src = (op.kind == .jump or op.kind == .branch) and i == en - 1 and
                 blk: {
                 for (succs[b]) |s| {
@@ -453,6 +472,7 @@ pub fn build(allocator: std.mem.Allocator, body: []const []const u8, slot_inputs
         .intervals = intervals,
         .live_in = live_in,
         .live_out = live_out,
+        .op_live = op_live,
         .words_per_block = wpb,
         .back_edges = effective_back_edges,
     };
