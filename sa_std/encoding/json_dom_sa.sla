@@ -231,71 +231,61 @@ fn get_scratch(arena: ptr) -> u64 {
 // means malformed.  Decoding length is exactly std.json.Scanner's
 // .alloc_if_needed result length for every escape in the corpora.
 //
-// Straight runs are consumed eight bytes at a time: one u64 load plus a
-// handful of SWAR masks replace eight byte loads, eight compares and
-// eight branches.  A marked lane advances to that byte and the shared
-// single-byte handler deals with quote / backslash / literal (control
-// bytes are literals here, exactly as before), then the loop resumes
-// SWAR.  Escape handling and surrogate-pair rules are the original
-// byte-at-a-time logic, inlined into the single handling site.
+// Straight runs are found with the closed PTR_SCAN_U8_PAIR builtin (the
+// memchr/scan_u8 family): one vector pass locates the first quote or
+// backslash on the asm route instead of the seg-65 SWAR word loop, whose
+// per-lane masks and temps cost a store/load each on the unoptimising
+// emitter. Other backends expand the portable scalar body of the same
+// macro. Quote and backslash are the only bytes that need action (control
+// bytes stay literal, exactly as before); the original byte-at-a-time
+// handler deals with escapes and surrogate pairs unchanged.
 fn scan_string(data: ptr, n: u64, start: u64) -> u64 {
     let j: u64 = start + 1;
     let dl: u64 = 0;
     while j < n {
-        let has_byte: bool = true;
-        if j + 8 <= n {
-            let w: u64 = PTR_READ_U64(PTR_BYTE_ADD(data, j));
-            let m: u64 = 0;
-            swar_string_mask(m, w);
-            if m == 0 {
-                dl = dl + 8;
-                j = j + 8;
-                has_byte = false;
-            } else {
-                let lane: u64 = 0;
-                swar_first(lane, m);
-                dl = dl + lane;
-                j = j + lane;
-            };
+        let rel: u64 = 0;
+        let p: ptr = PTR_BYTE_ADD(data, j);
+        let left: u64 = n - j;
+        // One pass finds the first quote or backslash. Two single-byte
+        // scans would each walk the whole string; the pair scan tests both
+        // needles per 16-byte block on the asm route.
+        PTR_SCAN_U8_PAIR(rel, p, 34, 92, left);
+        dl = dl + rel;
+        j = j + rel;
+        if j >= n { return 0; };
+        let c: u8 = PTR_BYTE_AT(data, j);
+        if c == 34 {
+            let pk_1: u64 = 0;
+            pack2(pk_1, j + 1, dl);
+            return pk_1;
         };
-        if has_byte {
-            let c: u8 = PTR_BYTE_AT(data, j);
-            if c == 34 {
-                let pk_1: u64 = 0;
-                pack2(pk_1, j + 1, dl);
-                return pk_1;
-            };
-            if c == 92 {
-                if j + 1 >= n { return 0; };
-                let e: u8 = PTR_BYTE_AT(data, j + 1);
-                if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
-                    dl = dl + 1;
-                    j = j + 2;
-                } else if e == 117 {
-                    let cp: u64 = read_hex4(data, j + 2, n);
-                    if cp == 18446744073709551615u64 { return 0; };
-                    j = j + 6;
-                    if cp >= 55296 && cp <= 56319 {
-                        if j + 6 > n || PTR_BYTE_AT(data, j) != 92 || PTR_BYTE_AT(data, j + 1) != 117 {
-                            return 0;
-                        };
-                        let lo: u64 = read_hex4(data, j + 2, n);
-                        if lo == 18446744073709551615u64 || lo < 56320 || lo > 57343 { return 0; };
-                        j = j + 6;
-                        let full: u64 = 65536 + ((cp - 55296) * 1024) + (lo - 56320);
-                        dl = dl + utf8_len(full);
-                    } else if cp >= 56320 && cp <= 57343 {
-                        return 0;
-                    } else {
-                        dl = dl + utf8_len(cp);
-                    };
-                } else {
+        // The scan guarantees a backslash here; the scan also guarantees
+        // no quote before it, so this is the original escape handler.
+        if j + 1 >= n { return 0; };
+        let e: u8 = PTR_BYTE_AT(data, j + 1);
+        if e == 34 || e == 92 || e == 47 || e == 98 || e == 102 || e == 110 || e == 114 || e == 116 {
+            dl = dl + 1;
+            j = j + 2;
+        } else if e == 117 {
+            let cp: u64 = read_hex4(data, j + 2, n);
+            if cp == 18446744073709551615u64 { return 0; };
+            j = j + 6;
+            if cp >= 55296 && cp <= 56319 {
+                if j + 6 > n || PTR_BYTE_AT(data, j) != 92 || PTR_BYTE_AT(data, j + 1) != 117 {
                     return 0;
                 };
+                let lo: u64 = read_hex4(data, j + 2, n);
+                if lo == 18446744073709551615u64 || lo < 56320 || lo > 57343 { return 0; };
+                j = j + 6;
+                let full: u64 = 65536 + ((cp - 55296) * 1024) + (lo - 56320);
+                dl = dl + utf8_len(full);
+            } else if cp >= 56320 && cp <= 57343 {
+                return 0;
             } else {
-                dl = dl + 1;
-                j = j + 1;
+                dl = dl + utf8_len(cp);
             };
+        } else {
+            return 0;
         };
     }
     return 0;

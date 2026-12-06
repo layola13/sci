@@ -1,0 +1,45 @@
+// SEG-83 minim regression for PTR_SCAN_U8 / PTR_SCAN_U8_PAIR.
+//
+// Exercises the masked 8..15-byte SSE2 tail, the 1..7-byte scalar tail, the
+// second needle, a hit in the second 32-byte vector block (index folding),
+// the single-byte form and the miss path.  Prints five u64 indices as raw
+// little-endian bytes.  Expected: 5, 8, 32, 25, 10.
+@import "sa_std/io/print/print.sai"
+
+@const S8   = utf8:"abcde\"ghij"
+@const SBLK = utf8:"abcdefgh\\jk"
+@const S40  = utf8:"abcdefghijklmnopqrstuvwxyz012345\"x"
+
+@main() -> i32:
+L_ENTRY:
+    q = add 0, 34
+    b = add 0, 92
+    z = add 0, 122
+    zero = add 0, 0
+    obuf = stack_alloc 40
+
+    n8 = add 0, 10
+    o1 = add 0, 0
+    EXPAND PTR_SCAN_U8_PAIR o1, &S8, q, b, n8
+    store obuf+0, o1 as u64
+
+    n12 = add 0, 11
+    o2 = add 0, 0
+    EXPAND PTR_SCAN_U8_PAIR o2, &SBLK, q, b, n12
+    store obuf+8, o2 as u64
+
+    n33 = add 0, 34
+    o3 = add 0, 0
+    EXPAND PTR_SCAN_U8_PAIR o3, &S40, q, b, n33
+    store obuf+16, o3 as u64
+
+    o4 = add 0, 0
+    EXPAND PTR_SCAN_U8 o4, &S40, z, n33
+    store obuf+24, o4 as u64
+
+    o5 = add 0, 0
+    EXPAND PTR_SCAN_U8_PAIR o5, &S8, zero, b, n8
+    store obuf+32, o5 as u64
+
+    call @sa_print_bytes(&obuf, 40)
+    return 0
