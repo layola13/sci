@@ -1993,7 +1993,25 @@ zig build test` 通过数只增不减、失败数持平（其他子系统既有�
 作用域跟踪**（不认 `name =`、不自动 `!`、不处理 `transfer` / `return`），也不
 经过常量替换、表达式下降、结构块识别、调用下降等任何一层。因此恒等下降、
 零新语义：内嵌 SA 由下游 `sa check` 按原生口径验证，与写在 `.sa` 文件里
-没有区别。
+没有区别。块内字节**逐字节**保留，不做任何改写。
+
+**@sa: auto-! 挂起 / 作用域边界（N3 / R-2 定案）**：`@sa:` 内**绑定的名字
+不纳入作用域跟踪**——展开器的 phase-2 **不进入 `@sa:` 块**：块内 `name =`
+不被识别为声明，**块内绑定的名字不计入 scope-exit auto-`!`**（块内名字
+不会被自动 `!`、也不计入块外的自动 `!`），不处理 `transfer` / `return`，
+不做常量替换/表达式下降/结构块/调用下降。块内手写的 `!name` / `transfer`
+是原生 SA，原样发出；块内绑定的名字是否需要释放由下游 `sa check`
+按原生口径判定。**块外**已 scope-tracked 的名字不受影响：auto-`!` 仍按
+phase-2 对块外声明的名字工作。`@sa:` 内容**逐字节**保留。
+
+**具名拒绝（N3，不改语义）**：`@sa:` 块**内**用裸 `name = ...` 重新绑定一个
+**当前已在外层 scope-tracked 的名字**（且外层名字未被 `!`-consumed，且块内
+未对该名字 `!`-release / `transfer`）会静默 shadow、无法保持 auto-`!`
+一致——以具名 `SaBlockNameNotTracked`（rc=1 + 源行号）响亮拒绝，而不是
+发出会被 `sa check` 判 `RegisterRedefinition` 的 SA。**不**因此改变任何
+当前可展开且 `sa check` 通过的程序的字节：块内容逐字节；改用不同内名，
+或 `!name` 释放外层，或 `!name` 释放内层即可。（诊断名 R-2 `@sa:`
+boundary；`@sa:` 的 `EmptySaBlock` / `SaBlockNotStatement` 见 §100。）
 
 ## 98. 缩进规范化：先核 SA 对前导空白的容忍度
 

@@ -196,13 +196,15 @@ const LoopNode = struct {
     body_nodes: []Node,
 };
 
+const SaBlock = struct { content: []const u8, line: usize };
+
 const Node = union(enum) {
     raw: []const u8, // original SA line, subject to phase-2 scope tracking
     generated: []const u8, // expander-generated SA line, emitted verbatim
     // Segment 32: verbatim embedded SA. The content is dedented by the `@sa:`
     // header indent but never parsed, substituted or scope-tracked; the
-    // emitter writes the bytes straight through.
-    sa_block: []const u8,
+    // emitter writes the bytes straight through. `line` = `@sa:` header line.
+    sa_block: SaBlock,
     if_node: IfNode,
     loop_node: LoopNode,
     break_node: []const u8, // indent of the `break` line
@@ -466,6 +468,52 @@ fn returnOperandIdent(t: []const u8) ?[]const u8 {
     const tok = trim(rest);
     if (isIdentifier(tok)) return tok;
     return null;
+}
+
+/// N3 `@sa:` boundary. `@sa:` content is verbatim raw SA, never re-parsed;
+/// phase-2 scope tracking does not enter it. Names bound inside `@sa:` are
+/// NOT scope-tracked. Returns true when a raw `name = ...` inside `@sa:`
+/// re-binds a name currently scope-tracked in an enclosing scope, which would
+/// silently shadow it and cannot be kept auto-`!`-consistent. Conservative:
+/// not flagged when the outer name is `!`-consumed, or the inner name is
+/// `!`-released / `transfer`-red inside the block. No output change. (R-2.)
+fn saBlockShadowsTrackedName(state: *const EmitState, content: []const u8) bool {
+    var it = std.mem.splitScalar(u8, content, '\n');
+    while (it.next()) |raw_ln| {
+        const ln = trim(raw_ln);
+        if (ln.len == 0 or std.mem.startsWith(u8, ln, "//")) continue;
+        if (std.mem.startsWith(u8, ln, "@const")) continue;
+        const nm = saBlockAssignName(ln) orelse continue;
+        if (inNames(state.consumed.items, nm)) continue;
+        if (saBlockReleases(content, nm)) continue;
+        for (state.scopes.items) |scope| {
+            if (inNames(scope.decls.items, nm)) return true;
+        }
+    }
+    return false;
+}
+
+fn saBlockAssignName(ln: []const u8) ?[]const u8 {
+    const eq = std.mem.indexOfScalar(u8, ln, '=') orelse return null;
+    if (eq == 0) return null;
+    if (ln[eq - 1] == '=' or ln[eq - 1] == '!' or ln[eq - 1] == '<' or ln[eq - 1] == '>') return null;
+    const name = trim(ln[0..eq]);
+    if (!isIdentifier(name)) return null;
+    return name;
+}
+
+fn saBlockReleases(content: []const u8, name: []const u8) bool {
+    var it = std.mem.splitScalar(u8, content, '\n');
+    while (it.next()) |raw_ln| {
+        const ln = trim(raw_ln);
+        if (std.mem.startsWith(u8, ln, "!") and std.mem.eql(u8, trim(ln[1..]), name)) return true;
+        if (std.mem.startsWith(u8, ln, "transfer ") and std.mem.eql(u8, trim(ln["transfer ".len..]), name)) return true;
+    }
+    return false;
+}
+
+fn saBlockNameNotTrackedMessage() []const u8 {
+    return "SaBlockNameNotTracked: name bound inside `@sa:` is not scope-tracked; `@sa:` disables phase-2 scope tracking and scope-exit auto-`!` inside the block (no `name =`, no auto `!`, no `transfer`/`return` processing) and `@sa:` content is verbatim — re-binding a name already bound outside `@sa:` silently shadows it and cannot be kept auto-`!`-consistent (SA2-DESIGN.md §97; R-2). Use a distinct inner name or `!name`-release it.";
 }
 
 fn isReturnLine(t: []const u8) bool {
@@ -5746,7 +5794,7 @@ fn parseBlock(
             var sa_consumed: usize = 0;
             const content = (try collectSaBlock(allocator, lines, idx.* + 1, header_indent, &sa_consumed)) orelse
                 return fail(ctx, line_no, "empty @sa: block: no deeper-indented SA line follows the header (SA2-DESIGN.md §97)", error.EmptySaBlock);
-            try nodes.append(.{ .sa_block = content });
+            try nodes.append(.{ .sa_block = .{ .content = content, .line = line_no } });
             idx.* += 1 + sa_consumed; // header + verbatim content lines
             continue;
         }
@@ -6571,9 +6619,21 @@ fn emitNodes(
                 try out.appendSlice(line);
                 try out.append('\n');
             },
-            .sa_block => |content| {
+            .sa_block => |sa_blk| {
+                const content = sa_blk.content;
                 // Segment 32: verbatim embedded SA — no scope tracking, no
                 // generated-name guardrails, no rewriting of any kind.
+                // N3: `@sa:` auto-! suspension. Content is verbatim; phase-2
+                // scope tracking does NOT enter it. Names bound inside `@sa:`
+                // are NOT scope-tracked (no `name =`, no scope-exit auto-`!`,
+                // no `transfer`, no `return`). Re-binding a name that is
+                // currently scope-tracked OUTSIDE the block, inside raw SA,
+                // silently shadows it and cannot be kept auto-`!`-consistent
+                // -> loud named `SaBlockNameNotTracked`. No semantic change:
+                // emitted bytes unchanged; not fired when the outer name is
+                // `!`-consumed, or the inner name is released inside the block.
+                if (saBlockShadowsTrackedName(state, content))
+                    return fail(ctx, sa_blk.line, saBlockNameNotTrackedMessage(), error.SaBlockNameNotTracked);
                 try out.appendSlice(content);
             },
             .raw => |line| {
@@ -9966,6 +10026,81 @@ test "segment32: block content gets no phase-2 auto-! tracking" {
         "        return x\n");
     try std.testing.expect(std.mem.indexOf(u8, got, "    x = alloc 8\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, got, "!x") == null);
+}
+
+// N3: `@sa:` auto-! suspension. `@sa:` is verbatim; phase-2 scope tracking
+// does not enter it; names bound inside `@sa:` are NOT scope-tracked.
+// Re-binding a name scope-tracked outside the block inside raw SA silently
+// shadows it -> loud named `SaBlockNameNotTracked`. No semantic change;
+// verbatim bytes unchanged; not fired when outer name `!`-consumed or inner
+// name `!`-released inside. (R-2.)
+test "N3: name bound inside @sa: is not scope-tracked (shadow) -> named" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag = Diag{};
+    const src =
+        "@main() -> i32:\n" ++
+        "    x = alloc 8\n" ++
+        "    @sa:\n" ++
+        "        x = alloc 8\n" ++
+        "        store x+0, 1 as i64\n" ++
+        "    return 0\n";
+    _ = expandSource(a, src, &diag) catch |e| {
+        try std.testing.expectEqual(error.SaBlockNameNotTracked, e);
+        try std.testing.expect(diag.line_no > 0);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "N3: @sa: content stays byte-verbatim; no auto-! inside" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "    @sa:\n" ++
+        "        x = alloc 8\n" ++
+        "        return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "    x = alloc 8\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, got, "!x") == null);
+}
+
+test "N3: distinct inner name inside @sa: is not flagged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const got = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "    x = alloc 8\n" ++
+        "    @sa:\n" ++
+        "        y = alloc 8\n" ++
+        "        !y\n" ++
+        "    !x\n" ++
+        "    return 0\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "y = alloc 8") != null);
+}
+
+test "N3: shadow not flagged when outer name !-consumed or inner !-released" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "    x = alloc 8\n" ++
+        "    !x\n" ++
+        "    @sa:\n" ++
+        "        x = alloc 8\n" ++
+        "        !x\n" ++
+        "    return 0\n");
+    _ = try expandForTest(a,
+        "@main() -> i32:\n" ++
+        "    x = alloc 8\n" ++
+        "    @sa:\n" ++
+        "        x = alloc 8\n" ++
+        "        !x\n" ++
+        "    return 0\n");
 }
 
 test "segment32: mixed file lowers sugar while the block stays verbatim" {
