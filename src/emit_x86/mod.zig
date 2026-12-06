@@ -1,6 +1,7 @@
 const std = @import("std");
 const encoder = @import("encoder.zig");
 const peephole = @import("peephole.zig");
+const mir = @import("mir.zig");
 
 pub const Buffer = encoder.Buffer;
 
@@ -45,6 +46,9 @@ const Func = struct {
     /// buffered pass have a dead frame slot to drop.
     has_write_only: bool = false,
     next_offset: i64,
+    /// SEG91: per-function machine IR + CFG-aware liveness. Built under the
+    /// current emitter; in the identity step it is a shadow analysis only.
+    mir: ?mir.Mir = null,
 
     fn slotOffset(self: *Func, name: []const u8) i64 {
         return self.var_offsets.get(name) orelse 0;
@@ -938,6 +942,23 @@ fn reuseSlots(func: *Func) !void {
     func.next_offset = min_off;
 }
 
+/// SEG91 step 1: lower the active SA-IR body into machine IR and compute
+/// precise CFG liveness. This call is a pure shadow analysis in the identity
+/// step: no slot offset, no emitted line and no frame size is read from it.
+fn buildMirForFunc(func: *Func) !void {
+    const a = func.var_offsets.allocator;
+    var inputs = std.array_list.Managed(mir.SlotInput).init(a);
+    defer inputs.deinit();
+    var it = func.var_offsets.iterator();
+    while (it.next()) |e| {
+        try inputs.append(.{ .name = e.key_ptr.*, .size = func.var_sizes.get(e.key_ptr.*) orelse 8 });
+    }
+    var body = std.array_list.Managed([]const u8).init(a);
+    defer body.deinit();
+    for (func.body.items) |raw| try body.append(stripComment(raw));
+    func.mir = try mir.build(a, body.items, inputs.items, .{});
+}
+
 fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
     var funcs = std.array_list.Managed(Func).init(allocator);
     var current: ?Func = null;
@@ -1010,8 +1031,12 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         }
     }
     if (current) |f| try funcs.append(f);
-    if (opt_config.emitter_roundtrip)
+    if (opt_config.emitter_roundtrip) {
         for (funcs.items) |*f| try reuseSlots(f);
+        // SEG91 step 1: MIR + precise liveness under the byte-identical
+        // emitter. Slot assignment still comes exclusively from reuseSlots.
+        for (funcs.items) |*f| try buildMirForFunc(f);
+    }
     return funcs;
 }
 
