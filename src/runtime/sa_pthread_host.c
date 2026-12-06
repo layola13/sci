@@ -1,4 +1,29 @@
 #define _GNU_SOURCE
+#if defined(__wasi__)
+/* Baseline wasm32-wasi has neither a host pthread implementation nor the
+ * atomics CPU feature: wasi-libc's <pthread.h> emits memory.atomic.wait32
+ * inline asm that the baseline target rejects. Keep the three host-shim
+ * symbols in the wasm archive with a no-threads stance instead of including
+ * that header; callers see EINVAL (22) rather than a link error. */
+int sa_host_pthread_create(void *thread, const void *attr, void *(*start_routine)(void *), void *arg) {
+    (void)thread;
+    (void)attr;
+    (void)start_routine;
+    (void)arg;
+    return 22;
+}
+
+int sa_host_pthread_join(void *thread, void **retval) {
+    (void)thread;
+    (void)retval;
+    return 22;
+}
+
+int sa_host_pthread_detach(void *thread) {
+    (void)thread;
+    return 22;
+}
+#else
 #include <dlfcn.h>
 #include <pthread.h>
 
@@ -36,3 +61,4 @@ int sa_host_pthread_detach(pthread_t thread) {
     if (fn == 0) return 22;
     return fn(thread);
 }
+#endif

@@ -1,3 +1,4 @@
+const std = @import("std");
 const BuildCtx = @import("ctx.zig").BuildCtx;
 const targetSaStdSyncPath = @import("paths.zig").targetSaStdSyncPath;
 const addHostThreadShimToModule = @import("llvm.zig").addHostThreadShimToModule;
@@ -14,14 +15,22 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
     const sa_ws_stream_module = ctx.sa_ws_stream_module;
     const sa_std_root = ctx.sa_std_root;
 
+    // wasm32-wasi baseline has no atomics. The archive's forced export set
+    // retains host-thread code whose Zig std.Thread.join emits
+    // memory.atomic.wait32; in a Debug build that instruction is codegen'd
+    // even though no wasm cell reaches it, and the baseline CPU rejects it.
+    // Optimizing the wasm archive drops that unreachable code before codegen.
+    // The pthread host source itself takes a no-threads stance on wasi (see
+    // sa_pthread_host.c). Native archives keep Debug info and the real shims.
+    const lib_optimize: std.builtin.OptimizeMode = if (target.result.os.tag == .wasi) .ReleaseFast else optimize;
     const sa_std_static_module = b.createModule(.{
         .root_source_file = b.path(sa_std_root),
         .target = target,
-        .optimize = optimize,
+        .optimize = lib_optimize,
         .link_libc = true,
-        // The wasm sa_std archive is a single 8009-function object built in
-        // Debug mode; ~4.4 MB (32%) of its 14 MB is DWARF that consumers never
-        // use (a program's own debug info lives in its .sa.bc, emitted
+        // The wasm sa_std archive is a single 8009-function object; ~4.4 MB
+        // (32%) of its Debug-mode 14 MB is DWARF that consumers never use
+        // (a program's own debug info lives in its .sa.bc, emitted
         // separately). Stripping at build time keeps the runtime object small
         // so `sa build-wasm`'s link step does not have to parse/relocate it.
         // Native archives keep debug info for debugger-friendly dev builds.
