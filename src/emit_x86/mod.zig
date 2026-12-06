@@ -1876,10 +1876,12 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(args.items[3]), "r10");
             try writer.writeAll("    movq %r10, %rcx\n    movq %rdi, %r8\n    movq %rax, %r9\n");
             try encoder.line(writer, "    testq %rcx, %rcx\n    jz {s}", .{miss_label});
-            // Broadcast the byte into all 16 lanes of xmm1.
-            try writer.writeAll("    movd %eax, %xmm1\n    punpcklbw %xmm1, %xmm1\n");
-            try writer.writeAll("    punpcklwd %xmm1, %xmm1\n    punpckldq %xmm1, %xmm1\n    punpcklqdq %xmm1, %xmm1\n");
-            try writer.writeAll("    vpbroadcastb %r9d, %ymm1\n");
+            // Broadcast the byte into all 32 lanes of ymm1. GPR->ymm
+            // `vpbroadcastb` is EVEX-only (AVX-512BW); xmm->ymm is VEX and
+            // runs on AVX2. `vmovd` leaves xmm1's low lane usable by the
+            // SSE2 loop below, and dropping the punpck chain keeps byte
+            // 0x62 (EVEX prefix / punpckldq opcode) out of the scan loop.
+            try writer.writeAll("    vmovd %r9d, %xmm1\n    vpbroadcastb %xmm1, %ymm1\n");
             try encoder.label(writer, vec32_label);
             try writer.writeAll("    cmpq $32, %rcx\n");
             try encoder.line(writer, "    jb {s}", .{vec_label});
@@ -1944,12 +1946,12 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(args.items[4]), "r11");
             try writer.writeAll("    movq %rdi, %r8\n    movq %r11, %rcx\n");
             try encoder.line(writer, "    testq %rcx, %rcx\n    jz {s}", .{miss_label});
-            // Broadcast both needle bytes into xmm1/xmm2.
-            try writer.writeAll("    movd %r9d, %xmm1\n    punpcklbw %xmm1, %xmm1\n");
-            try writer.writeAll("    punpcklwd %xmm1, %xmm1\n    punpckldq %xmm1, %xmm1\n    punpcklqdq %xmm1, %xmm1\n");
-            try writer.writeAll("    movd %r10d, %xmm2\n    punpcklbw %xmm2, %xmm2\n");
-            try writer.writeAll("    punpcklwd %xmm2, %xmm2\n    punpckldq %xmm2, %xmm2\n    punpcklqdq %xmm2, %xmm2\n");
-            try writer.writeAll("    vpbroadcastb %r9d, %ymm1\n    vpbroadcastb %r10d, %ymm2\n");
+            // Broadcast both needle bytes into ymm1/ymm2. GPR->ymm
+            // `vpbroadcastb` is EVEX-only (AVX-512BW); xmm->ymm is VEX and
+            // runs on AVX2. The xmm low lanes stay valid for the SSE2 loop,
+            // and removing the punpck chain keeps byte 0x62 out of the loop.
+            try writer.writeAll("    vmovd %r9d, %xmm1\n    vpbroadcastb %xmm1, %ymm1\n");
+            try writer.writeAll("    vmovd %r10d, %xmm2\n    vpbroadcastb %xmm2, %ymm2\n");
             try encoder.label(writer, vec32_label);
             try writer.writeAll("    cmpq $32, %rcx\n");
             try encoder.line(writer, "    jb {s}", .{vec_label});
@@ -3814,4 +3816,84 @@ test "emits PTR_SCAN_U8_PAIR builtin as one vector scan with per-site labels" {
     try std.testing.expect(std.mem.indexOf(u8, out, "cmpb %r10b, (%rdi)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scanpair_0_miss") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scanpair_1_miss") != null);
+}
+
+test "emits PTR_SCAN_U8_PAIR broadcast as VEX-encoded bytes with no EVEX prefix" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = add 0, 0
+        \\    n = add 0, 8
+        \\    a = add 0, 34
+        \\    b = add 0, 92
+        \\    out = add 0, 0
+        \\    EXPAND PTR_SCAN_U8_PAIR out, p, a, b, n
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+
+    // A GPR->ymm `vpbroadcastb` is EVEX-only (0x62 prefix, AVX-512BW).
+    // The emitted text must broadcast from the xmm registers instead.
+    try std.testing.expect(std.mem.indexOf(u8, out, "vpbroadcastb %xmm1, %ymm1") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "vpbroadcastb %xmm2, %ymm2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "vpbroadcastb %r9d, %ymm1") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "vpbroadcastb %r10d, %ymm2") == null);
+
+    // Assemble exactly the broadcast lines the emitter produced and inspect
+    // the .text bytes: EVEX starts with 0x62, VEX-128 starts with 0xc4.
+    var asm_text: std.array_list.Managed(u8) = .init(allocator);
+    try asm_text.appendSlice("    .text\n");
+    var lines = std.mem.splitScalar(u8, out, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        const is_broadcast = std.mem.indexOf(u8, line, "vpbroadcastb") != null;
+        const is_movd = std.mem.indexOf(u8, line, "vmovd %r9d, %xmm1") != null or
+            std.mem.indexOf(u8, line, "vmovd %r10d, %xmm2") != null;
+        if (!is_broadcast and !is_movd) continue;
+        try asm_text.appendSlice(line);
+        try asm_text.append('\n');
+    }
+
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var f = try tmp.dir.createFile(tio, "broadcast.s", .{ .truncate = true });
+        defer f.close(tio);
+        try f.writeStreamingAll(tio, asm_text.items);
+    }
+    const as_res = try std.process.run(allocator, tio, .{
+        .argv = &.{ "as", "--64", "-o", "broadcast.o", "broadcast.s" },
+        .cwd = .{ .dir = tmp.dir },
+    });
+    defer allocator.free(as_res.stdout);
+    defer allocator.free(as_res.stderr);
+    switch (as_res.term) {
+        .exited => |code| if (code != 0) return error.AssembleFailed,
+        else => return error.AssembleFailed,
+    }
+
+    const objcopy_res = try std.process.run(allocator, tio, .{
+        .argv = &.{ "objcopy", "-O", "binary", "--only-section=.text", "broadcast.o", "broadcast.bin" },
+        .cwd = .{ .dir = tmp.dir },
+    });
+    defer allocator.free(objcopy_res.stdout);
+    defer allocator.free(objcopy_res.stderr);
+    switch (objcopy_res.term) {
+        .exited => |code| if (code != 0) return error.ObjcopyFailed,
+        else => return error.ObjcopyFailed,
+    }
+
+    const bytes = try tmp.dir.readFileAlloc(tio, "broadcast.bin", allocator, .limited(1024));
+    try std.testing.expect(std.mem.indexOfScalar(u8, bytes, 0x62) == null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xc4, 0xe2, 0x7d, 0x78, 0xc9 }) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xc4, 0xe2, 0x7d, 0x78, 0xd2 }) != null);
 }
