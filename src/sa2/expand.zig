@@ -100,6 +100,12 @@
 //! emitted bytes are identical to the hand-written match form. `?` outside a
 //! Result function, on a non-Result binding, and a mismatched Ok/Err payload
 //! are loud, named boundaries. No generics, no inference. See §127-131.
+//! N2(a): `-> Result(<ty>):` returns a bare payload (payload-return semantic);
+//! `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)` /
+//! `return Result.Err(...)`, and returning a Result record are loud named
+//! `ResultReturnNotPayload`; `?` is only on a locally-constructed Result
+//! binding, never on a call result (no `?`-on-call). No Result-propagation
+//! redesign.
 //!
 //! Phase 16 (segment 42) adds trait contracts. `trait NAME { fn sig ... }`
 //! is a named, zero-byte contract; `impl TRAIT for TYPE` checks *at expansion
@@ -3428,7 +3434,8 @@ fn isOwnResultError(err: anyerror) bool {
         error.ResultAnnotationMalformed, error.ResultPayloadTypeUnsupported,
         error.ResultTempCollision, error.QuestionMalformed,
         error.QuestionOutsideResultFn, error.QuestionSubjectNotResult,
-        error.ResultPayloadTypeMismatch, error.ResultReserved => true,
+        error.ResultPayloadTypeMismatch, error.ResultReserved,
+        error.ResultReturnNotPayload => true,
         else => false,
     };
 }
@@ -3443,6 +3450,7 @@ fn resultErrorMessage(err: anyerror) []const u8 {
         error.QuestionSubjectNotResult => "QuestionSubjectNotResult: `?` subject is not provably a Result binding",
         error.ResultPayloadTypeMismatch => "ResultPayloadTypeMismatch: Ok/Err payload does not match the declared Result type",
         error.ResultReserved => "ResultReserved: Result is built in, do not declare `enum Result`",
+        error.ResultReturnNotPayload => "ResultReturnNotPayload: inside `-> Result(<ty>):` a `return` must carry a bare payload of type <ty>; `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning a Result record are not supported (payload-return semantic, SA2-DESIGN.md §127; no `?` on call; no Result propagation redesign)",
         else => "Result boundary (SA2-DESIGN.md §127-131)",
     };
 }
@@ -3582,6 +3590,37 @@ fn checkResultPayload(allocator: std.mem.Allocator, rhs: []const u8, ctx: *const
         if (!std.mem.eql(u8, got, want)) return error.ResultPayloadTypeMismatch;
     }
     if (std.mem.indexOfScalar(u8, arg, '"') != null) return error.ResultPayloadTypeMismatch;
+}
+
+/// N2(a): inside `-> Result(<ty>):` a `return` carries a bare payload, never
+/// a Result variant construction or a Result record. `return Ok(...)`,
+/// `return Err(...)`, `return Result.Ok(...)` / `return Result.Err(...)`,
+/// and `return <name>` where `<name>` is a provably-Result binding are
+/// rejected loudly by name instead of falling through to a confusing
+/// `sa check`. Returns the offending name for `failNamed`. No semantic
+/// change to the payload-return lowering; `?`-synthesized `return <err>`
+/// (a payload binding, not a Result record) is unaffected.
+fn returnRejectsResultShape(ctx: *const Ctx, line: []const u8) ?[]const u8 {
+    const t = trim(line);
+    const rest = if (std.mem.startsWith(u8, t, "return "))
+        trim(t["return ".len..])
+    else if (std.mem.startsWith(u8, t, "ret "))
+        trim(t["ret ".len..])
+    else
+        return null;
+    if (rest.len == 0) return null;
+    // Qualified `Result.Ok(...)` / `Result.Err(...)`.
+    if (parseEnumConstruction(rest)) |ctor| {
+        if (std.mem.eql(u8, ctor.enum_name, "Result") and
+            (std.mem.eql(u8, ctor.variant_name, "Ok") or std.mem.eql(u8, ctor.variant_name, "Err")))
+            return ctor.variant_name;
+    }
+    // Bare `Ok(...)` / `Err(...)` (inside a Result fn these are the built-in variants).
+    if (std.mem.startsWith(u8, rest, "Ok(")) return "Ok";
+    if (std.mem.startsWith(u8, rest, "Err(")) return "Err";
+    // `return <name>` where <name> is a provably-Result record binding.
+    if (isIdentifier(rest) and isResultBinding(ctx, rest)) return rest;
+    return null;
 }
 
 /// A subject is provably Result only when it was constructed on the built-in
@@ -5907,6 +5946,19 @@ fn parseBlock(
                 return fail(ctx, line_no, constErrorMessage(err), err);
             };
             t = trim(effective_line);
+        }
+
+        // N2(a): inside `-> Result(<ty>):` a `return` must carry a bare
+        // payload of type <ty>. `return Ok(...)` / `return Err(...)` /
+        // `return Result.Ok(...)` / `return Result.Err(...)` / returning a
+        // Result record are loud named rejections, not silent passthrough to
+        // a confusing `sa check`. `@sa:` verbatim content never reaches here.
+        if (ctx.result_payload_ty.len != 0) {
+            const tr_ret = trim(effective_line);
+            if (isReturnLine(tr_ret)) {
+                if (returnRejectsResultShape(ctx, tr_ret)) |nm|
+                    return failNamed(ctx, line_no, resultErrorMessage(error.ResultReturnNotPayload), nm, error.ResultReturnNotPayload);
+            }
         }
 
         // Segment 40: bare `Ok(v)` / `Err(e)` are variant constructions on the
@@ -11114,6 +11166,53 @@ test "segment40: mismatched Ok payload is a loud named boundary" {
     try expectResultErr(arena.allocator(),
         "@main() -> Result(i64):\nL_ENTRY:\n    r = Ok(5 as ptr)\n    return r\n",
         error.ResultPayloadTypeMismatch, "Ok");
+}
+
+// N2(a): payload-return semantic is unchanged; `return Ok(...)`, `return
+// Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning
+// a Result record inside `-> Result(<ty>):` are loud named `ResultReturnNotPayload`
+// instead of falling through to a confusing `sa check`.
+test "N2a: return Ok(...) inside ->Result is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    return Ok(1)\n",
+        error.ResultReturnNotPayload, "Ok");
+}
+
+test "N2a: return Err(...) inside ->Result is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    return Err(1)\n",
+        error.ResultReturnNotPayload, "Err");
+}
+
+test "N2a: return Result.Ok / Result.Err inside ->Result is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    return Result.Ok(1)\n",
+        error.ResultReturnNotPayload, "Ok");
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    return Result.Err(1)\n",
+        error.ResultReturnNotPayload, "Err");
+}
+
+test "N2a: returning a Result record inside ->Result is a loud named boundary" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try expectResultErr(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    r = Ok(1)\n    return r\n",
+        error.ResultReturnNotPayload, "r");
+}
+
+test "N2a: bare-payload return inside ->Result is unchanged" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const got = try expandForTest(arena.allocator(),
+        "@main() -> Result(i64):\nL_ENTRY:\n    r = Ok(1)\n    x = r?\n    return x\n");
+    try std.testing.expect(std.mem.indexOf(u8, got, "return x") != null);
 }
 
 test "segment40: malformed annotation and declared enum Result are loud" {

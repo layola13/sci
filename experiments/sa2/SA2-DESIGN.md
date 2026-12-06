@@ -2477,6 +2477,31 @@ match 完全相同的 `parseMatch`。没有泛型、没有类型推导、没有�
 `?` 内部的 tag 分派。这是本段的一个显式设计选择，目的是让正例能在
 `sa check` / `sa build-exe` 下真实运行，同时不改动第 38 段的构造 lowering。
 
+**payload-return 语义（返回即 payload，N2(a) 定案）**：`-> Result(<ty>):`
+函数内 `return X` 返回的是**裸 payload `X`**（类型 `<ty>`，`i64`/`ptr`），
+**不是** Result 值。payload-return 不新增任何东西：函数仍返回 payload 寄存器，
+"返回什么 payload"由手写 `return` 决定；`Ok`/`Err` 的区分**不**通过返回值
+传递——结果是否为 `Ok`/`Err` 不在 SA 层面返回，`-> Result` 注解在发出的 SA
+里被擦除为 payload 类型，调用方拿到的 `call` 结果就是 payload。`return`
+**不得**把结果包成 `Ok`/`Err`：
+
+| 写法（在 `-> Result(<ty>):` 内） | 处理 |
+|---|---|
+| `return X`，`X` 为 `<ty>` 的裸 payload | 放行，逐字节原样（手写 `return` 不变） |
+| `return Ok(...)`（裸 `Ok`） | 具名拒绝 `ResultReturnNotPayload`（rc=1 + 源行号） |
+| `return Err(...)`（裸 `Err`） | 具名拒绝 `ResultReturnNotPayload`（rc=1 + 源行号） |
+| `return Result.Ok(...)` / `return Result.Err(...)` | 具名拒绝 `ResultReturnNotPayload`（不再落到 `EnumConstructionBadContext`） |
+| `return r`，`r` 为本函数内可证的 Result 记录绑定 | 具名拒绝 `ResultReturnNotPayload`（不再落到 `sa check` 的 `StackEscape`） |
+
+产生 `Err` 的唯一支持路径是：`r = Err(e)`（或 `r = Result.Err(e)`）绑定后，
+用 `x = r?` 触发 `?`，`?` 在 `Err` 臂 `return e`（返回 Err payload `e`，
+`return` 返回 payload），或显式 `match r { Ok(v) {...} Err(e) {...} }`
+（Err 臂手写 `return e` 返回 Err payload）。**不**把 `return Err(...)`
+当作"返回一个失败 Result"。本段不重设计 Result 传播——是否改变
+`-> Result` 的返回表示、是否支持 `return Ok/Err` 是 owner 裁定，不在
+N2(a) 范围（R-1 loud-reject 只把今天落到 `sa check` 的混淆改为展开器
+具名响亮拒绝，不改变任何当前可展开且 `sa check` 通过的程序的字节）。
+
 ## 128. 内置枚举布局与 Ok/Err 构造
 
 每个函数头遇到 Result 注解时，按注解的 payload 类型现场构造一张内置
@@ -2520,6 +2545,18 @@ Ok 臂把 payload 直接绑到赋值目标 `x`，分支空体在发射时按既�
 与手写 match 的展开**逐字节相同**；`accept_result.sh` 同时比对 oracle 与
 两份 `.sa2` 的展开输出。临时名若与源文件里的声明名冲突则
 `ResultTempCollision` 具名拒绝。
+
+**no-?-on-call 边界（N2(a) 定案）**：`x = r?` 只作用在**单个已绑定的
+identifier** 上，且该绑定必须是本函数内 `Result.Ok`/`Ok`/`Result.Err`/`Err`
+构造的可证 Result 绑定。`x = call @f(...)?` 直接对调用结果加 `?`
+→ `QuestionMalformed`（`?` 只跟随单个绑定 identifier，只在整条赋值 RHS 上
+触发）；`x = call @f(...)` 再 `y = x?` → `QuestionSubjectNotResult`
+（`call` 结果不是可证的 Result 绑定）。因为 `-> Result(<ty>):` 被擦除为
+payload 返回，**调用结果本来就是 payload**，`?`-on-call 没有可分派的
+Result tag——**不支持对调用结果加 `?`**；要在调用点用 `?` 必须先把
+*本地构造的* Result 绑定传给 `?`（`?` 不跨调用传播，不重设计 Result
+传播，那是 owner 裁定）。`?` 合成的 `Err` 臂 `return <err>` 返回 Err
+payload，不是 Result 记录，不受 N2(a) 的 `return Ok/Err/Result` 拒绝影响。
 
 ## 130. 主体可证性与三条响亮拒绝
 
