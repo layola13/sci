@@ -746,6 +746,52 @@ fn lineTokens(line: []const u8, out: *std.array_list.Managed([]const u8)) !void 
     }
 }
 
+/// SEG86: collect `(src, dst)` body-index pairs for every loop back-edge.
+/// The emitter lays blocks out in source order, so a branch whose target
+/// label is defined earlier in `func.body` is a back-edge. Only source-level
+/// labels/branches matter here: intrinsic loops (`PTR_SCAN_U8` et al.) use
+/// synthetic labels generated at emission time and keep their state in
+/// registers, never in `func.var_offsets`.
+const BackEdge = struct { src: usize, dst: usize };
+
+fn collectBackEdges(func: *Func, allocator: std.mem.Allocator) !std.array_list.Managed(BackEdge) {
+    var edges = std.array_list.Managed(BackEdge).init(allocator);
+    errdefer edges.deinit();
+
+    var label_pos = std.StringHashMap(usize).init(allocator);
+    defer label_pos.deinit();
+    for (func.body.items, 0..) |raw, idx| {
+        const line = stripComment(raw);
+        if (line.len < 2 or line[line.len - 1] != ':') continue;
+        const name = std.mem.trim(u8, line[0 .. line.len - 1], " \t");
+        if (name.len != 0) try label_pos.put(name, idx);
+    }
+
+    for (func.body.items, 0..) |raw, idx| {
+        const line = stripComment(raw);
+        if (line.len == 0) continue;
+        var branch_targets: []const u8 = undefined;
+        if (std.mem.startsWith(u8, line, "jmp")) {
+            branch_targets = line[3..];
+        } else if (std.mem.startsWith(u8, line, "br_null")) {
+            const arrow = std.mem.indexOf(u8, line, "->") orelse continue;
+            branch_targets = line[arrow + 2 ..];
+        } else if (isBranch(line)) {
+            const arrow = std.mem.indexOf(u8, line, "->") orelse continue;
+            branch_targets = line[arrow + 2 ..];
+        } else continue;
+        var parts = try splitOperandList(branch_targets, allocator);
+        defer parts.deinit();
+        for (parts.items) |part| {
+            const name = std.mem.trim(u8, part, " \t");
+            if (label_pos.get(name)) |dst| {
+                if (dst < idx) try edges.append(.{ .src = idx, .dst = dst });
+            }
+        }
+    }
+    return edges;
+}
+
 /// SEG70: liveness-based stack-slot reuse, done in the emitter because only
 /// the emitter knows the source-level variables behind an offset (the seg-57
 /// peephole sees GNU-as text and cannot distinguish a dead scalar slot from a
@@ -753,15 +799,21 @@ fn lineTokens(line: []const u8, out: *std.array_list.Managed([]const u8)) !void 
 ///
 /// The live interval of a variable is the span between its first and last
 /// appearance in the function body. Using *appearances* rather than a precise
-/// def/use CFG is deliberately conservative: any branch or back edge that
-/// could read a variable leaves a mention inside the span, so a recycled slot
-/// is never handed to a variable whose predecessor might still be read.
-/// Variables whose address is taken are pinned for the whole function.
+/// def/use CFG is deliberately conservative for straight-line code: a later
+/// mention keeps the slot occupied. That reasoning does NOT hold across a
+/// back-edge (SEG86): the back-edge re-executes the loop header, so a value
+/// defined before the loop and read in the header is still live after a
+/// loop-body temporary's source-order last appearance. A variable whose
+/// span overlaps a loop region [dst, src] is therefore marked loop-live and
+/// its slot is never donated to another value. Variables whose address is
+/// taken are pinned for the whole function.
 fn reuseSlots(func: *Func) !void {
     const allocator = func.var_offsets.allocator;
+    var back_edges = try collectBackEdges(func, allocator);
+    defer back_edges.deinit();
     var tokens = std.array_list.Managed([]const u8).init(allocator);
     defer tokens.deinit();
-    const Seen = struct { first: usize, last: usize, pinned: bool = false };
+    const Seen = struct { first: usize, last: usize, pinned: bool = false, loop_live: bool = false };
     var seen = std.StringHashMap(Seen).init(allocator);
     defer seen.deinit();
 
@@ -795,6 +847,23 @@ fn reuseSlots(func: *Func) !void {
         }
     }
 
+    // SEG86: a value whose source-order span overlaps any loop region may be
+    // read again after the back-edge re-executes the header. Its slot must not
+    // be recycled, even when a loop-body temporary's first appearance is
+    // strictly after the value's last appearance in source order.
+    if (back_edges.items.len != 0) {
+        var lit = seen.iterator();
+        while (lit.next()) |e| {
+            const s = e.value_ptr;
+            for (back_edges.items) |be| {
+                if (s.first <= be.src and s.last >= be.dst) {
+                    s.loop_live = true;
+                    break;
+                }
+            }
+        }
+    }
+
     func.has_write_only = false;
     var wsit = seen.iterator();
     while (wsit.next()) |e| {
@@ -811,6 +880,7 @@ fn reuseSlots(func: *Func) !void {
         off: i64,
         size: i64,
         pinned: bool,
+        loop_live: bool,
     };
     var spans = std.array_list.Managed(Span).init(allocator);
     defer spans.deinit();
@@ -824,6 +894,7 @@ fn reuseSlots(func: *Func) !void {
             .off = func.var_offsets.get(name) orelse continue,
             .size = func.var_sizes.get(name) orelse 8,
             .pinned = e.value_ptr.pinned,
+            .loop_live = e.value_ptr.loop_live,
         });
     }
     const SpanLess = struct {
@@ -834,7 +905,7 @@ fn reuseSlots(func: *Func) !void {
     };
     std.mem.sort(Span, spans.items, {}, SpanLess.lessThan);
 
-    const Slot = struct { off: i64, last_idx: usize, size: i64 };
+    const Slot = struct { off: i64, last_idx: usize, size: i64, loop_live: bool = false };
     var free_slots = std.array_list.Managed(Slot).init(allocator);
     defer free_slots.deinit();
     for (spans.items) |sp| {
@@ -842,7 +913,11 @@ fn reuseSlots(func: *Func) !void {
         if (sp.pinned) continue;
         var chosen: ?usize = null;
         for (free_slots.items, 0..) |s, idx| {
-            if (s.size == sp.size and s.last_idx < sp.first_idx) {
+            // SEG86: a slot owned by a loop-live value is never a donor. The
+            // back-edge can return to a read of that value after this value's
+            // source-order last appearance, so `last_idx < first_idx` alone is
+            // not sufficient to prove the slot is dead.
+            if (!s.loop_live and s.size == sp.size and s.last_idx < sp.first_idx) {
                 chosen = idx;
                 break;
             }
@@ -850,8 +925,10 @@ fn reuseSlots(func: *Func) !void {
         if (chosen) |idx| {
             try func.var_offsets.put(sp.name, free_slots.items[idx].off);
             free_slots.items[idx].last_idx = sp.last_idx;
+            // A loop-live borrower makes the recycled slot loop-live too.
+            if (sp.loop_live) free_slots.items[idx].loop_live = true;
         } else {
-            try free_slots.append(.{ .off = sp.off, .last_idx = sp.last_idx, .size = sp.size });
+            try free_slots.append(.{ .off = sp.off, .last_idx = sp.last_idx, .size = sp.size, .loop_live = sp.loop_live });
         }
     }
     // Frame size follows the lowest offset actually still in use.
@@ -3257,6 +3334,85 @@ test "emits nested loops with distinct function-scoped label pairs" {
     try std.testing.expect(std.mem.indexOf(u8, out, "main_L_INNER_COND:\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_INNER_COND\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_L_DONE\n") != null);
+}
+
+// SEG86 regression helpers: read a stack-slot number out of emitted text.
+fn slotAfterAsmAnchor(text: []const u8, anchor: []const u8, marker: []const u8) ?[]const u8 {
+    const at = std.mem.indexOf(u8, text, anchor) orelse return null;
+    const tail = text[at + anchor.len ..];
+    const m = std.mem.indexOf(u8, tail, marker) orelse return null;
+    const start = m + marker.len;
+    const end = std.mem.indexOf(u8, tail[start..], "(%rbp)") orelse return null;
+    if (end == 0) return null;
+    return tail[start .. start + end];
+}
+
+/// Slot reloaded into %rcx immediately before the loop-header `cmpq`.
+fn slotReloadedBeforeCmp(text: []const u8) ?[]const u8 {
+    const cmp = std.mem.indexOf(u8, text, "(%rbp), %rcx\n    cmpq %rcx, %rax") orelse return null;
+    const prefix = text[0..cmp];
+    const m = std.mem.lastIndexOf(u8, prefix, "movq -") orelse return null;
+    return prefix[m + "movq -".len .. cmp];
+}
+
+test "SEG86: slot reuse keeps a loop-invariant value across a back-edge" {
+    // Flattened form of the pinned CVI minim
+    // (25027:/media/vdb/xiaomao-cvi/minim_reuse_backedge.sa): `n` is defined
+    // in L_ENTRY and read in L_HEAD on EVERY iteration, while `t` is a
+    // loop-body temporary. Before SEG86, roundtrip/basic gave both the same
+    // slot (-8), so the second iteration read the clobbered value and the
+    // program printed 1 instead of 100.
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    n = add 0, 100
+        \\    i_slot = stack_alloc 8
+        \\    s_slot = stack_alloc 8
+        \\    store i_slot+0, 0 as i64
+        \\    store s_slot+0, 0 as i64
+        \\    jmp L_HEAD
+        \\L_HEAD:
+        \\    i = load i_slot+0 as i64
+        \\    more = slt i, n
+        \\    br more -> L_BODY, L_END
+        \\L_BODY:
+        \\    t = mul i, 3
+        \\    s = load s_slot+0 as i64
+        \\    s2 = add s, t
+        \\    store s_slot+0, s2 as i64
+        \\    i_next = add i, 1
+        \\    store i_slot+0, i_next as i64
+        \\    jmp L_HEAD
+        \\L_END:
+        \\    i2 = load i_slot+0 as i64
+        \\    return i2
+        \\
+    ;
+    const tiers = [_]peephole.Options{
+        .{}, // off
+        .{ .emitter_roundtrip = true }, // roundtrip
+        .{ // basic
+            .enabled = true,
+            .redundant_mov = true,
+            .store_load = true,
+            .dead_jmp = true,
+            .reload = true,
+            .const_fold = true,
+            .emitter_roundtrip = true,
+        },
+    };
+    for (tiers) |opts| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        defer aw.deinit();
+        try emitSourceWithOpts(allocator, src, &aw.writer, false, opts);
+        const out = aw.writer.buffered();
+        const invariant = slotReloadedBeforeCmp(out) orelse return error.TestUnexpectedResult;
+        const body_temp = slotAfterAsmAnchor(out, "imulq %rcx, %rax", "movq %rax, -") orelse return error.TestUnexpectedResult;
+        try std.testing.expect(!std.mem.eql(u8, invariant, body_temp));
+    }
 }
 
 test "emits a multi-function chain with independent frames" {

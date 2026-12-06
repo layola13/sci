@@ -1,0 +1,47 @@
+// CVI minim (xiaomao, independent construction from CLAIMS/ANALYSIS §5.6 description):
+// loop read-only n in L_HEAD, temp t in L_BODY, back edge.
+// n is a plain SSA temp defined once in L_ENTRY (NOT reloaded from a slot
+// each iteration), so a cross-back-edge slot reuse of n clobbers the next
+// head read. Observable: iteration count printed at end.
+// Expected if bug present: OFF=100, roundtrip=1, basic=1.
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+@const NL = utf8:"\n"
+
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    h = call @sa_fmt_i64(v, 10)
+    p = call @sa_fmt_buffer_data(h)
+    n = call @sa_fmt_buffer_len(h)
+    call @sa_print_bytes(&p, n)
+    call @sa_fmt_buffer_free(^h)
+    !p
+    !n
+    return
+
+@main() -> i32:
+L_ENTRY:
+    n = add 0, 100
+    i_slot = stack_alloc 8
+    s_slot = stack_alloc 8
+    store i_slot+0, 0 as i64
+    store s_slot+0, 0 as i64
+    jmp L_HEAD
+L_HEAD:
+    i = load i_slot+0 as i64
+    more = slt i, n
+    br more -> L_BODY, L_END
+L_BODY:
+    t = mul i, 3
+    s = load s_slot+0 as i64
+    s2 = add s, t
+    store s_slot+0, s2 as i64
+    i_next = add i, 1
+    store i_slot+0, i_next as i64
+    jmp L_HEAD
+L_END:
+    i2 = load i_slot+0 as i64
+    call @sa_print_i64(i2)
+    call @sa_print_bytes(&NL, 1)
+    return i2
