@@ -28,6 +28,8 @@ const Func = struct {
     mmv_seq: usize = 0,
     /// SEG-78: distinct label stem per lowered PTR_SCAN_U8 call site.
     scan_seq: usize = 0,
+    /// SEG-79: distinct label stem per lowered PTR_SKIP_WS call site.
+    skip_seq: usize = 0,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -667,7 +669,9 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
             std.mem.startsWith(u8, dest, "PTR_BYTE_ADD ") or
             std.mem.startsWith(u8, dest, "PTR_BYTE_AT ") or
             std.mem.startsWith(u8, dest, "PTR_SCAN_U8 ") or
-            std.mem.startsWith(u8, dest, "PTR_SCAN_U8_PAIR ");
+            std.mem.startsWith(u8, dest, "PTR_SCAN_U8_PAIR ") or
+            std.mem.startsWith(u8, dest, "PTR_SKIP_WS ") or
+            std.mem.startsWith(u8, dest, "PTR_WRITE_NODE ");
         if (ptr_builtin) {
             const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
             const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
@@ -2023,6 +2027,75 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    movq %r11, %rax\n");
             try writer.writeAll("    vzeroupper\n");
             try encoder.label(writer, end_label);
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        // SEG-79: `PTR_SKIP_WS <out>, <ptr>, <n>, <start>` is the asm fast
+        // face of the whitespace skip used on every JSON value boundary.
+        // The SLA body spends ~100 emitted instructions (mostly
+        // `movq -N(%rbp), %rax` / `movq %rax, -M(%rbp)` pairs for its
+        // temporaries) plus a call on what is one byte load and four
+        // compares on the corpora. Lower it to a register-only byte loop:
+        // rdi=base, rax=index, r10=n, rcx=byte. Per-site labels keep every
+        // call site independent; whitespace-free input executes only the
+        // head test and the four compares, with no frame traffic at all.
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_SKIP_WS ")) {
+            const args = try splitOperandList(line["EXPAND PTR_SKIP_WS ".len..], func.var_offsets.allocator);
+            if (args.items.len < 4) return error.BadOp;
+            const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_skipws_{d}", .{ func.name, func.skip_seq });
+            func.skip_seq += 1;
+            const head_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_head", .{suffix});
+            const next_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_next", .{suffix});
+            const done_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_done", .{suffix});
+            try evalOperand(writer, func, parseOperand(args.items[1]), "rdi");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[3]), "rax");
+            try encoder.label(writer, head_label);
+            try writer.writeAll("    cmpq %r10, %rax\n");
+            try encoder.line(writer, "    jae {s}", .{done_label});
+            try writer.writeAll("    movzbl (%rdi,%rax), %ecx\n");
+            // Four whitespace bytes are ORed: any match advances the index,
+            // only a byte that matches none of them ends the scan. Using
+            // `jne done` on each compare would stop on the first byte that
+            // is not *that* whitespace byte, which rejects every whitespace
+            // run. Keep the `je next` chain explicit so the emitted control
+            // flow matches the portable macro and the SLA source exactly.
+            try writer.writeAll("    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    je {s}", .{next_label});
+            try writer.writeAll("    cmpq $9, %rcx\n");
+            try encoder.line(writer, "    je {s}", .{next_label});
+            try writer.writeAll("    cmpq $10, %rcx\n");
+            try encoder.line(writer, "    je {s}", .{next_label});
+            try writer.writeAll("    cmpq $13, %rcx\n");
+            try encoder.line(writer, "    je {s}", .{next_label});
+            try encoder.line(writer, "    jmp {s}", .{done_label});
+            try encoder.label(writer, next_label);
+            try writer.writeAll("    incq %rax\n");
+            try encoder.line(writer, "    jmp {s}", .{head_label});
+            try encoder.label(writer, done_label);
+            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            continue;
+        }
+        // SEG-79: `PTR_WRITE_NODE <out>, <arena>, <idx>, <kind>, <payload>,
+        // <link>, <key_len>, <parent>` writes the five words of one 40-byte
+        // DOM node with a single base computation. The generic SLA body
+        // lowers each of its five writes through a pointer temporary and a
+        // materialised offset (about 80 instructions per node); this is
+        // ~15 instructions and no frame traffic on the asm route.
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_WRITE_NODE ")) {
+            const args = try splitOperandList(line["EXPAND PTR_WRITE_NODE ".len..], func.var_offsets.allocator);
+            if (args.items.len < 8) return error.BadOp;
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    leaq (%rax,%rax,4), %rax\n    shlq $3, %rax\n");
+            try writer.writeAll("    addq %rax, %r10\n");
+            const fields = [_][]const u8{ args.items[3], args.items[4], args.items[5], args.items[6], args.items[7] };
+            for (fields, 0..) |field, i| {
+                try evalOperand(writer, func, parseOperand(field), "rax");
+                try encoder.line(writer, "    movq %rax, {d}(%r10)", .{i * 8});
+            }
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try writer.writeAll("    addq $1, %rax\n");
             try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
             continue;
         }
@@ -3861,6 +3934,73 @@ test "emits PTR_SCAN_U8_PAIR builtin as one vector scan with per-site labels" {
     try std.testing.expect(std.mem.indexOf(u8, out, "addq %rdi, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "main_scanpair_0_scalar_tail:") != null);
 }
+
+
+test "emits PTR_SKIP_WS builtin as a register-only loop with per-site labels" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = add 0, 0
+        \\    n = add 0, 8
+        \\    s = add 0, 0
+        \\    out = add 0, 0
+        \\    EXPAND PTR_SKIP_WS out, p, n, s
+        \\    EXPAND PTR_SKIP_WS out, p, n, s
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    // SEG-79: the whitespace check must lower to a register-only byte loop,
+    // not be silently skipped like an unexpanded macro. Both call sites get
+    // their own labels so control flow never merges across expansions.
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_skipws_0_head:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_skipws_1_head:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movzbl (%rdi,%rax), %ecx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $32, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $13, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jae main_skipws_1_done") != null);
+    // Whitespace bytes must be ORed: a match advances, a non-match ends.
+    try std.testing.expect(std.mem.indexOf(u8, out, "je main_skipws_1_next") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp main_skipws_1_done") != null);
+}
+
+test "emits PTR_WRITE_NODE builtin as one base computation and five stores" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = add 0, 0
+        \\    i = add 0, 0
+        \\    k = add 0, 1
+        \\    v = add 0, 2
+        \\    l = add 0, 3
+        \\    key = add 0, 4
+        \\    par = add 0, 5
+        \\    out = add 0, 0
+        \\    EXPAND PTR_WRITE_NODE out, a, i, k, v, l, key, par
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    // One `idx*40` base, then five stores at 0/8/16/24/32; no per-field
+    // pointer temporaries or materialised offsets (the pre-SEG-79 shape).
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq (%rax,%rax,4), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "shlq $3, %rax") != null);
+    for ([_][]const u8{ "movq %rax, 0(%r10)", "movq %rax, 8(%r10)", "movq %rax, 16(%r10)", "movq %rax, 24(%r10)", "movq %rax, 32(%r10)" }) |needle|
+        try std.testing.expect(std.mem.indexOf(u8, out, needle) != null);
+}
+
 
 test "emits PTR_SCAN_U8_PAIR broadcast as VEX-encoded bytes with no EVEX prefix" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
