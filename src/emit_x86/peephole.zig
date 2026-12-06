@@ -35,6 +35,11 @@ pub const Options = struct {
     /// SEG70: apply slot reuse + dead-store + load forwarding inside the
     /// emitter's buffered per-function pass instead of this streaming filter.
     emitter_roundtrip: bool = false,
+    /// SEG94 step (a): the CB 57 passes are on by default on the MIR-backed
+    /// buffered path. The legacy `.{}` wrappers (byte-identical `off`) and
+    /// the old roundtrip test tier leave this false; only the CLI default
+    /// and `basic` set it.
+    mir_basic_passes: bool = false,
 };
 
 const vtable: std.Io.Writer.VTable = .{ .drain = Filter.drain };

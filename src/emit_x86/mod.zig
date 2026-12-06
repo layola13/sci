@@ -9,11 +9,20 @@ pub const Buffer = encoder.Buffer;
 /// single thread (build-asm has no parallel emission), so the active pass set
 /// lives here for the emitter helpers. `emitSourceWithOpts` resets it on every
 /// entry; the legacy wrappers always pass `.{}` (all passes off).
-var opt_config: peephole.Options = .{};
+threadlocal var opt_config: peephole.Options = .{};
 
 /// SEG91 step 2 master switch. Step 1's byte-identical assignment is
 /// preserved in commit a65c67f5; setting this to false re-enables it here.
 pub var use_precise_slot_assignment: bool = true;
+
+/// SEG94: number of functions that fell back from precise MIR slot sharing
+/// to the sound legacy frame. Pre-existing seg-92 liveness is unsound on
+/// CFGs with back edges (canonical JSON checksums become 0 on the asm
+/// route), so those functions stay on the legacy assignment.
+pub var precise_fallback_count: usize = 0;
+/// SEG94 step (b): number of functions that fell back from linear-scan RA
+/// to the step-(a) slot path.
+pub var lsra_fallback_count: usize = 0;
 
 const Operand = union(enum) {
     imm: i64,
@@ -1105,6 +1114,15 @@ fn reuseSlotsPrecise(func: *Func) !void {
 /// liveness on a huge flattened body; falling back keeps step 2 monotone
 /// against the byte-identical base on every shape.
 fn chooseSlotAssignment(func: *Func) !bool {
+    // SEG94: seg-92's precise live sets under-approximate liveness across a
+    // back edge (two slots that are not co-live in the acyclic projection
+    // are redefined on successive loop iterations). The emit-time sharing
+    // assertion cannot see a use that liveness missed. Keep seg-86's
+    // sound loop_live frame on every loop function and count the fallback.
+    if (func.mir != null and func.mir.?.back_edges != 0) {
+        precise_fallback_count += 1;
+        return false;
+    }
     var legacy_offsets = std.StringHashMap(i64).init(func.var_offsets.allocator);
     var copy_it = func.var_offsets.iterator();
     while (copy_it.next()) |e| try legacy_offsets.put(e.key_ptr.*, e.value_ptr.*);
@@ -1547,6 +1565,39 @@ fn foldConstBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
 /// encode (imm32 for ALU, imm8 for shifts) are used.
 fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !bool {
     if (args.len < 2) return false;
+
+    // SEG94: identity selection. SLA emits these constantly (e.g. `x = add
+    // zero, 0`); materialising the identity operand in %rcx is pure noise.
+    if (immOf(parseOperand(args[1]))) |b| {
+        const identity = (std.mem.eql(u8, op_name, "add") or
+            std.mem.eql(u8, op_name, "or") or std.mem.eql(u8, op_name, "sub")) and b == 0 or
+            (std.mem.eql(u8, op_name, "mul") and b == 1) or
+            (std.mem.eql(u8, op_name, "and") and b == -1);
+        if (identity) {
+            try evalOperand(writer, func, parseOperand(args[0]), "rax");
+            try storeResult(writer, func, dest);
+            return true;
+        }
+        if (std.mem.eql(u8, op_name, "mul") and b == 0) {
+            try writer.writeAll("    xorq %rax, %rax\n");
+            try storeResult(writer, func, dest);
+            return true;
+        }
+    }
+
+    // SEG94: mul-by-small-constant -> one VEX-free LEA. K-1 must fit the
+    // x86 scale field {1,2,4,8}; K=2 is already a shift under `mul`.
+    if (std.mem.eql(u8, op_name, "mul")) {
+        if (immOf(parseOperand(args[1]))) |b| {
+            if (b == 3 or b == 5 or b == 9) {
+                const scale: u8 = @intCast(b - 1);
+                try evalOperand(writer, func, parseOperand(args[0]), "rax");
+                try encoder.line(writer, "    leaq (%rax,%rax,{d}), %rax", .{scale});
+                try storeResult(writer, func, dest);
+                return true;
+            }
+        }
+    }
     const op0 = parseOperand(args[0]);
     const op1 = parseOperand(args[1]);
     if (immOf(op0) != null and immOf(op1) != null) return false; // both-fold path
@@ -1862,7 +1913,29 @@ fn isMovStoreMnemonic(mnem: []const u8) bool {
         std.mem.eql(u8, mnem, "movl") or std.mem.eql(u8, mnem, "movw");
 }
 
-fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []const u8, has_write_only: bool) !void {
+fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []const u8, func: *const Func) !void {
+    const has_write_only = func.has_write_only;
+    // SEG94: orphan stores from MIR. A slot the precise liveness never
+    // marks live is unread; its store can be dropped even when some other
+    // frame address is taken (that alias cannot name a provably-unread
+    // slot because `&v` would have pinned it in the MIR).
+    var mir_dead = std.StringHashMap(void).init(allocator);
+    defer mir_dead.deinit();
+    if (func.mir) |*m| {
+        // Same back-edge soundness gate as slot assignment: MIR liveness
+        // under-approximates on loops, so an "unread" slot may be read on a
+        // later iteration. Loop functions keep the legacy drop rule.
+        if (m.back_edges == 0) {
+            for (m.slots, 0..) |name, i| {
+                if (!m.isNeverRead(i) or m.slot_pinned[i]) continue;
+                if (func.var_offsets.get(name)) |off| {
+                    var buf: [32]u8 = undefined;
+                    const key = std.fmt.bufPrint(&buf, "{d}", .{off}) catch continue;
+                    try mir_dead.put(try allocator.dupe(u8, key), {});
+                }
+            }
+        }
+    }
     // bit 1 = read as source/address, bit 2 = written as store destination
     var mem_flags = std.StringHashMap(u8).init(allocator);
     defer mem_flags.deinit();
@@ -1871,6 +1944,11 @@ fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []
     // Literal-offset reads cannot see those aliases, so when any frame
     // address is taken we disable dropping entirely for this function.
     var frame_address_taken = false;
+    // SEG94: exact frame offsets whose address escapes via `leaq`. A slot
+    // whose address escapes can be written through a pointer even when the
+    // literal-offset scan sees only a store, so it is never an orphan.
+    var leaked_offsets = std.StringHashMap(void).init(allocator);
+    defer leaked_offsets.deinit();
 
     // First pass: which offsets are ever observed as a source/address?
     // Skipped for functions with no write-only variable: there is no dead
@@ -1886,8 +1964,12 @@ fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []
                     const mnem = line[0..s];
                     if (std.mem.eql(u8, mnem, "leaq")) {
                         const a = std.mem.trim(u8, line[s..], " \t\n");
-                        if (deadStoreOffset(a) != null or std.mem.indexOf(u8, a, "(%rbp)") != null)
+                        if (deadStoreOffset(a)) |lo| {
                             frame_address_taken = true;
+                            try leaked_offsets.put(try allocator.dupe(u8, lo), {});
+                        } else if (std.mem.indexOf(u8, a, "(%rbp)") != null) {
+                            frame_address_taken = true;
+                        }
                     }
                     const args = std.mem.trim(u8, line[s..], " \t\n");
                     var ops: [4][]const u8 = undefined;
@@ -1956,7 +2038,9 @@ fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []
                 if (isMovStoreMnemonic(mnem) and nops == 2) {
                     if (deadStoreOffset(ops[0]) == null) {
                         if (deadStoreOffset(ops[1])) |off| {
-                            if (allow_drop and (mem_flags.get(off) orelse 0) == 2) drop = true;
+                            if (mir_dead.contains(off)) {
+                                drop = true;
+                            } else if (allow_drop and (mem_flags.get(off) orelse 0) == 2) drop = true;
                         }
                     }
                 }
@@ -2029,7 +2113,39 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     var aw: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
     defer aw.deinit();
     try emitFunctionBody(&aw.writer, func);
-    try dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func.has_write_only);
+    try dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
+}
+
+/// SEG94: jump condition for a comparison op whose bool feeds a `br`.
+/// Must be the exact inverse of the setcc selected in emitBinary.
+fn branchCond(op_name: []const u8, unsigned: bool) ?[]const u8 {
+    if (std.mem.eql(u8, op_name, "eq")) return "je";
+    if (std.mem.eql(u8, op_name, "ne")) return "jne";
+    if (std.mem.eql(u8, op_name, "slt") or std.mem.eql(u8, op_name, "lt")) return if (unsigned) "jb" else "jl";
+    if (std.mem.eql(u8, op_name, "sle") or std.mem.eql(u8, op_name, "le")) return if (unsigned) "jbe" else "jle";
+    if (std.mem.eql(u8, op_name, "sgt") or std.mem.eql(u8, op_name, "gt")) return if (unsigned) "ja" else "jg";
+    if (std.mem.eql(u8, op_name, "sge") or std.mem.eql(u8, op_name, "ge")) return if (unsigned) "jae" else "jge";
+    if (std.mem.eql(u8, op_name, "ult")) return "jb";
+    if (std.mem.eql(u8, op_name, "ule")) return "jbe";
+    if (std.mem.eql(u8, op_name, "ugt")) return "ja";
+    if (std.mem.eql(u8, op_name, "uge")) return "jae";
+    return null;
+}
+
+fn isCompareOp(op_name: []const u8) bool {
+    return branchCond(op_name, false) != null;
+}
+
+/// Next non-metadata body line after `idx` (source-level lookahead).
+fn nextActiveLine(func: *const Func, idx: usize) ?[]const u8 {
+    var i = idx + 1;
+    while (i < func.body.items.len) : (i += 1) {
+        const line = stripComment(func.body.items[i]);
+        if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
+        if (std.mem.startsWith(u8, line, "#")) continue;
+        return line;
+    }
+    return null;
 }
 
 fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
@@ -2053,7 +2169,12 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
     // `[IF 0]` suppresses its branch through the matching `[END_IF]`; `[ELSE]`
     // flips the current level. Nested levels are ANDed.
     var cond_stack = std.array_list.Managed(bool).init(func.var_offsets.allocator);
-    for (func.body.items) |raw| {
+    var skip_next = false;
+    for (func.body.items, 0..) |raw, body_idx| {
+        if (skip_next) {
+            skip_next = false;
+            continue;
+        }
         const line = stripComment(raw);
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
         if (std.mem.startsWith(u8, line, "[IF ")) {
@@ -2875,6 +2996,37 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             const space = std.mem.indexOfScalar(u8, rhs, ' ') orelse return error.BadOp;
             const op_name = rhs[0..space];
             const args = try splitOperandList(rhs[space + 1 ..], func.var_offsets.allocator);
+            // SEG94: cmp/test fusion. `c = cmp a,b; br c -> T,F` becomes
+            // `cmpq b,a; jcc T; jmp F` — no setcc, movzbq, materialised
+            // bool slot or cmpq $0. The jump uses the flags of the original
+            // comparison, so the truth value is identical.
+            if (opt_config.const_fold and isCompareOp(op_name) and args.items.len >= 2) {
+                if (nextActiveLine(func, body_idx)) |nl| {
+                    if (std.mem.startsWith(u8, nl, "br ")) {
+                        const arrow = std.mem.indexOf(u8, nl, "->") orelse nl.len;
+                        const cond = std.mem.trim(u8, nl[3..arrow], " \t");
+                        if (std.mem.eql(u8, cond, dest)) {
+                            const targets = try splitOperandList(nl[arrow + 2 ..], func.var_offsets.allocator);
+                            defer targets.deinit();
+                            if (targets.items.len >= 2) {
+                                const uns = operandsUnsigned(func, args.items);
+                                try evalOperand(writer, func, parseOperand(args.items[0]), "rax");
+                                try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
+                                try writer.writeAll("    cmpq %rcx, %rax\n");
+                                try encoder.line(writer, "    {s} {s}_{s}", .{
+                                    branchCond(op_name, uns).?, func.name,
+                                    std.mem.trim(u8, targets.items[0], " \t"),
+                                });
+                                try encoder.line(writer, "    jmp {s}_{s}", .{
+                                    func.name, std.mem.trim(u8, targets.items[1], " \t"),
+                                });
+                                skip_next = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
             try emitBinary(writer, func, dest, op_name, args.items);
             continue;
         }
@@ -3193,11 +3345,15 @@ pub fn emitSourceWithOpts(
 ) !void {
     opt_config = .{
         .enabled = opts.enabled,
-        .redundant_mov = opts.enabled and opts.redundant_mov,
-        .store_load = opts.enabled and opts.store_load,
-        .dead_jmp = opts.enabled and opts.dead_jmp,
-        .reload = opts.enabled and opts.reload,
-        .const_fold = opts.enabled and opts.const_fold,
+        // SEG94 step (a): the CB 57 passes run on the MIR-backed default
+        // path too. `.enabled` only selects the streaming text filter
+        // (`basic`). The legacy `.{}` wrappers keep every pass off; the CLI
+        // sets `mir_basic_passes` for `roundtrip` and `basic`.
+        .redundant_mov = opts.mir_basic_passes or (opts.enabled and opts.redundant_mov),
+        .store_load = opts.mir_basic_passes or (opts.enabled and opts.store_load),
+        .dead_jmp = opts.mir_basic_passes or (opts.enabled and opts.dead_jmp),
+        .reload = opts.mir_basic_passes or (opts.enabled and opts.reload),
+        .const_fold = opts.mir_basic_passes or (opts.enabled and opts.const_fold),
         .emitter_roundtrip = opts.emitter_roundtrip,
     };
     if (!opts.enabled) {
@@ -3628,7 +3784,11 @@ test "SEG86: slot reuse keeps a loop-invariant value across a back-edge" {
         try emitSourceWithOpts(allocator, src, &aw.writer, false, opts);
         const out = aw.writer.buffered();
         const invariant = slotReloadedBeforeCmp(out) orelse return error.TestUnexpectedResult;
-        const body_temp = slotAfterAsmAnchor(out, "imulq %rcx, %rax", "movq %rax, -") orelse return error.TestUnexpectedResult;
+        // SEG94: mul-by-3 may now select `leaq (%rax,%rax,2)`; the slot
+        // identity assertion is about the body temp, not the ALU form.
+        const body_temp = slotAfterAsmAnchor(out, "imulq %rcx, %rax", "movq %rax, -") orelse
+            slotAfterAsmAnchor(out, "leaq (%rax,%rax,2), %rax", "movq %rax, -") orelse
+            return error.TestUnexpectedResult;
         try std.testing.expect(!std.mem.eql(u8, invariant, body_temp));
     }
 }
@@ -4587,3 +4747,4 @@ test "emits PTR_SCAN_U8_PAIR masked SSE2 tail and 2-instruction hit index with n
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x4c, 0x29, 0xc7 }) != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x48, 0x01, 0xf8 }) != null);
 }
+

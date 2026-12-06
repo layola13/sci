@@ -585,12 +585,16 @@ pub fn executeBuildAsm(
         // SEG70: the default `roundtrip` mode runs only the two stack
         // round-trip rules; the remaining seg-57 passes stay available via
         // `--asm-opt=basic` and `off` keeps the byte-identical baseline.
+        // SEG94 step (a): `off` stays byte-identical; `roundtrip` (the
+        // default) now runs the CB 57 passes on the MIR-backed buffered
+        // path; `basic` additionally installs the streaming text filter.
         .enabled = asm_opt == .basic,
-        .redundant_mov = asm_opt == .basic,
-        .store_load = asm_opt == .basic,
-        .dead_jmp = asm_opt == .basic,
-        .reload = asm_opt == .basic,
-        .const_fold = asm_opt == .basic,
+        .mir_basic_passes = asm_opt != .off,
+        .redundant_mov = asm_opt != .off,
+        .store_load = asm_opt != .off,
+        .dead_jmp = asm_opt != .off,
+        .reload = asm_opt != .off,
+        .const_fold = asm_opt != .off,
         // `roundtrip` (default) and `basic` both run the buffered emitter
         // passes; only `basic` installs the streaming peephole writer.
         .emitter_roundtrip = asm_opt != .off,
