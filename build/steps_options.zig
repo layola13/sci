@@ -10,6 +10,7 @@ const defaultLlvmIncludeDir = @import("llvm.zig").defaultLlvmIncludeDir;
 const defaultLlvmLibDir = @import("llvm.zig").defaultLlvmLibDir;
 const defaultLlvmLibName = @import("llvm.zig").defaultLlvmLibName;
 const validateLlvmConfig = @import("llvm.zig").validateLlvmConfig;
+const precomputed_tree_digest = @import("precomputed_tree_digest.zig");
 
 /// build.zig lines 48-108.
 pub fn buildOptions(ctx: *BuildCtx) void {
@@ -105,5 +106,15 @@ pub fn buildOptions(ctx: *BuildCtx) void {
     build_options.addOption(bool, "llvm_enabled", enable_llvm);
     build_options.addOption([]const u8, "repo_root", repo_root);
     build_options.addOption([]const u8, "version", version);
+    // SEG-89: precompute the sa_std tree digest + fingerprint from the
+    // same tree the compiler is built against. The runtime reuses the
+    // digest only while the fingerprint still matches; tests get empty
+    // strings so they exercise the generic recompute/disk path.
+    const std_digest = precomputed_tree_digest.compute(b.allocator, b.graph.io, pathFromRoot(b, "sa_std")) catch
+        @panic("SEG-89: cannot precompute sa_std tree digest");
+    build_options.addOption([]const u8, "sa_std_tree_digest", std_digest.tree_digest_hex);
+    build_options.addOption([]const u8, "sa_std_tree_fingerprint", std_digest.fingerprint_hex);
     test_build_options.addOption([]const u8, "repo_root", repo_root);
+    test_build_options.addOption([]const u8, "sa_std_tree_digest", "");
+    test_build_options.addOption([]const u8, "sa_std_tree_fingerprint", "");
 }

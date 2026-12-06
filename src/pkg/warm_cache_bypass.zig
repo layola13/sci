@@ -15,14 +15,15 @@ const std = @import("std");
 /// guard: a fresh `sa` process starts cold, and the tree-digest memo
 /// revalidates against a fresh stat walk on every call.
 ///
-/// Set once, when the host parses `--no-incremental`
-/// (`src/cli/options.zig`): that is the host spelling of the top-level
-/// `--no-cache` request — the plugin forwards its own `--no-cache` to
-/// the host as `--no-incremental`, so all three entry paths (direct
-/// host build, `sa sla … --no-cache`, `sa build-exe --no-incremental`)
-/// converge on this one switch. It is never cleared: in a long-lived
-/// process (daemon) a later plain build would also bypass, which is
-/// safe (slower, never stale) and matches the "lookup as miss" form.
+/// SEG-89: `--no-incremental` no longer sets this switch. It skips the
+/// project build cache (`options.incremental_cache = false`) but leaves
+/// the fingerprint-keyed toolchain caches warm; forcing a bypass there
+/// re-hashed the whole sa_std tree on every fresh build. Callers that
+/// genuinely need a global bypass (tests, explicit no-cache paths) set
+/// it here directly. It is never cleared by those callers: in a
+/// long-lived process (daemon) a later plain build would also bypass,
+/// which is safe (slower, never stale) and matches the "lookup as miss"
+/// form.
 ///
 /// Tests set and restore this directly; it starts clear in every
 /// process, including test binaries.

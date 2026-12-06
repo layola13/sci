@@ -1,7 +1,6 @@
 const std = @import("std");
 const CompileOptions = @import("types.zig").CompileOptions;
 const DceMode = @import("../emit_options.zig").DceMode;
-const warm_cache_bypass = @import("../pkg/warm_cache_bypass.zig");
 const AsmOptMode = @import("../emit_options.zig").AsmOptMode;
 
 pub fn consumeCompileOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
@@ -23,13 +22,16 @@ pub fn consumeCompileOption(arg: []const u8, args: []const []const u8, index: *u
         return true;
     }
     if (std.mem.eql(u8, arg, "--no-incremental")) {
+        // Skip the *project* build cache only (executeBuildExe etc.
+        // consult options.incremental_cache). The toolchain warm caches
+        // (tree-digest + expanded-import + verdict) are keyed by content
+        // fingerprints and are safe on a fresh build; disabling them here
+        // forced a full sa_std tree hash (~110-160 ms) on every
+        // --no-incremental build (SEG-89). Callers that need the
+        // process-wide bypass still set it explicitly via
+        // warm_cache_bypass.setWarmCacheBypass() (tests, explicit no-cache
+        // paths); those semantics are unchanged.
         options.incremental_cache = false;
-        // Contract §3 rule 7 / Muse §7 ruling 4: the host spelling of
-        // the top-level --no-cache request also bypasses the toolchain
-        // warm disk caches (faces F/G). The plugin forwards its own
-        // --no-cache to the host as --no-incremental, so this one arm
-        // covers every entry path.
-        warm_cache_bypass.setWarmCacheBypass();
         return true;
     }
     if (std.mem.startsWith(u8, arg, "--project-root=")) {

@@ -4,8 +4,14 @@ pub const sio = @import("sio");
 const module_locator = @import("../module_resolver/locator.zig");
 const module_spec = @import("../module_resolver/spec.zig");
 const tree_digest_cache = @import("tree_digest_cache.zig");
+const tree_fingerprint = @import("tree_fingerprint.zig");
+const warm_cache_bypass = @import("warm_cache_bypass.zig");
 const build_options = if (builtin.is_test) struct {
     pub const repo_root: []const u8 = ".";
+    // Unit tests exercise the generic disk/recompute path; the
+    // precomputed sa_std shortcut is a CLI-only optimisation.
+    pub const sa_std_tree_digest: []const u8 = "";
+    pub const sa_std_tree_fingerprint: []const u8 = "";
 } else @import("build_options");
 
 fn pathHasPrecompiledArtifact(name: []const u8) bool {
@@ -78,6 +84,125 @@ fn collectPackageTreeFingerprint(
     return files;
 }
 
+// ---- SEG-89: precomputed sa_std tree digest + in-process memoisation ----
+//
+// The digest itself is unchanged (sha256 over sorted relative path \0 file
+// bytes \0 for the exact file set covered by the walker above). What is
+// new is where the value comes from:
+//
+//  1. build.zig computes the digest and a (path,mtime,size) fingerprint of
+//     the sa_std tree at configure time and injects both through
+//     build_options (build/precomputed_tree_digest.zig).
+//  2. At runtime, on a call for that exact canonical root, a cheap stat
+//     walk computes the same fingerprint; if it matches, the precomputed
+//     digest is returned without reading/hashing any file. The fingerprint
+//     covers every file path, mtime and size, i.e. every input that can
+//     change the digest under the project's existing cache rules.
+//  3. Further calls in the same process reuse an in-process memo keyed by
+//     canonical root (no stat walk). This is safe within one build: sa_std
+//     is not mutated while imports are being resolved. The first lookup
+//     of a root computes/stores the fingerprint hash; a mismatch there
+//     falls back to the original disk/recompute path. Memo hits assume
+//     the tree stays unchanged for the life of the process.
+//  4. A dedicated read-only installed mirror may carry a marker file
+//     `.sa-tree-digest` (magic + digest hex, itself read-only). When the
+//     marker's digest equals the precomputed value, the mirror is trusted
+//     with no stat walk at all — the mirror is immutable by construction.
+//     No such marker exists in the development tree, so this path is only
+//     used for an installed mirror.
+//
+// Under warm_cache_bypass (explicit no-cache / tests) all of these
+// shortcuts are skipped: the caller recomputes from file contents.
+const StdTreeMemo = struct {
+    root: []u8,
+    digest: [32]u8,
+    fingerprint: [32]u8,
+};
+var std_tree_memo: ?StdTreeMemo = null;
+var std_tree_memo_mutex: std.atomic.Mutex = .unlocked;
+
+fn hexDigest(hex: []const u8) ?[32]u8 {
+    if (hex.len != 64) return null;
+    var out: [32]u8 = undefined;
+    _ = std.fmt.hexToBytes(&out, hex) catch return null;
+    return out;
+}
+
+fn embeddedStdDigest() ?[32]u8 {
+    if (builtin.is_test) return null;
+    return hexDigest(build_options.sa_std_tree_digest);
+}
+
+fn embeddedStdFingerprint() ?[32]u8 {
+    if (builtin.is_test) return null;
+    return hexDigest(build_options.sa_std_tree_fingerprint);
+}
+
+/// Canonical path of the build-time sa_std tree (the only root for which
+/// the injected digest/fingerprint are valid).
+fn precomputedStdRoot(allocator: std.mem.Allocator) ?[]u8 {
+    const embedded = embeddedStdDigest() orelse return null;
+    _ = embedded;
+    const joined = std.fs.path.join(allocator, &.{ build_options.repo_root, "sa_std" }) catch return null;
+    defer allocator.free(joined);
+    return sio.cwd().realpathAlloc(allocator, joined) catch null;
+}
+
+fn isPrecomputedStdRoot(root_real: []const u8) bool {
+    const allocator = std.heap.page_allocator;
+    const expected = precomputedStdRoot(allocator) orelse return false;
+    defer allocator.free(expected);
+    return std.mem.eql(u8, root_real, expected);
+}
+
+fn memoLookup(root_real: []const u8) ?[32]u8 {
+    while (!std_tree_memo_mutex.tryLock()) {}
+    defer std_tree_memo_mutex.unlock();
+    if (std_tree_memo) |m| {
+        if (std.mem.eql(u8, m.root, root_real)) return m.digest;
+    }
+    return null;
+}
+
+fn memoStore(root_real: []const u8, digest: [32]u8, fingerprint: [32]u8) void {
+    while (!std_tree_memo_mutex.tryLock()) {}
+    defer std_tree_memo_mutex.unlock();
+    if (std_tree_memo) |*m| {
+        if (std.mem.eql(u8, m.root, root_real)) {
+            m.digest = digest;
+            m.fingerprint = fingerprint;
+            return;
+        }
+        std.heap.page_allocator.free(m.root);
+    }
+    std_tree_memo = .{
+        .root = std.heap.page_allocator.dupe(u8, root_real) catch return,
+        .digest = digest,
+        .fingerprint = fingerprint,
+    };
+}
+
+/// Read-only mirror marker: `<root>/.sa-tree-digest` = "sa-tree-digest-v1\n"
+/// + the precomputed digest hex + "\n". The marker itself must be
+/// read-only (no write bits), matching the "installed mirror is immutable"
+/// contract. Any parse error, mismatch or writability is a miss.
+fn readOnlyMirrorDigest(root_real: []const u8) ?[32]u8 {
+    const embedded = embeddedStdDigest() orelse return null;
+    const allocator = std.heap.page_allocator;
+    const marker = std.fs.path.join(allocator, &.{ root_real, ".sa-tree-digest" }) catch return null;
+    defer allocator.free(marker);
+    const stat = sio.cwd().statFile(marker) catch return null;
+    if (!stat.permissions.readOnly()) return null;
+    const bytes = sio.cwd().readFileAlloc(allocator, marker, 4096) catch return null;
+    defer allocator.free(bytes);
+    const line = std.mem.trimEnd(u8, bytes, "\r\n");
+    const nl = std.mem.indexOfScalar(u8, line, '\n') orelse return null;
+    if (!std.mem.eql(u8, line[0..nl], "sa-tree-digest-v1")) return null;
+    const digest = hexDigest(std.mem.trimEnd(u8, line[nl + 1 ..], "\r\n")) orelse return null;
+    if (!std.mem.eql(u8, &digest, &embedded)) return null;
+    return digest;
+}
+
 fn hashDelimiter(writer: anytype) !void {
     try writer.writeByte(0);
 }
@@ -103,6 +228,24 @@ fn appendPathComponent(writer: anytype, path: []const u8) !void {
 }
 
 pub fn packageTreeHash(allocator: std.mem.Allocator, root_dir: []const u8) ResolveError![32]u8 {
+    const bypassed = warm_cache_bypass.warmCacheBypassed();
+    const root_real: ?[]u8 = sio.cwd().realpathAlloc(allocator, root_dir) catch null;
+    defer if (root_real) |r| allocator.free(r);
+
+    if (!bypassed) {
+        if (root_real) |real| {
+            // Read-only installed mirror: marker digest covers the whole
+            // tree; no stat walk, no content reads.
+            if (readOnlyMirrorDigest(real)) |digest| return digest;
+            // Build-time sa_std root: the memo remembers the fingerprint
+            // hash from the first lookup, so later imports in this build
+            // pay neither a stat walk nor a hash.
+            if (isPrecomputedStdRoot(real)) {
+                if (memoLookup(real)) |digest| return digest;
+            }
+        }
+    }
+
     var entries = std.array_list.Managed([]u8).init(allocator);
     defer {
         for (entries.items) |entry| allocator.free(entry);
@@ -137,19 +280,39 @@ pub fn packageTreeHash(allocator: std.mem.Allocator, root_dir: []const u8) Resol
         }
     }.lessThan);
 
+    const fingerprint = collectPackageTreeFingerprint(allocator, root_dir, entries.items) catch null;
+    defer if (fingerprint) |files| allocator.free(files);
+    const precomputed_root = !bypassed and root_real != null and isPrecomputedStdRoot(root_real.?);
+
+    // Precomputed digest: the build-time fingerprint covers every file
+    // (path + mtime + size) in this tree. A mismatch is a miss and uses
+    // the original disk/compute path below.
+    if (precomputed_root) {
+        if (fingerprint) |files| {
+            if (embeddedStdDigest()) |embedded| {
+                if (embeddedStdFingerprint()) |fp| {
+                    const fresh = tree_fingerprint.hashFiles(files);
+                    if (std.mem.eql(u8, &fresh, &fp)) {
+                        memoStore(root_real.?, embedded, fresh);
+                        return embedded;
+                    }
+                }
+            }
+        }
+    }
+
     // Knife-2 option C (tree 摘要落盘复用): the disk cache is keyed by
     // the canonical root and validated against the exact file set this
     // digest covers (sorted relative paths + mtime + size, stat-walked
     // above). A hit skips every content read and hash below. The cache
     // is best-effort: any failure here falls through to the plain
     // compute, and a failed compute never stores (see the store below).
-    const root_real: ?[]u8 = sio.cwd().realpathAlloc(allocator, root_dir) catch null;
-    defer if (root_real) |r| allocator.free(r);
-    const fingerprint = collectPackageTreeFingerprint(allocator, root_dir, entries.items) catch null;
-    defer if (fingerprint) |files| allocator.free(files);
     if (root_real) |real| {
         if (fingerprint) |files| {
             if (tree_digest_cache.treeDigestDiskLookup(allocator, tree_digest_cache.tree_digest_namespace_package, real, files)) |digest| {
+                if (precomputed_root) {
+                    memoStore(real, digest, tree_fingerprint.hashFiles(files));
+                }
                 return digest;
             }
         }
@@ -183,6 +346,7 @@ pub fn packageTreeHash(allocator: std.mem.Allocator, root_dir: []const u8) Resol
     if (root_real) |real| {
         if (fingerprint) |files| {
             tree_digest_cache.treeDigestDiskStore(allocator, tree_digest_cache.tree_digest_namespace_package, real, files, out);
+            if (precomputed_root) memoStore(real, out, tree_fingerprint.hashFiles(files));
         }
     }
     return out;

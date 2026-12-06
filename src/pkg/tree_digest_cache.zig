@@ -43,17 +43,14 @@
 const std = @import("std");
 const sio = @import("sio");
 const warm_cache_bypass = @import("warm_cache_bypass.zig");
+const tree_fingerprint = @import("tree_fingerprint.zig");
 
 /// One file of a tree fingerprint: root-relative path (the walker's
 /// spelling, borrowed from the caller's file list) + stat pair. The
 /// fingerprint is an identity check only, never digest input: lookup and
 /// store must use the same spelling, which they do because both come
 /// from the same collection function.
-pub const TreeDigestFileStat = struct {
-    path: []const u8,
-    mtime_ns: i128,
-    size: u64,
-};
+pub const TreeDigestFileStat = tree_fingerprint.FileStat;
 
 /// Separate namespaces per digest function (see header: exclusion sets
 /// differ, so values may differ on a general tree).
