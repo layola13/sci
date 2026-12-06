@@ -26,13 +26,26 @@ BASE_COMMIT=071cad1d
 git -C "$ROOT" show "$BASE_COMMIT:src/sa2/expand.zig" > "$OLD_SRC"
 zig build-exe "$OLD_SRC" -femit-bin="$OLD"
 
+# N1 hygiene: run_compare.py is taken from git (the tracked copy in THIS
+# repo), never from an external absolute path.  The materialized copy lives
+# at $OUT/run_compare.py; $OUT is <root>/experiments/sa2/out, the same depth
+# as the tracked experiments/sa2/compare location, so run_compare.py's own
+# ROOT/HERE.parents[2] resolution still finds the repo root.  The repo's
+# tracked experiments/sa2/compare directory is inserted too (repo-relative).
+COMPARE="$HERE/compare"
+RUN_COMPARE="$OUT/run_compare.py"
+git -C "$ROOT" show "HEAD:experiments/sa2/compare/run_compare.py" > "$RUN_COMPARE"
+
 native_rc() {
-    python3 - "$1" <<'PY'
+    python3 - "$1" "$RUN_COMPARE" "$COMPARE" <<'PY'
 import pathlib, shutil, sys
-sys.path.insert(0, "/home/ctyun/sa_all/asm-exp-work/sci/experiments/sa2/compare")
+sys.path.insert(0, sys.argv[3])
+sys.path.insert(0, str(pathlib.Path(sys.argv[2]).parent))
+import contextlib, io
 import run_compare as C
 env = C.env_for_sla()
-C.setup_home()
+with contextlib.redirect_stdout(io.StringIO()):
+    C.setup_home()
 src = pathlib.Path(sys.argv[1])
 dst = src.with_suffix(".build.sa")
 shutil.copy(src, dst)
@@ -204,8 +217,11 @@ mapfile -t corpus < <(
             -not -path "$HERE/compare/c10_method.sugar.sa2" \
             -not -path "$HERE/examples/trait/*" \
             -not -path "$HERE/out/*"
-        if [[ -d /home/ctyun/sa2-probe ]]; then
-            find /home/ctyun/sa2-probe -maxdepth 1 -type f -name '*.sa2'
+        # Optional extra probes; repo-relative (or SA2_PROBE_DIR), no
+        # hardcoded absolute path.  Unset on a fresh clone -> no-op.
+        PROBE_DIR="${SA2_PROBE_DIR:-$ROOT/sa2-probe}"
+        if [[ -d "$PROBE_DIR" ]]; then
+            find "$PROBE_DIR" -maxdepth 1 -type f -name '*.sa2'
         fi
     } | sort -u
 )
