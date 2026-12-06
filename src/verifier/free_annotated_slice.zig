@@ -111,8 +111,16 @@ pub fn buildVerifyChunks(
 /// loss zone only: many chunks AND small mean chunk size. Everywhere
 /// else the requested worker count stands. This can only ever downgrade
 /// to serial, never upgrade past the requested count.
-pub const adaptive_serial_min_chunks: usize = 256;
-pub const adaptive_serial_max_mean_chunk_inst: usize = 1024;
+// SEG-89 re-measurement on this box (ReleaseFast, isolated HOME, 8 CPUs,
+// verdict cache cleared): for 964_multipart_checksum (21 chunks, ~20
+// instructions/chunk) serial verify is ~6 ms vs ~26 ms parallel; for a
+// JSON sa_dom driver (173 chunks, ~22 instructions/chunk) serial is
+// ~55 ms vs ~107 ms parallel. The fixed per-chunk cost dominates even
+// with far fewer than 256 chunks. Lower the chunk-count gate to 8 and
+// use the measured loss-zone mean (<= 410). Large chunks stay on the
+// parallel path; this can only downgrade to serial, never upgrade.
+pub const adaptive_serial_min_chunks: usize = 8;
+pub const adaptive_serial_max_mean_chunk_inst: usize = 410;
 
 pub fn chooseVerifyWorkerCount(requested_jobs: ?usize, chunk_count: usize, total_instructions: usize) usize {
     if (chunk_count < 2) return 1;
