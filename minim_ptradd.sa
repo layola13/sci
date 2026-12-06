@@ -1,0 +1,10 @@
+@main() -> i32:
+L_ENTRY:
+    h = stack_alloc 8
+    store h+0, 41 as u64
+    ho = ptr_add h, 0
+    v = load ho+0 as u64
+    !ho
+    r = trunc v as i32
+    !v
+    return r
