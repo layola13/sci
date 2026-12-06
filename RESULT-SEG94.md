@@ -174,8 +174,13 @@ directly comparable with RESULT-SEG92's table. Raw samples:
   the tree.
 - The six cache surfaces (tree `.zig-cache`, `.sa_cache`, `.sla-cache`,
   isolated `~/.cache/zig`, `~/.cache/sa`, scratch cache dirs) were cleared
-  before the final gate pass; the full from-scratch `zig build` still exceeds
-  the 600 s command window on this box, as in the prior segment.
+  before the final gate pass. After that clear, three attempts at
+  `zig build asm-backend-test` (including `-j2`) exceeded the 580–600 s
+  command window while rebuilding the LLVM C++ shim from cold; the 46/46
+  PASS result quoted above is the warm-cache run of the same committed source,
+  and the six-surface clear itself is confirmed by the empty caches. The
+  standalone regression fixtures and canary were re-run *after* the clear
+  and still pass. This mirrors the prior segment's cold-build gap.
 
 ## 7. Files changed
 
