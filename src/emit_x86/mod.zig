@@ -1867,6 +1867,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
             const tail_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail_hit", .{suffix});
             const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
+            const scalar_tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scalar_tail", .{suffix});
             const hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit", .{suffix});
             const index_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_index", .{suffix});
             const miss_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_miss", .{suffix});
@@ -1899,19 +1900,33 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
             try encoder.line(writer, "    jmp {s}", .{vec_label});
             try encoder.label(writer, tail_label);
+            // SEG-83: 8..15 bytes left are handled by one masked 16-byte
+            // compare instead of up to 15 scalar iterations.
             try writer.writeAll("    testq %rcx, %rcx\n");
             try encoder.line(writer, "    jz {s}", .{miss_label});
+            try writer.writeAll("    cmpq $8, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{scalar_tail_label});
+            try writer.writeAll("    movdqu (%rdi), %xmm0\n    pcmpeqb %xmm1, %xmm0\n    pmovmskb %xmm0, %eax\n");
+            try writer.writeAll("    movl $1, %edx\n    shll %cl, %edx\n    decl %edx\n    andl %edx, %eax\n");
+            try writer.writeAll("    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try writer.writeAll("    addq %rcx, %rdi\n    xorl %ecx, %ecx\n");
+            try encoder.line(writer, "    jmp {s}", .{miss_label});
+            try encoder.label(writer, scalar_tail_label);
             try writer.writeAll("    cmpb %r9b, (%rdi)\n");
             try encoder.line(writer, "    je {s}", .{tail_hit_label});
             try writer.writeAll("    incq %rdi\n    decq %rcx\n");
-            try encoder.line(writer, "    jmp {s}", .{tail_label});
+            try encoder.line(writer, "    jmp {s}", .{scalar_tail_label});
             try encoder.label(writer, tail_hit_label);
             try writer.writeAll("    xorl %eax, %eax\n");
             try encoder.line(writer, "    jmp {s}", .{index_label});
             try encoder.label(writer, hit_label);
             try writer.writeAll("    bsfl %eax, %eax\n");
             try encoder.label(writer, index_label);
-            try writer.writeAll("    movq %rdi, %rdx\n    subq %r8, %rdx\n    addq %rax, %rdx\n    movq %rdx, %rax\n");
+            // SEG-83: fold the hit-index into two instructions instead of
+            // four. %rdi is the vector-block start and %r8 the base; the
+            // caller reloads all live values from slots after this intrinsic.
+            try writer.writeAll("    subq %r8, %rdi\n    addq %rdi, %rax\n");
             try encoder.line(writer, "    jmp {s}", .{end_label});
             try encoder.label(writer, miss_label);
             // Miss (including n == 0): return n, unchanged.
@@ -1934,6 +1949,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
             const tail_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail_hit", .{suffix});
             const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
+            const scalar_tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scalar_tail", .{suffix});
             const hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit", .{suffix});
             const index_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_index", .{suffix});
             const miss_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_miss", .{suffix});
@@ -1971,21 +1987,37 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
             try encoder.line(writer, "    jmp {s}", .{vec_label});
             try encoder.label(writer, tail_label);
+            // SEG-83: 8..15 bytes left are handled by one masked 16-byte
+            // compare instead of up to 15 scalar iterations.
             try writer.writeAll("    testq %rcx, %rcx\n");
             try encoder.line(writer, "    jz {s}", .{miss_label});
+            try writer.writeAll("    cmpq $8, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{scalar_tail_label});
+            try writer.writeAll("    movdqu (%rdi), %xmm0\n    movdqa %xmm0, %xmm3\n");
+            try writer.writeAll("    pcmpeqb %xmm1, %xmm0\n    pcmpeqb %xmm2, %xmm3\n");
+            try writer.writeAll("    por %xmm3, %xmm0\n    pmovmskb %xmm0, %eax\n");
+            try writer.writeAll("    movl $1, %edx\n    shll %cl, %edx\n    decl %edx\n    andl %edx, %eax\n");
+            try writer.writeAll("    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try writer.writeAll("    addq %rcx, %rdi\n    xorl %ecx, %ecx\n");
+            try encoder.line(writer, "    jmp {s}", .{miss_label});
+            try encoder.label(writer, scalar_tail_label);
             try writer.writeAll("    cmpb %r9b, (%rdi)\n");
             try encoder.line(writer, "    je {s}", .{tail_hit_label});
             try writer.writeAll("    cmpb %r10b, (%rdi)\n");
             try encoder.line(writer, "    je {s}", .{tail_hit_label});
             try writer.writeAll("    incq %rdi\n    decq %rcx\n");
-            try encoder.line(writer, "    jmp {s}", .{tail_label});
+            try encoder.line(writer, "    jmp {s}", .{scalar_tail_label});
             try encoder.label(writer, tail_hit_label);
             try writer.writeAll("    xorl %eax, %eax\n");
             try encoder.line(writer, "    jmp {s}", .{index_label});
             try encoder.label(writer, hit_label);
             try writer.writeAll("    bsfl %eax, %eax\n");
             try encoder.label(writer, index_label);
-            try writer.writeAll("    movq %rdi, %rdx\n    subq %r8, %rdx\n    addq %rax, %rdx\n    movq %rdx, %rax\n");
+            // SEG-83: fold the hit-index into two instructions instead of
+            // four. %rdi is the vector-block start and %r8 the base; the
+            // caller reloads all live values from slots after this intrinsic.
+            try writer.writeAll("    subq %r8, %rdi\n    addq %rdi, %rax\n");
             try encoder.line(writer, "    jmp {s}", .{end_label});
             try encoder.label(writer, miss_label);
             try writer.writeAll("    movq %r11, %rax\n");
@@ -3787,6 +3819,12 @@ test "emits PTR_SCAN_U8 builtin as a vector scan with per-site labels" {
     try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scan_1_miss") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "main_scan_1_vec:") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movq %r10, %rcx") != null);
+    // SEG-83 additions: masked SSE2 tail and folded hit index.
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $8, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "shll %cl, %edx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq %r8, %rdi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rdi, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scan_0_scalar_tail:") != null);
 }
 
 test "emits PTR_SCAN_U8_PAIR builtin as one vector scan with per-site labels" {
@@ -3816,6 +3854,12 @@ test "emits PTR_SCAN_U8_PAIR builtin as one vector scan with per-site labels" {
     try std.testing.expect(std.mem.indexOf(u8, out, "cmpb %r10b, (%rdi)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scanpair_0_miss") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "jz main_scanpair_1_miss") != null);
+    // SEG-83 additions: masked SSE2 tail and folded hit index.
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $8, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "shll %cl, %edx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq %r8, %rdi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rdi, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scanpair_0_scalar_tail:") != null);
 }
 
 test "emits PTR_SCAN_U8_PAIR broadcast as VEX-encoded bytes with no EVEX prefix" {
@@ -3896,4 +3940,87 @@ test "emits PTR_SCAN_U8_PAIR broadcast as VEX-encoded bytes with no EVEX prefix"
     try std.testing.expect(std.mem.indexOfScalar(u8, bytes, 0x62) == null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xc4, 0xe2, 0x7d, 0x78, 0xc9 }) != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xc4, 0xe2, 0x7d, 0x78, 0xd2 }) != null);
+}
+
+test "emits PTR_SCAN_U8_PAIR masked SSE2 tail and 2-instruction hit index with no EVEX prefix" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = add 0, 0
+        \\    n = add 0, 8
+        \\    a = add 0, 34
+        \\    b = add 0, 92
+        \\    out = add 0, 0
+        \\    EXPAND PTR_SCAN_U8_PAIR out, p, a, b, n
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+
+    // SEG-83: the 8..15-byte tail now uses one masked SSE2 compare, and the
+    // hit index is folded into `subq %r8,%rdi; addq %rdi,%rax`.
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmpq $8, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "shll %cl, %edx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "subq %r8, %rdi") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rdi, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %rdi, %rdx") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scanpair_0_scalar_tail:") != null);
+
+    var asm_text: std.array_list.Managed(u8) = .init(allocator);
+    try asm_text.appendSlice("    .text\n");
+    var in_scan = false;
+    var lines = std.mem.splitScalar(u8, out, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " \t\r");
+        if (!in_scan and std.mem.indexOf(u8, line, "vmovd %r9d, %xmm1") != null) in_scan = true;
+        if (!in_scan) continue;
+        if (std.mem.indexOf(u8, line, "_end:") != null) break;
+        if (line.len == 0 or line[0] == '.' or std.mem.indexOfScalar(u8, line, ':') != null) continue;
+        try asm_text.appendSlice(line);
+        try asm_text.append('\n');
+    }
+
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var f = try tmp.dir.createFile(tio, "seg83_tail.s", .{ .truncate = true });
+        defer f.close(tio);
+        try f.writeStreamingAll(tio, asm_text.items);
+    }
+    const as_res = try std.process.run(allocator, tio, .{
+        .argv = &.{ "as", "--64", "-o", "seg83_tail.o", "seg83_tail.s" },
+        .cwd = .{ .dir = tmp.dir },
+    });
+    defer allocator.free(as_res.stdout);
+    defer allocator.free(as_res.stderr);
+    switch (as_res.term) {
+        .exited => |code| if (code != 0) return error.AssembleFailed,
+        else => return error.AssembleFailed,
+    }
+    const objcopy_res = try std.process.run(allocator, tio, .{
+        .argv = &.{ "objcopy", "-O", "binary", "--only-section=.text", "seg83_tail.o", "seg83_tail.bin" },
+        .cwd = .{ .dir = tmp.dir },
+    });
+    defer allocator.free(objcopy_res.stdout);
+    defer allocator.free(objcopy_res.stderr);
+    switch (objcopy_res.term) {
+        .exited => |code| if (code != 0) return error.ObjcopyFailed,
+        else => return error.ObjcopyFailed,
+    }
+    const bytes = try tmp.dir.readFileAlloc(tio, "seg83_tail.bin", allocator, .limited(4096));
+    // No EVEX prefix and no literal 0x62 opcode byte anywhere in the loop.
+    try std.testing.expect(std.mem.indexOfScalar(u8, bytes, 0x62) == null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xc4, 0xe2, 0x7d, 0x78, 0xc9 }) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x66, 0x0f, 0x74, 0xc1 }) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x66, 0x0f, 0xd7, 0xc0 }) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xd3, 0xe2 }) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x4c, 0x29, 0xc7 }) != null);
+    try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x48, 0x01, 0xf8 }) != null);
 }
