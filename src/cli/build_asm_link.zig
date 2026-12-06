@@ -346,27 +346,36 @@ pub fn linkAsmExe(
     selected: AsmDriver,
     stderr: anytype,
 ) !bool {
+    // The link stage allocates argv strings, env lookups, libgcc paths and
+    // child stdout/stderr buffers that are only needed until the linker
+    // returns. Keep them in one arena: the CLI's DebugAllocator would
+    // otherwise report every one of them as a leak at process exit, and
+    // symbolize each report's stack through DWARF (~0.2 s per report).
+    var link_arena = std.heap.ArenaAllocator.init(allocator);
+    defer link_arena.deinit();
+    const la = link_arena.allocator();
+
     const entry_s = if (selected == .zigcc)
-        try zigccStubPath(allocator, out_path, "entry_stub.s")
+        try zigccStubPath(la, out_path, "entry_stub.s")
     else
-        try stubPath(allocator, out_path, "entry_stub.s");
-    defer allocator.free(entry_s);
-    const entry_src = try externalStub(allocator, "entry", entry_stub);
-    defer allocator.free(entry_src);
+        try stubPath(la, out_path, "entry_stub.s");
+    defer la.free(entry_s);
+    const entry_src = try externalStub(la, "entry", entry_stub);
+    defer la.free(entry_src);
     try writeStub(entry_s, entry_src);
 
     const runtime_s = if (selected == .zigcc)
-        try zigccStubPath(allocator, out_path, "sa_std_runtime.s")
+        try zigccStubPath(la, out_path, "sa_std_runtime.s")
     else
-        try stubPath(allocator, out_path, "sa_std_runtime.s");
-    defer allocator.free(runtime_s);
-    const runtime_src = try externalStub(allocator, "runtime", runtime_stub);
-    defer allocator.free(runtime_src);
+        try stubPath(la, out_path, "sa_std_runtime.s");
+    defer la.free(runtime_s);
+    const runtime_src = try externalStub(la, "runtime", runtime_stub);
+    defer la.free(runtime_src);
     try writeStub(runtime_s, runtime_src);
 
     return switch (selected) {
-        .system => try linkSystem(allocator, asm_path, out_path, entry_s, runtime_s, stderr),
-        .zigcc => try linkZigcc(allocator, asm_path, out_path, entry_s, runtime_s, stderr),
+        .system => try linkSystem(la, asm_path, out_path, entry_s, runtime_s, stderr),
+        .zigcc => try linkZigcc(la, asm_path, out_path, entry_s, runtime_s, stderr),
     };
 }
 
