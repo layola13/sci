@@ -473,8 +473,9 @@ fn returnOperandIdent(t: []const u8) ?[]const u8 {
 /// N3 `@sa:` boundary. `@sa:` content is verbatim raw SA, never re-parsed;
 /// phase-2 scope tracking does not enter it. Names bound inside `@sa:` are
 /// NOT scope-tracked. Returns true when a raw `name = ...` inside `@sa:`
-/// re-binds a name currently scope-tracked in an enclosing scope, which would
-/// silently shadow it and cannot be kept auto-`!`-consistent. Conservative:
+/// re-binds a name currently scope-tracked AND release-eligible (auto-`!`,
+/// alloc/call RHS) in an enclosing scope, which would silently shadow it and
+/// cannot be kept auto-`!`-consistent. Conservative:
 /// not flagged when the outer name is `!`-consumed, or the inner name is
 /// `!`-released / `transfer`-red inside the block. No output change. (R-2.)
 fn saBlockShadowsTrackedName(state: *const EmitState, content: []const u8) bool {
@@ -487,7 +488,8 @@ fn saBlockShadowsTrackedName(state: *const EmitState, content: []const u8) bool 
         if (inNames(state.consumed.items, nm)) continue;
         if (saBlockReleases(content, nm)) continue;
         for (state.scopes.items) |scope| {
-            if (inNames(scope.decls.items, nm)) return true;
+            // only names phase-2 would auto-`!` (release-eligible) are broken by shadowing
+            if (inNames(scope.eligible.items, nm)) return true;
         }
     }
     return false;
@@ -6630,8 +6632,9 @@ fn emitNodes(
                 // currently scope-tracked OUTSIDE the block, inside raw SA,
                 // silently shadows it and cannot be kept auto-`!`-consistent
                 // -> loud named `SaBlockNameNotTracked`. No semantic change:
-                // emitted bytes unchanged; not fired when the outer name is
-                // `!`-consumed, or the inner name is released inside the block.
+                // emitted bytes unchanged; only fired for outer names that are
+                // release-eligible (auto-`!`); not fired when the outer name
+                // is `!`-consumed, or the inner name is released inside.
                 if (saBlockShadowsTrackedName(state, content))
                     return fail(ctx, sa_blk.line, saBlockNameNotTrackedMessage(), error.SaBlockNameNotTracked);
                 try out.appendSlice(content);

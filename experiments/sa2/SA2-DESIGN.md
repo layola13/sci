@@ -2005,13 +2005,15 @@ zig build test` 通过数只增不减、失败数持平（其他子系统既有�
 phase-2 对块外声明的名字工作。`@sa:` 内容**逐字节**保留。
 
 **具名拒绝（N3，不改语义）**：`@sa:` 块**内**用裸 `name = ...` 重新绑定一个
-**当前已在外层 scope-tracked 的名字**（且外层名字未被 `!`-consumed，且块内
-未对该名字 `!`-release / `transfer`）会静默 shadow、无法保持 auto-`!`
-一致——以具名 `SaBlockNameNotTracked`（rc=1 + 源行号）响亮拒绝，而不是
-发出会被 `sa check` 判 `RegisterRedefinition` 的 SA。**不**因此改变任何
-当前可展开且 `sa check` 通过的程序的字节：块内容逐字节；改用不同内名，
-或 `!name` 释放外层，或 `!name` 释放内层即可。（诊断名 R-2 `@sa:`
-boundary；`@sa:` 的 `EmptySaBlock` / `SaBlockNotStatement` 见 §100。）
+**当前已在外层 scope-tracked 且 release-eligible（auto-`!`：alloc/call RHS）
+的名字**（且外层名字未被 `!`-consumed，且块内未对该名字 `!`-release /
+`transfer`）会静默 shadow、无法保持 auto-`!` 一致——以具名
+`SaBlockNameNotTracked`（rc=1 + 源行号）响亮拒绝，而不是发出会被 `sa check`
+判 `RegisterRedefinition` 的 SA。**不**因此改变任何当前可展开且 `sa check`
+通过的程序的字节：块内容逐字节；改用不同内名，或 `!name` 释放外层，或
+`!name` 释放内层即可；对非 release-eligible 的同名（如 `x = 1` 后块内
+`x = 2`）不触发。（诊断名 R-2 `@sa:` boundary；`@sa:` 的 `EmptySaBlock` /
+`SaBlockNotStatement` 见 §100。）
 
 ## 98. 缩进规范化：先核 SA 对前导空白的容忍度
 
