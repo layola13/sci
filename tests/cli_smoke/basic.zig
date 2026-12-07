@@ -17,6 +17,83 @@ const cachedFunctionObjectMtimes = helpers.cachedFunctionObjectMtimes;
 const cachedFunctionManifestCount = helpers.cachedFunctionManifestCount;
 const runCommandAnyExit = helpers.runCommandAnyExit;
 
+test "cli check and build accept .sa2 sources; expander rejects named boundary" {
+    var original_cwd = try sio.cwd().openDir(".", .{});
+    defer original_cwd.close();
+    var tmp = std.testing.tmpDir(.{ .iterate = true });
+    defer tmp.cleanup();
+
+    try std.process.setCurrentDir(std.testing.io, tmp.dir);
+    defer original_cwd.setAsCwd() catch {};
+
+    const source =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    return 0
+    ;
+    try writeSource(tmp.dir, "minim.sa2", source);
+
+    {
+        var stdout_buffer = std.array_list.Managed(u8).init(std.testing.allocator);
+        defer stdout_buffer.deinit();
+        var stderr_buffer = std.array_list.Managed(u8).init(std.testing.allocator);
+        defer stderr_buffer.deinit();
+        const check_argv = [_][]const u8{ "sa", "check", "minim.sa2" };
+        const code = try saasm.cli.executeWithWriters(
+            std.testing.allocator,
+            check_argv[0..],
+            sio.managedWriter(&stdout_buffer),
+            sio.managedWriter(&stderr_buffer),
+        );
+        try std.testing.expectEqual(@as(u8, 0), code);
+        try std.testing.expect(std.mem.indexOf(u8, stdout_buffer.items, "check ok") != null);
+    }
+
+    {
+        var stdout_buffer = std.array_list.Managed(u8).init(std.testing.allocator);
+        defer stdout_buffer.deinit();
+        var stderr_buffer = std.array_list.Managed(u8).init(std.testing.allocator);
+        defer stderr_buffer.deinit();
+        const build_argv = [_][]const u8{ "sa", "build", "minim.sa2", "-o", "minim-bin" };
+        const code = try saasm.cli.executeWithWriters(
+            std.testing.allocator,
+            build_argv[0..],
+            sio.managedWriter(&stdout_buffer),
+            sio.managedWriter(&stderr_buffer),
+        );
+        if (code != 0) {
+            std.debug.print("sa build stderr:\n{s}\n", .{stderr_buffer.items});
+        }
+        try std.testing.expectEqual(@as(u8, 0), code);
+        var exe = try tmp.dir.openFile(std.testing.io, "minim-bin", .{});
+        exe.close(std.testing.io);
+    }
+
+    try writeSource(tmp.dir, "neg.sa2",
+        \\@main() -> Result(i64):
+        \\L_ENTRY:
+        \\    return Ok(1)
+    );
+
+    {
+        var stdout_buffer = std.array_list.Managed(u8).init(std.testing.allocator);
+        defer stdout_buffer.deinit();
+        var stderr_buffer = std.array_list.Managed(u8).init(std.testing.allocator);
+        defer stderr_buffer.deinit();
+        const negative_argv = [_][]const u8{ "sa", "check", "neg.sa2" };
+        const code = try saasm.cli.executeWithWriters(
+            std.testing.allocator,
+            negative_argv[0..],
+            sio.managedWriter(&stdout_buffer),
+            sio.managedWriter(&stderr_buffer),
+        );
+        try std.testing.expectEqual(@as(u8, 1), code);
+        try std.testing.expect(std.mem.indexOf(u8, stderr_buffer.items, "ResultReturnNotPayload") != null);
+        try std.testing.expect(std.mem.indexOf(u8, stderr_buffer.items, "name 'Ok'") != null);
+        try std.testing.expect(std.mem.indexOf(u8, stderr_buffer.items, "line ") != null);
+    }
+}
+
 test "cli run/build-exe/build-wasm produce real artifacts" {
     const source =
         \\#loc "hello.rs":10:4

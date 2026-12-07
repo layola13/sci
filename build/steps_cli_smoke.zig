@@ -26,6 +26,7 @@ pub fn buildCliSmokeTests(ctx: *BuildCtx) void {
     const cli_smoke = b.addTest(.{
         .root_module = cli_smoke_module,
         .filters = &.{
+            "cli check and build accept .sa2 sources; expander rejects named boundary",
             "bc2sa translates real llvm bitcode",
             "bc2sa translates clang cmake bitcode demo",
             "bc2sa translates sqlite3 api probe bitcode",

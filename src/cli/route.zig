@@ -4,6 +4,7 @@ const CompileOptions = @import("types.zig").CompileOptions;
 const DiagnosticsMode = @import("types.zig").DiagnosticsMode;
 const Command = @import("types.zig").Command;
 const LanguageRoute = @import("types.zig").LanguageRoute;
+const ExecuteOptions = @import("types.zig").ExecuteOptions;
 const isHelpFlag = @import("help.zig").isHelpFlag;
 const buildPluginRuntimeAuthorization = @import("plugin_cmd.zig").buildPluginRuntimeAuthorization;
 const pkg_workspace = @import("../pkg/workspace.zig");
@@ -14,6 +15,137 @@ const projectPathExists = @import("cache.zig").projectPathExists;
 const commandName = @import("help.zig").commandName;
 const stageTimingEnabled = @import("compile.zig").stageTimingEnabled;
 const elapsedNs = @import("compile.zig").elapsedNs;
+const sa2_expand = @import("../sa2/expand.zig");
+
+pub const sa2_extension = ".sa2";
+
+const max_sa2_source_bytes: usize = 64 * 1024 * 1024;
+
+fn printSa2Error(stderr: anytype, comptime fmt: []const u8, args: anytype) void {
+    stderr.print(fmt, args) catch {};
+}
+
+fn makeTempSaPath(allocator: std.mem.Allocator, source_path: []const u8) ![]u8 {
+    var random_bytes: [12]u8 = undefined;
+    sio.io().random(&random_bytes);
+    const random_hex = std.fmt.bytesToHex(random_bytes, .lower);
+    const source_dir = std.fs.path.dirname(source_path) orelse ".";
+    const source_base = std.fs.path.basename(source_path);
+    const temp_base = try std.fmt.allocPrint(allocator, ".{s}.{s}.sa2-expanded.sa", .{ source_base, random_hex });
+    defer allocator.free(temp_base);
+    return try std.fs.path.join(allocator, &.{ source_dir, temp_base });
+}
+
+fn expandSa2ToTempSa(allocator: std.mem.Allocator, source_path: []const u8, stderr: anytype) ![]u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    const source = sio.cwd().readFileAlloc(a, source_path, max_sa2_source_bytes) catch |err| {
+        printSa2Error(stderr, "error: read {s}: {s}\n", .{ source_path, @errorName(err) });
+        return err;
+    };
+
+    const sai_sources = sa2_expand.collectSaiSources(a, source_path, source) catch |err| {
+        printSa2Error(stderr, "error: resolve imports for {s}: {s}\n", .{ source_path, @errorName(err) });
+        return err;
+    };
+
+    var diag = sa2_expand.Diag{};
+    const expansion = sa2_expand.expandSourceWithImports(a, source, &diag, .{ .sai = sai_sources }) catch |err| {
+        if (diag.msg.len != 0) {
+            if (diag.name().len != 0) {
+                printSa2Error(stderr, "error: line {d}: {s}: name '{s}' ({s})\n", .{ diag.line_no, diag.msg, diag.name(), @errorName(err) });
+            } else {
+                printSa2Error(stderr, "error: line {d}: {s} ({s})\n", .{ diag.line_no, diag.msg, @errorName(err) });
+            }
+        } else {
+            printSa2Error(stderr, "error: {s}: {s}\n", .{ source_path, @errorName(err) });
+        }
+        return err;
+    };
+
+    const generated_path = try makeTempSaPath(allocator, source_path);
+    errdefer allocator.free(generated_path);
+
+    var output = sio.cwd().createFile(generated_path, .{ .truncate = true, .exclusive = true }) catch |err| {
+        printSa2Error(stderr, "error: write {s}: {s}\n", .{ generated_path, @errorName(err) });
+        return err;
+    };
+    output.writeAll(expansion.text) catch |err| {
+        output.close();
+        sio.cwd().deleteFile(generated_path) catch {};
+        printSa2Error(stderr, "error: write {s}: {s}\n", .{ generated_path, @errorName(err) });
+        return err;
+    };
+    output.close();
+    return generated_path;
+}
+
+fn hasShortOutputFlag(args: []const []const u8) bool {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "-o")) return true;
+        if (std.mem.eql(u8, arg, "--target") and i + 1 < args.len) i += 1;
+    }
+    return false;
+}
+
+fn targetTripleOption(args: []const []const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (std.mem.eql(u8, arg, "--target") and i + 1 < args.len) return args[i + 1];
+        if (std.mem.startsWith(u8, arg, "--target=")) return arg["--target=".len..];
+    }
+    return null;
+}
+
+fn deriveOutputPathOwned(allocator: std.mem.Allocator, source_path: []const u8, suffix: []const u8) ![]u8 {
+    const source_stem = @import("test_cmd.zig").sourceStem;
+    const source_dir = std.fs.path.dirname(source_path);
+    const stem = source_stem(source_path);
+    const file_name = try std.fmt.allocPrint(allocator, "{s}{s}", .{ stem, suffix });
+    defer allocator.free(file_name);
+    if (source_dir) |parent| return try std.fs.path.join(allocator, &.{ parent, file_name });
+    return try allocator.dupe(u8, file_name);
+}
+
+fn routeSa2Expansion(
+    allocator: std.mem.Allocator,
+    verb: Command,
+    argv: []const []const u8,
+    source_index: usize,
+    source_path: []const u8,
+    stdout: anytype,
+    stderr: anytype,
+    exec_options: ExecuteOptions,
+) !u8 {
+    const generated_path = expandSa2ToTempSa(allocator, source_path, stderr) catch return 1;
+    defer allocator.free(generated_path);
+    defer sio.cwd().deleteFile(generated_path) catch {};
+
+    const want_extra_output = verb == .build and !hasShortOutputFlag(argv);
+    const output_path: ?[]u8 = if (want_extra_output) blk: {
+        const executable_suffix_for_triple = @import("build_js.zig").executableSuffixForTriple;
+        break :blk try deriveOutputPathOwned(allocator, source_path, executable_suffix_for_triple(targetTripleOption(argv)));
+    } else null;
+    defer if (output_path) |p| allocator.free(p);
+
+    const extra_args: usize = if (want_extra_output) 2 else 0;
+    const new_argv = try allocator.alloc([]const u8, argv.len + extra_args);
+    defer allocator.free(new_argv);
+    for (argv, 0..) |arg, idx| {
+        new_argv[idx] = if (idx == source_index) generated_path else arg;
+    }
+    if (want_extra_output) {
+        new_argv[argv.len] = "-o";
+        new_argv[argv.len + 1] = output_path.?;
+    }
+
+    return try @import("dispatch.zig").executeWithWritersAndOptionsImpl(allocator, new_argv, stdout, stderr, exec_options);
+}
 
 /// Host-to-frontend cache bypass (DEF-BUILDEXE-NOINCREMENTAL): the
 /// host build cache is disabled with `--no-incremental` and the
@@ -325,6 +457,7 @@ pub fn routeLanguageFrontend(
     argv: []const []const u8,
     stdout: anytype,
     stderr: anytype,
+    exec_options: ExecuteOptions,
 ) !?LanguageRoute {
     const terminal = switch (verb) {
         .check, .test_cmd => true,
@@ -357,6 +490,16 @@ pub fn routeLanguageFrontend(
     const source_path = argv[source_index];
     const ext = std.fs.path.extension(source_path);
 
+    if (candidate_count > 1) {
+        try stderr.print("error[SA-LANGUAGE-FRONTEND]: multiple language source files are not supported in one invocation yet\n", .{});
+        return .{ .handled = 1 };
+    }
+
+    if (std.mem.eql(u8, ext, sa2_extension) and (verb == .check or verb == .build)) {
+        const code = try routeSa2Expansion(allocator, verb, argv, source_index, source_path, stdout, stderr, exec_options);
+        return .{ .handled = code };
+    }
+
     var plugin_auth = try buildPluginRuntimeAuthorization(allocator, argv);
     defer plugin_auth.deinit(allocator);
     var plugin_runtime = try plugins.Runtime.initFromEnvWithAuthorization(allocator, plugin_auth.input);
@@ -378,10 +521,6 @@ pub fn routeLanguageFrontend(
         try stderr.print("error[SA-LANGUAGE-FRONTEND]: no installed language frontend owns {s} files; install a language frontend plugin for {s} sources (dev mode: SA_PLUGIN_DEV=1) or pass a .sa source\n", .{ ext, ext });
         return .{ .handled = 1 };
     };
-    if (candidate_count > 1) {
-        try stderr.print("error[SA-LANGUAGE-FRONTEND]: multiple language source files are not supported in one invocation yet\n", .{});
-        return .{ .handled = 1 };
-    }
 
     const json_mode = hasJsonFlag(argv);
     if (terminal) {

@@ -10037,6 +10037,19 @@ test "segment32: block content gets no phase-2 auto-! tracking" {
 // shadows it -> loud named `SaBlockNameNotTracked`. No semantic change;
 // verbatim bytes unchanged; not fired when outer name `!`-consumed or inner
 // name `!`-released inside. (R-2.)
+test "N3 on-disk heredoc negative corpus" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = "src/sa2/test_corpus/n3";
+
+    var buf: [256]u8 = undefined;
+
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/empty_sa_block.sa2", .{root}), error.EmptySaBlock, "");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/sa_block_not_statement.sa2", .{root}), error.SaBlockNotStatement, "");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/sa_block_name_not_tracked.sa2", .{root}), error.SaBlockNameNotTracked, "");
+}
+
 test "N3: name bound inside @sa: is not scope-tracked (shadow) -> named" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -11304,6 +11317,37 @@ test "segment40: mismatched Ok payload is a loud named boundary" {
     try expectResultErr(arena.allocator(),
         "@main() -> Result(i64):\nL_ENTRY:\n    r = Ok(5 as ptr)\n    return r\n",
         error.ResultPayloadTypeMismatch, "Ok");
+}
+
+fn expectDiskNamedErr(a: std.mem.Allocator, rel_path: []const u8, err: anyerror, name: []const u8) !void {
+    const source = try readFile(a, rel_path);
+    var diag = Diag{};
+    _ = expandSource(a, source, &diag) catch |e| {
+        try std.testing.expectEqual(err, e);
+        try std.testing.expectEqualStrings(name, diag.name());
+        try std.testing.expect(diag.line_no > 0);
+        try std.testing.expect(diag.msg.len != 0);
+        return;
+    };
+    return error.TestExpectedError;
+}
+
+test "N2a on-disk heredoc negative corpus" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const root = "src/sa2/test_corpus/n2a";
+
+    var buf: [256]u8 = undefined;
+
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/return_ok.sa2", .{root}), error.ResultReturnNotPayload, "Ok");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/return_err.sa2", .{root}), error.ResultReturnNotPayload, "Err");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/return_result_ok.sa2", .{root}), error.ResultReturnNotPayload, "Ok");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/return_result_err.sa2", .{root}), error.ResultReturnNotPayload, "Err");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/return_result_record.sa2", .{root}), error.ResultReturnNotPayload, "r");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/question_outside_result_fn.sa2", .{root}), error.QuestionOutsideResultFn, "x");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/question_subject_not_result.sa2", .{root}), error.QuestionSubjectNotResult, "n");
+    try expectDiskNamedErr(a, try std.fmt.bufPrint(&buf, "{s}/result_payload_type_mismatch.sa2", .{root}), error.ResultPayloadTypeMismatch, "Ok");
 }
 
 // N2(a): payload-return semantic is unchanged; `return Ok(...)`, `return

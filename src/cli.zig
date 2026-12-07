@@ -91,7 +91,7 @@ pub fn executeWithWritersAndOptions(
                     },
                 }
             }
-            if (try routeLanguageFrontend(allocator, verb, argv, stdout, stderr)) |route| {
+            if (try routeLanguageFrontend(allocator, verb, argv, stdout, stderr, exec_options)) |route| {
                 switch (route) {
                     .handled => |code| return code,
                     .rewritten => |new_argv| {

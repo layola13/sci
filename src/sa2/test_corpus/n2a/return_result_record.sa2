@@ -1,0 +1,4 @@
+@main() -> Result(i64):
+L_ENTRY:
+    r = Ok(1)
+    return r
