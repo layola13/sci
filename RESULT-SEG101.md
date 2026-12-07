@@ -130,8 +130,8 @@ sha256 for both drivers:
 
 | artifact | sha256 |
 |---|---|
-| hello executable (10 reps, stock + slim) | `6a18fd32c5110f53bb851be0e2ff44ca9ba88c1a7f717b5b19b0b5ff4150a714` |
-| 964 executable (10 reps, stock + slim) | `18b3d227d3240472d576b390cb2137ec8e1af6c0b7ca4226123ff4a97a3eaeae` |
+| hello executable (20 reps: 10 stock + 10 slim, cold + hot) | `6a18fd32c5110f53bb851be0e2ff44ca9ba88c1a7f717b5b19b0b5ff4150a714` |
+| 964 executable (20 reps: 10 stock + 10 slim, cold + hot) | `18b3d227d3240472d576b390cb2137ec8e1af6c0b7ca4226123ff4a97a3eaeae` |
 
 Additional targeted asm-route checks, stock vs slim: plain `build-asm`
 source output `97a5bba63b968d47581c415f285731b061150dffd5fa25f14bbcf503009e4d42`,
