@@ -277,9 +277,10 @@ pub fn printCommandHelp(writer: anytype, cmd: Command, args: []const []const u8)
             try writer.writeAll("Options:\n");
             try writer.writeAll("  -o <path>                      Output assembly path (default: <input>.s)\n");
             try writer.writeAll("  --lib                          Omit the _start stub (module object for multi-file linking)\n");
-            try writer.writeAll("  --asm-driver=system|zigcc      Assemble + link the emitted .s into -o (default: emit .s only)\n");
+            try writer.writeAll("  --asm-driver=system|zigcc|lld  Assemble + link the emitted .s into -o (default: emit .s only)\n");
             try writer.writeAll("                                 system = as --64 + ld -static (existing link model);\n");
-            try writer.writeAll("                                 zigcc  = zig cc assembles and links in one invocation\n");
+            try writer.writeAll("                                 zigcc  = zig cc assembles and links in one invocation;\n");
+            try writer.writeAll("                                 lld    = as --64 assembles, then ld.lld links directly\n");
             try writer.writeAll("  --asm-opt=off|roundtrip|basic  Peephole passes: off (byte-identical), roundtrip (default), basic (full CB 57 set)\n");
             try writer.writeAll("  -h, --help                     Show this help message\n");
         },

@@ -10,11 +10,16 @@ const driver = @import("../driver/zigcc.zig");
 /// archive, -lc and libgcc. `zigcc` feeds the emitted `.s` straight to
 /// `zig cc` (one invocation assembles and links), with argv built by
 /// src/driver/zigcc.zig:argvForAsmExe and executed by driver.runProcess.
-pub const AsmDriver = enum { system, zigcc };
+/// `lld` assembles the same three `.s` inputs with `as --64` and links the
+/// objects with `zig ld.lld`, using the exact linker flags the cc driver
+/// passes internally; it keeps the same inputs and archive but avoids the
+/// `zig cc` driver startup. The zigcc path remains available.
+pub const AsmDriver = enum { system, zigcc, lld };
 
 pub fn parseAsmDriver(value: []const u8) !AsmDriver {
     if (std.mem.eql(u8, value, "system")) return .system;
     if (std.mem.eql(u8, value, "zigcc")) return .zigcc;
+    if (std.mem.eql(u8, value, "lld")) return .lld;
     return error.InvalidAsmDriver;
 }
 
@@ -22,6 +27,7 @@ pub fn asmDriverName(value: AsmDriver) []const u8 {
     return switch (value) {
         .system => "system",
         .zigcc => "zigcc",
+        .lld => "lld",
     };
 }
 
@@ -376,6 +382,7 @@ pub fn linkAsmExe(
     return switch (selected) {
         .system => try linkSystem(la, asm_path, out_path, entry_s, runtime_s, stderr),
         .zigcc => try linkZigcc(la, asm_path, out_path, entry_s, runtime_s, stderr),
+        .lld => try linkLld(la, asm_path, out_path, entry_s, runtime_s, stderr),
     };
 }
 
@@ -452,14 +459,60 @@ fn linkZigcc(
     return true;
 }
 
-test "asm driver parsing accepts both modes and rejects everything else" {
+/// Direct link path: assemble the same three sources with `as --64` (the
+/// system driver's assembler) and invoke `zig ld.lld` with the flags the
+/// `zig cc` driver hands to its bundled LLD. No `zig cc` driver is started.
+fn linkLld(
+    allocator: std.mem.Allocator,
+    asm_path: []const u8,
+    out_path: []const u8,
+    entry_s: []const u8,
+    runtime_s: []const u8,
+    stderr: anytype,
+) !bool {
+    const as = envOr(allocator, "AS_BIN", "as");
+    const asm_o = try std.fmt.allocPrint(allocator, "{s}.o", .{asm_path});
+    defer allocator.free(asm_o);
+    const entry_o = try std.fmt.allocPrint(allocator, "{s}.o", .{entry_s});
+    defer allocator.free(entry_o);
+    const runtime_o = try std.fmt.allocPrint(allocator, "{s}.o", .{runtime_s});
+    defer allocator.free(runtime_o);
+
+    if (!try assemble(allocator, as, asm_path, asm_o, stderr)) return false;
+    if (!try assemble(allocator, as, entry_s, entry_o, stderr)) return false;
+    if (!try assemble(allocator, as, runtime_s, runtime_o, stderr)) return false;
+
+    var inputs = std.array_list.Managed([]const u8).init(allocator);
+    defer inputs.deinit();
+    try inputs.append(asm_o);
+    try inputs.append(entry_o);
+    try inputs.append(runtime_o);
+    const archive = envOr(allocator, "SA_ASM_STD_ARCHIVE", "");
+    if (archive.len > 0) try inputs.append(archive);
+
+    var argv = try driver.argvForLldExe(allocator, inputs.items, out_path);
+    defer argv.deinit();
+    const result = driver.runProcess(allocator, argv.slice()) catch |err| {
+        try stderr.print("error[asm-link]: cannot launch ld.lld: {s}\n", .{@errorName(err)});
+        return false;
+    };
+    if (!childOk(result)) {
+        try reportChildFailure(stderr, "ld.lld", argv.slice(), result);
+        return false;
+    }
+    return true;
+}
+
+test "asm driver parsing accepts all three modes and rejects everything else" {
     try std.testing.expectEqual(AsmDriver.system, try parseAsmDriver("system"));
     try std.testing.expectEqual(AsmDriver.zigcc, try parseAsmDriver("zigcc"));
+    try std.testing.expectEqual(AsmDriver.lld, try parseAsmDriver("lld"));
     try std.testing.expectError(error.InvalidAsmDriver, parseAsmDriver(""));
     try std.testing.expectError(error.InvalidAsmDriver, parseAsmDriver("SYSTEM"));
     try std.testing.expectError(error.InvalidAsmDriver, parseAsmDriver("ld"));
     try std.testing.expectEqualStrings("system", asmDriverName(.system));
     try std.testing.expectEqualStrings("zigcc", asmDriverName(.zigcc));
+    try std.testing.expectEqualStrings("lld", asmDriverName(.lld));
 }
 
 test "zigcc argv reuses the zig cc driver and keeps .s inputs in order" {
@@ -481,6 +534,41 @@ test "zigcc argv reuses the zig cc driver and keeps .s inputs in order" {
     try std.testing.expectEqualStrings("lib.a", slice[8]);
     try std.testing.expectEqualStrings("-o", slice[9]);
     try std.testing.expectEqualStrings("prog.exe", slice[10]);
+}
+
+test "ld.lld argv mirrors the zig cc linker flags and keeps object order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inputs = [_][]const u8{ "prog.s.o", "entry.s.o", "runtime.s.o", "lib.a" };
+    var argv = try driver.argvForLldExe(a, &inputs, "prog.exe");
+    defer argv.deinit();
+    const s = argv.slice();
+    try std.testing.expectEqualStrings("ld.lld", s[1]);
+    try std.testing.expectEqualStrings("--error-limit=0", s[2]);
+    try std.testing.expectEqualStrings("-mllvm", s[3]);
+    try std.testing.expectEqualStrings("-float-abi=hard", s[4]);
+    try std.testing.expectEqualStrings("--entry", s[5]);
+    try std.testing.expectEqualStrings("_start", s[6]);
+    try std.testing.expectEqualStrings("-z", s[7]);
+    try std.testing.expectEqualStrings("stack-size=16777216", s[8]);
+    try std.testing.expectEqualStrings("--build-id=none", s[9]);
+    try std.testing.expectEqualStrings("--image-base=16777216", s[10]);
+    try std.testing.expectEqualStrings("--eh-frame-hdr", s[11]);
+    try std.testing.expectEqualStrings("-znow", s[12]);
+    try std.testing.expectEqualStrings("-m", s[13]);
+    try std.testing.expectEqualStrings("elf_x86_64", s[14]);
+    try std.testing.expectEqualStrings("-static", s[15]);
+    try std.testing.expectEqualStrings("-no-pie", s[16]);
+    try std.testing.expectEqualStrings("-o", s[17]);
+    try std.testing.expectEqualStrings("prog.exe", s[18]);
+    try std.testing.expectEqualStrings("prog.s.o", s[19]);
+    try std.testing.expectEqualStrings("entry.s.o", s[20]);
+    try std.testing.expectEqualStrings("runtime.s.o", s[21]);
+    try std.testing.expectEqualStrings("lib.a", s[22]);
+    try std.testing.expectEqualStrings("--as-needed", s[23]);
+    try std.testing.expectEqualStrings("-L/", s[24]);
+    try std.testing.expectEqual(@as(usize, 25), s.len);
 }
 
 test "zigcc stub inputs carry a trailing .s; system names stay unchanged" {

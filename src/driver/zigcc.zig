@@ -285,6 +285,42 @@ pub fn argvForAsmExe(
     return argv;
 }
 
+/// argv for the asm route's direct `ld.lld` link stage.
+///
+/// `zig cc -v` prints the exact command line the cc driver gives to its
+/// bundled LLD (LLD 22.1.8 on this toolchain):
+///
+///   ld.lld --error-limit=0 -mllvm -float-abi=hard --entry _start
+///     -z stack-size=16777216 --build-id=none --image-base=16777216
+///     --eh-frame-hdr -znow -m elf_x86_64 -static -no-pie -o <out>
+///     <objects...> --as-needed -L/
+///
+/// `zig ld.lld` runs that same linker without starting the `zig cc` driver.
+/// Callers pass the assembled objects in the same order argvForAsmExe
+/// receives its inputs, followed by the optional sa_std archive.
+pub fn argvForLldExe(
+    allocator: std.mem.Allocator,
+    input_objects: []const []const u8,
+    out_path: []const u8,
+) !Argv {
+    var argv = Argv{ .items = std.array_list.Managed([]const u8).init(allocator) };
+    errdefer argv.deinit();
+    try argv.items.append(zigExe());
+    try argv.items.append("ld.lld");
+    for ([_][]const u8{
+        "--error-limit=0",     "-mllvm",          "-float-abi=hard",
+        "--entry",             "_start",          "-z",
+        "stack-size=16777216", "--build-id=none", "--image-base=16777216",
+        "--eh-frame-hdr",      "-znow",           "-m",
+        "elf_x86_64",          "-static",         "-no-pie",
+        "-o",                  out_path,
+    }) |arg| try argv.items.append(arg);
+    for (input_objects) |input| try argv.items.append(input);
+    try argv.items.append("--as-needed");
+    try argv.items.append("-L/");
+    return argv;
+}
+
 pub fn argvForRelocatableObj(
     allocator: std.mem.Allocator,
     out_path: []const u8,

@@ -600,7 +600,7 @@ pub fn executeWithWritersAndOptionsImpl(
                     // the system toolchain.
                     const value = args[i]["--asm-driver=".len..];
                     asm_driver = build_asm_link.parseAsmDriver(value) catch {
-                        try stderr.print("error: invalid --asm-driver '{s}' (expected 'system' or 'zigcc')\n", .{value});
+                        try stderr.print("error: invalid --asm-driver '{s}' (expected 'system', 'zigcc' or 'lld')\n", .{value});
                         return 1;
                     };
                     continue;
