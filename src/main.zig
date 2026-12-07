@@ -21,11 +21,19 @@ fn installSigpipeIgnore() void {
 
 pub fn main(init: std.process.Init) !void {
     installSigpipeIgnore();
-    var gpa = std.heap.DebugAllocator(.{}){};
-    defer _ = gpa.deinit();
+    if (comptime builtin.mode == .debug) {
+        // Debug builds keep per-allocation metadata and report leaks at exit.
+        var gpa = std.heap.DebugAllocator(.{}){};
+        defer _ = gpa.deinit();
+        try run(init, gpa.allocator());
+    } else {
+        // Release builds use the lock-free per-thread SMP allocator; it has
+        // no deinit, so there is no DebugAllocator leak walk at exit.
+        try run(init, std.heap.smp_allocator);
+    }
+}
 
-    const allocator = gpa.allocator();
-
+fn run(init: std.process.Init, allocator: std.mem.Allocator) !void {
     var args_it: std.process.Args.Iterator = if (comptime builtin.os.tag == .windows)
         try std.process.Args.Iterator.initAllocator(init.minimal.args, allocator)
     else
