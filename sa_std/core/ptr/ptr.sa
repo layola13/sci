@@ -203,6 +203,10 @@
     %out_value = load %ptr_reg+0 as i32
 [END_MACRO]
 
+[MACRO] PTR_READ_U32 %out_value, %ptr_reg
+    %out_value = load %ptr_reg+0 as u32
+[END_MACRO]
+
 [MACRO] PTR_READ_U8 %out_value, %ptr_reg
     %out_value = load %ptr_reg+0 as u8
 [END_MACRO]
@@ -728,5 +732,243 @@ L_PTR_SKIP_WS_DONE_%out_index:
     !__wn_base_%out
     !__wn_off_%out
     %out = add %idx, 1
+[END_MACRO]
+
+// PTR_SCAN_JSON_STR %out_packed, %ptr_reg, %byte_count, %start -- scan one JSON
+// string beginning at the opening quote index %start in %ptr_reg[0..%byte_count).
+// Returns ((idx_after_closing_quote & 0xffffffff) << 32) | (decoded_utf8_len & 0xffffffff),
+// or 0 on malformed/unterminated input. Portable fallback using PTR_SCAN_U8_PAIR;
+// the asm backend intercepts EXPAND PTR_SCAN_JSON_STR in its closed builtin set.
+[MACRO] PTR_SCAN_JSON_STR %out_packed, %ptr_reg, %byte_count, %start
+    __pjs_j_%out_packed = add %start, 1
+    __pjs_dl_%out_packed = 0
+    __pjs_state_%out_packed = 0
+    __pjs_cp_%out_packed = 0
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_HEAD_%out_packed:
+    __pjs_cond_%out_packed = ult __pjs_j_%out_packed, %byte_count
+    br __pjs_cond_%out_packed -> L_PJS_WORD_CHK_%out_packed, L_PJS_ERR_%out_packed
+
+L_PJS_WORD_CHK_%out_packed:
+    __pjs_left_%out_packed = sub %byte_count, __pjs_j_%out_packed
+    __pjs_has8_%out_packed = uge __pjs_left_%out_packed, 8
+    br __pjs_has8_%out_packed -> L_PJS_WORD_%out_packed, L_PJS_CHK_%out_packed
+
+L_PJS_WORD_%out_packed:
+    __pjs_wp_%out_packed = ptr_add %ptr_reg, __pjs_j_%out_packed
+    __pjs_w_%out_packed = load __pjs_wp_%out_packed+0 as u64
+    !__pjs_wp_%out_packed
+    __pjs_xq_%out_packed = xor __pjs_w_%out_packed, 2459565876494606882
+    __pjs_xb_%out_packed = xor __pjs_w_%out_packed, 6655295901103053916
+    __pjs_zq_%out_packed = sub __pjs_xq_%out_packed, 72340172838076673
+    __pjs_zb_%out_packed = sub __pjs_xb_%out_packed, 72340172838076673
+    __pjs_nq_%out_packed = xor __pjs_xq_%out_packed, -1
+    __pjs_nb_%out_packed = xor __pjs_xb_%out_packed, -1
+    __pjs_mq_%out_packed = and __pjs_zq_%out_packed, __pjs_nq_%out_packed
+    __pjs_mb_%out_packed = and __pjs_zb_%out_packed, __pjs_nb_%out_packed
+    __pjs_mq2_%out_packed = and __pjs_mq_%out_packed, 9259542123273814144
+    __pjs_mb2_%out_packed = and __pjs_mb_%out_packed, 9259542123273814144
+    __pjs_wm_%out_packed = or __pjs_mq2_%out_packed, __pjs_mb2_%out_packed
+    __pjs_wany_%out_packed = ne __pjs_wm_%out_packed, 0
+    br __pjs_wany_%out_packed -> L_PJS_WLANE_%out_packed, L_PJS_WADV_%out_packed
+
+L_PJS_WLANE_%out_packed:
+    __pjs_wt0_%out_packed = sub __pjs_wm_%out_packed, 1
+    __pjs_wt1_%out_packed = xor __pjs_wm_%out_packed, __pjs_wt0_%out_packed
+    __pjs_wt2_%out_packed = and __pjs_wt1_%out_packed, 9259542123273814144
+    __pjs_wt3_%out_packed = lshr __pjs_wt2_%out_packed, 7
+    __pjs_wtp_%out_packed = mul __pjs_wt3_%out_packed, 72340172838076673
+    __pjs_wsh_%out_packed = lshr __pjs_wtp_%out_packed, 56
+    __pjs_wlane_%out_packed = sub __pjs_wsh_%out_packed, 1
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, __pjs_wlane_%out_packed
+    __pjs_j_%out_packed = add __pjs_j_%out_packed, __pjs_wlane_%out_packed
+    jmp L_PJS_CHK_%out_packed
+
+L_PJS_WADV_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 8
+    __pjs_j_%out_packed = add __pjs_j_%out_packed, 8
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_CHK_%out_packed:
+    __pjs_cp_p_%out_packed = ptr_add %ptr_reg, __pjs_j_%out_packed
+    __pjs_c_%out_packed = load __pjs_cp_p_%out_packed+0 as u8
+    !__pjs_cp_p_%out_packed
+    __pjs_is_q_%out_packed = eq __pjs_c_%out_packed, 34
+    br __pjs_is_q_%out_packed -> L_PJS_DONE_%out_packed, L_PJS_CHK_BS_%out_packed
+
+L_PJS_CHK_BS_%out_packed:
+    __pjs_is_bs_%out_packed = eq __pjs_c_%out_packed, 92
+    br __pjs_is_bs_%out_packed -> L_PJS_ESC_%out_packed, L_PJS_LIT_%out_packed
+
+L_PJS_LIT_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 1
+    __pjs_j_%out_packed = add __pjs_j_%out_packed, 1
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_DONE_%out_packed:
+    __pjs_j1_%out_packed = add __pjs_j_%out_packed, 1
+    __pjs_hi_%out_packed = and __pjs_j1_%out_packed, 4294967295
+    __pjs_hi_s_%out_packed = shl __pjs_hi_%out_packed, 32
+    __pjs_lo_m_%out_packed = and __pjs_dl_%out_packed, 4294967295
+    %out_packed = or __pjs_hi_s_%out_packed, __pjs_lo_m_%out_packed
+    jmp L_PJS_END_%out_packed
+
+L_PJS_ESC_%out_packed:
+    __pjs_j1e_%out_packed = add __pjs_j_%out_packed, 1
+    __pjs_oob2_%out_packed = uge __pjs_j1e_%out_packed, %byte_count
+    br __pjs_oob2_%out_packed -> L_PJS_ERR_%out_packed, L_PJS_EBYTE_%out_packed
+
+L_PJS_EBYTE_%out_packed:
+    __pjs_ep_%out_packed = ptr_add %ptr_reg, __pjs_j1e_%out_packed
+    __pjs_e_%out_packed = load __pjs_ep_%out_packed+0 as u8
+    !__pjs_ep_%out_packed
+    __pjs_is_u_%out_packed = eq __pjs_e_%out_packed, 117
+    br __pjs_is_u_%out_packed -> L_PJS_U_%out_packed, L_PJS_CHK1_%out_packed
+
+L_PJS_CHK1_%out_packed:
+    __pjs_b0_%out_packed = eq __pjs_e_%out_packed, 34
+    __pjs_b1_%out_packed = eq __pjs_e_%out_packed, 92
+    __pjs_b2_%out_packed = eq __pjs_e_%out_packed, 47
+    __pjs_b3_%out_packed = eq __pjs_e_%out_packed, 98
+    __pjs_b4_%out_packed = eq __pjs_e_%out_packed, 102
+    __pjs_b5_%out_packed = eq __pjs_e_%out_packed, 110
+    __pjs_b6_%out_packed = eq __pjs_e_%out_packed, 114
+    __pjs_b7_%out_packed = eq __pjs_e_%out_packed, 116
+    __pjs_o1_%out_packed = or __pjs_b0_%out_packed, __pjs_b1_%out_packed
+    __pjs_o2_%out_packed = or __pjs_b2_%out_packed, __pjs_b3_%out_packed
+    __pjs_o3_%out_packed = or __pjs_b4_%out_packed, __pjs_b5_%out_packed
+    __pjs_o4_%out_packed = or __pjs_b6_%out_packed, __pjs_b7_%out_packed
+    __pjs_o5_%out_packed = or __pjs_o1_%out_packed, __pjs_o2_%out_packed
+    __pjs_o6_%out_packed = or __pjs_o3_%out_packed, __pjs_o4_%out_packed
+    __pjs_ok1_%out_packed = or __pjs_o5_%out_packed, __pjs_o6_%out_packed
+    br __pjs_ok1_%out_packed -> L_PJS_ONE_%out_packed, L_PJS_ERR_%out_packed
+
+L_PJS_ONE_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 1
+    __pjs_j_%out_packed = add __pjs_j_%out_packed, 2
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_U_%out_packed:
+    __pjs_state_%out_packed = 0
+    jmp L_PJS_HEX_START_%out_packed
+
+L_PJS_HEX_START_%out_packed:
+    __pjs_need_%out_packed = add __pjs_j_%out_packed, 6
+    __pjs_oob_u_%out_packed = ugt __pjs_need_%out_packed, %byte_count
+    br __pjs_oob_u_%out_packed -> L_PJS_ERR_%out_packed, L_PJS_HEX_INIT_%out_packed
+
+L_PJS_HEX_INIT_%out_packed:
+    __pjs_at_%out_packed = add __pjs_j_%out_packed, 2
+    __pjs_hv_%out_packed = 0
+    __pjs_hk_%out_packed = 0
+    jmp L_PJS_HEX_LOOP_%out_packed
+
+L_PJS_HEX_LOOP_%out_packed:
+    __pjs_hmore_%out_packed = ult __pjs_hk_%out_packed, 4
+    br __pjs_hmore_%out_packed -> L_PJS_HEX_STEP_%out_packed, L_PJS_HEX_DONE_%out_packed
+
+L_PJS_HEX_STEP_%out_packed:
+    __pjs_hoff_%out_packed = add __pjs_at_%out_packed, __pjs_hk_%out_packed
+    __pjs_hp_%out_packed = ptr_add %ptr_reg, __pjs_hoff_%out_packed
+    __pjs_hb_%out_packed = load __pjs_hp_%out_packed+0 as u8
+    !__pjs_hp_%out_packed
+    __pjs_h64_%out_packed = __pjs_hb_%out_packed as u64
+    __pjs_hd0_%out_packed = sub __pjs_h64_%out_packed, 48
+    __pjs_is_dig_%out_packed = ule __pjs_hd0_%out_packed, 9
+    br __pjs_is_dig_%out_packed -> L_PJS_HEX_ACC_D_%out_packed, L_PJS_HEX_ALPHA_%out_packed
+
+L_PJS_HEX_ALPHA_%out_packed:
+    __pjs_hlo_%out_packed = or __pjs_h64_%out_packed, 32
+    __pjs_hda_%out_packed = sub __pjs_hlo_%out_packed, 97
+    __pjs_is_alp_%out_packed = ule __pjs_hda_%out_packed, 5
+    br __pjs_is_alp_%out_packed -> L_PJS_HEX_ACC_A_%out_packed, L_PJS_ERR_%out_packed
+
+L_PJS_HEX_ACC_D_%out_packed:
+    __pjs_hd_%out_packed = add __pjs_hd0_%out_packed, 0
+    jmp L_PJS_HEX_NEXT_%out_packed
+
+L_PJS_HEX_ACC_A_%out_packed:
+    __pjs_hd_%out_packed = add __pjs_hda_%out_packed, 10
+    jmp L_PJS_HEX_NEXT_%out_packed
+
+L_PJS_HEX_NEXT_%out_packed:
+    __pjs_hv_s_%out_packed = shl __pjs_hv_%out_packed, 4
+    __pjs_hv_%out_packed = or __pjs_hv_s_%out_packed, __pjs_hd_%out_packed
+    __pjs_hk_%out_packed = add __pjs_hk_%out_packed, 1
+    jmp L_PJS_HEX_LOOP_%out_packed
+
+L_PJS_HEX_DONE_%out_packed:
+    __pjs_j_%out_packed = add __pjs_j_%out_packed, 6
+    __pjs_is_lo_st_%out_packed = eq __pjs_state_%out_packed, 1
+    br __pjs_is_lo_st_%out_packed -> L_PJS_SURR_LO_%out_packed, L_PJS_SURR_HI_%out_packed
+
+L_PJS_SURR_HI_%out_packed:
+    __pjs_cp_%out_packed = add __pjs_hv_%out_packed, 0
+    __pjs_mask_hi_%out_packed = and __pjs_cp_%out_packed, 64512
+    __pjs_is_hi_surr_%out_packed = eq __pjs_mask_hi_%out_packed, 55296
+    br __pjs_is_hi_surr_%out_packed -> L_PJS_SURR_NEED_%out_packed, L_PJS_CHK_UNPAIRED_%out_packed
+
+L_PJS_CHK_UNPAIRED_%out_packed:
+    __pjs_is_lo_surr_%out_packed = eq __pjs_mask_hi_%out_packed, 56320
+    br __pjs_is_lo_surr_%out_packed -> L_PJS_ERR_%out_packed, L_PJS_UTF8_%out_packed
+
+L_PJS_UTF8_%out_packed:
+    __pjs_is_1_%out_packed = ult __pjs_cp_%out_packed, 128
+    br __pjs_is_1_%out_packed -> L_PJS_U1_%out_packed, L_PJS_U23_%out_packed
+
+L_PJS_U1_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 1
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_U23_%out_packed:
+    __pjs_is_2_%out_packed = ult __pjs_cp_%out_packed, 2048
+    br __pjs_is_2_%out_packed -> L_PJS_U2_%out_packed, L_PJS_U3_%out_packed
+
+L_PJS_U2_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 2
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_U3_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 3
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_SURR_NEED_%out_packed:
+    __pjs_need2_%out_packed = add __pjs_j_%out_packed, 6
+    __pjs_oob_s_%out_packed = ugt __pjs_need2_%out_packed, %byte_count
+    br __pjs_oob_s_%out_packed -> L_PJS_ERR_%out_packed, L_PJS_SURR_BS_%out_packed
+
+L_PJS_SURR_BS_%out_packed:
+    __pjs_sp0_%out_packed = ptr_add %ptr_reg, __pjs_j_%out_packed
+    __pjs_sb0_%out_packed = load __pjs_sp0_%out_packed+0 as u8
+    !__pjs_sp0_%out_packed
+    __pjs_ok_bs_%out_packed = eq __pjs_sb0_%out_packed, 92
+    br __pjs_ok_bs_%out_packed -> L_PJS_SURR_U_%out_packed, L_PJS_ERR_%out_packed
+
+L_PJS_SURR_U_%out_packed:
+    __pjs_j1s_%out_packed = add __pjs_j_%out_packed, 1
+    __pjs_sp1_%out_packed = ptr_add %ptr_reg, __pjs_j1s_%out_packed
+    __pjs_sb1_%out_packed = load __pjs_sp1_%out_packed+0 as u8
+    !__pjs_sp1_%out_packed
+    __pjs_ok_u_%out_packed = eq __pjs_sb1_%out_packed, 117
+    br __pjs_ok_u_%out_packed -> L_PJS_SURR_GO_%out_packed, L_PJS_ERR_%out_packed
+
+L_PJS_SURR_GO_%out_packed:
+    __pjs_state_%out_packed = 1
+    jmp L_PJS_HEX_START_%out_packed
+
+L_PJS_SURR_LO_%out_packed:
+    __pjs_mask_lo_%out_packed = and __pjs_hv_%out_packed, 64512
+    __pjs_ok_lo_%out_packed = eq __pjs_mask_lo_%out_packed, 56320
+    br __pjs_ok_lo_%out_packed -> L_PJS_SURR_OK_%out_packed, L_PJS_ERR_%out_packed
+
+L_PJS_SURR_OK_%out_packed:
+    __pjs_dl_%out_packed = add __pjs_dl_%out_packed, 4
+    jmp L_PJS_HEAD_%out_packed
+
+L_PJS_ERR_%out_packed:
+    %out_packed = add 0, 0
+
+L_PJS_END_%out_packed:
 [END_MACRO]
 
