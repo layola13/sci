@@ -204,7 +204,7 @@ pub fn printCommandHelp(writer: anytype, cmd: Command, args: []const []const u8)
         .cache => try printCacheHelp(writer, args),
         .build => {
             try writer.writeAll("usage: sa build <file> [options]\n\n");
-            try writer.writeAll("Compile a .sa source file or .sab binary to a native executable.\n\n");
+            try writer.writeAll("Compile a .sa source file, .sab binary, or expandable .sa2 source to a native executable.\n\n");
             try writer.writeAll("Options:\n");
             try writeBuildOptionsHelp(writer, "the executable", true);
             try writer.writeAll("  -h, --help                     Show this help message\n");
@@ -337,7 +337,7 @@ pub fn printCommandHelp(writer: anytype, cmd: Command, args: []const []const u8)
         },
         .check => {
             try writer.writeAll("usage: sa check <file> [options]\n\n");
-            try writer.writeAll("Flatten and verify a .sa/.sab file without codegen or linking.\n");
+            try writer.writeAll("Flatten and verify a .sa/.sab file, or expand and check a .sa2 source, without codegen or linking.\n");
             try writer.writeAll("Uses the process/daemon-scoped verdict cache so unchanged streams skip re-verify.\n\n");
             try writer.writeAll("Options:\n");
             try writer.writeAll("  --json                         Emit JSON report\n");

@@ -1,0 +1,7 @@
+@main() -> i32:
+L_ENTRY:
+    x = alloc 8
+    @sa:
+        x = alloc 8
+        store x+0, 1 as i64
+    return 0

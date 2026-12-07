@@ -1,0 +1,5 @@
+@main() -> Result(i64):
+L_ENTRY:
+    n = 5
+    x = n?
+    return x

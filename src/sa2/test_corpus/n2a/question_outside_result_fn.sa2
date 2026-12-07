@@ -1,0 +1,5 @@
+@main() -> i32:
+L_ENTRY:
+    n = 5
+    x = n?
+    return x
