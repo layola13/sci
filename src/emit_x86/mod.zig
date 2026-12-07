@@ -53,6 +53,9 @@ const Func = struct {
     scan_seq: usize = 0,
     /// SEG-79: distinct label stem per lowered PTR_SKIP_WS call site.
     skip_seq: usize = 0,
+    /// Distinct label stem per lowered PTR_SCAN_JSON_STR call site.
+    json_str_seq: usize = 0,
+    returns_ptr: bool = false,
     params: std.array_list.Managed([]const u8),
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
@@ -82,6 +85,17 @@ const Func = struct {
     ra_owner: [lsra.REG_COUNT]?usize = std.mem.zeroes([lsra.REG_COUNT]?usize),
     ra_dirty: [lsra.REG_COUNT]bool = std.mem.zeroes([lsra.REG_COUNT]bool),
     ra_active: bool = false,
+    /// Pinned variables (address-taken, stack_alloc, or non-heap slot+off).
+    pinned_vars: std.StringHashMap(void),
+    /// Callee-saved permanent/colored home register per variable (`rbx`, `r12`-`r15`).
+    reg_homes: std.StringHashMap([]const u8),
+    used_callee_regs: [lsra.REG_COUNT]bool = std.mem.zeroes([lsra.REG_COUNT]bool),
+    /// Block-local constant propagation map during emitFunctionBody.
+    const_vals: std.StringHashMap(i64),
+    /// Block-local write-through scratch cache in %r11 during emitFunctionBody.
+    r11_var: ?[]const u8 = null,
+    /// Optional label-forwarding map for dead_jmp folding.
+    forwarding: ?*const std.StringHashMap([]const u8) = null,
 
     fn slotOffset(self: *Func, name: []const u8) i64 {
         return self.var_offsets.get(name) orelse 0;
@@ -707,6 +721,7 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
             std.mem.startsWith(u8, dest, "PTR_BYTE_AT ") or
             std.mem.startsWith(u8, dest, "PTR_SCAN_U8 ") or
             std.mem.startsWith(u8, dest, "PTR_SCAN_U8_PAIR ") or
+            std.mem.startsWith(u8, dest, "PTR_SCAN_JSON_STR ") or
             std.mem.startsWith(u8, dest, "PTR_SKIP_WS ") or
             std.mem.startsWith(u8, dest, "PTR_WRITE_NODE ");
         if (ptr_builtin) {
@@ -1003,82 +1018,438 @@ fn buildMirForFunc(func: *Func) !void {
     }
 }
 
-/// SEG94 step (b): try to keep MIR slots in callee-saved registers. Slots
-/// whose width, address or escape status is not provably scalar stay on the
-/// stack. Any function with no allocatable slot falls back to the step-(a)
-/// path and is counted in `lsra_fallback_count`.
-fn tryLinearScan(func: *Func) !void {
-    func.ra_active = false;
-    if (!use_linear_scan_ra or !ra_emission_allowed or func.mir == null) {
-        lsra_fallback_count += 1;
-        return;
-    }
-    const m = &func.mir.?;
-    // SEG94: only straight-line functions are register-allocated. A write
-    // back inserted at a control-flow boundary can land after a jump and be
-    // skipped, so any CFG edge falls back to the sound step-(a) slot path.
-    for (m.ops) |op| {
-        if (op.kind == .branch or op.kind == .jump or
-            (op.kind == .label and m.back_edges != 0))
-        {
-            lsra_fallback_count += 1;
-            return;
-        }
-    }
+fn computePinnedVars(func: *Func) !void {
+    var sit = func.stack_vars.iterator();
+    while (sit.next()) |e| try func.pinned_vars.put(e.key_ptr.*, {});
+    var dit = func.dyn_stack.iterator();
+    while (dit.next()) |e| try func.pinned_vars.put(e.key_ptr.*, {});
     for (func.body.items) |raw| {
-        const l = stripComment(raw);
-        if (std.mem.startsWith(u8, l, "call ") or std.mem.startsWith(u8, l, "call_indirect ") or
-            std.mem.startsWith(u8, l, "EXPAND "))
-        {
-            lsra_fallback_count += 1;
-            return;
+        const line = stripComment(raw);
+        if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
+        // `&v` / `&mut v` leaks frame address unless v is already a heap_var,
+        // conservatively pin any variable appearing after `&`.
+        var k: usize = 0;
+        while (k < line.len) : (k += 1) {
+            if (line[k] == '&') {
+                var j = k + 1;
+                while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+                if (j + 4 <= line.len and std.mem.startsWith(u8, line[j..], "mut ")) j += 4;
+                const start = j;
+                while (j < line.len and isIdentChar(line[j])) j += 1;
+                if (j > start) {
+                    const name = line[start..j];
+                    if (func.var_offsets.contains(name)) try func.pinned_vars.put(name, {});
+                }
+            } else if (line[k] == '+') {
+                // `name+off` on a non-heap variable indexes into its frame slot.
+                var j = k;
+                while (j > 0 and (line[j - 1] == ' ' or line[j - 1] == '\t')) j -= 1;
+                var start = j;
+                while (start > 0 and isIdentChar(line[start - 1])) start -= 1;
+                if (start < j) {
+                    const name = line[start..j];
+                    if (func.var_offsets.contains(name) and !func.heap_vars.contains(name)) {
+                        try func.pinned_vars.put(name, {});
+                    }
+                }
+            }
         }
     }
-    const n = m.slots.len;
-    var ivs = try func.var_offsets.allocator.alloc(lsra.Interval, n);
-    defer func.var_offsets.allocator.free(ivs);
-    var uses = try func.var_offsets.allocator.alloc([]const usize, n);
-    defer func.var_offsets.allocator.free(uses);
-    var use_lists = try func.var_offsets.allocator.alloc(std.array_list.Managed(usize), n);
-    defer func.var_offsets.allocator.free(use_lists);
-    for (use_lists) |*l| l.* = std.array_list.Managed(usize).init(func.var_offsets.allocator);
-    defer for (use_lists) |*l| l.deinit();
-    for (0..n) |i| {
-        const name = m.slots[i];
-        const iv = m.intervals[i];
-        const w = func.var_width.get(name);
-        const scalar = (func.var_sizes.get(name) orelse 8) == 8 and
-            func.stack_vars.get(name) == null and func.heap_vars.get(name) == null and
-            func.dyn_stack.get(name) == null and
-            (w == null or std.mem.eql(u8, w.?, "i64") or std.mem.eql(u8, w.?, "u64") or std.mem.eql(u8, w.?, "ptr"));
-        ivs[i] = .{
-            .first = if (iv.first > iv.last) std.math.maxInt(usize) else iv.first,
-            .last = iv.last,
-            .pinned = m.slot_pinned[i] or !scalar,
-            .live_at_backedge = iv.live_at_backedge,
-        };
-        for (m.ops) |op| for (op.uses) |u| {
-            if (u == i) try use_lists[i].append(op.pos);
-        };
-    }
-    for (0..n) |i| uses[i] = try use_lists[i].toOwnedSlice();
-    defer for (uses) |u| func.var_offsets.allocator.free(u);
+}
 
-    const res = (try lsra.allocate(func.var_offsets.allocator, ivs, uses, true)) orelse {
-        lsra_fallback_count += 1;
-        return;
-    };
-    var assigned: usize = 0;
-    for (res.slot_reg) |r| if (r != null) {
-        assigned += 1;
-    };
-    if (assigned == 0) {
-        lsra.deinit(func.var_offsets.allocator, res);
+fn isFloatOpLine(line: []const u8) bool {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return false;
+    const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+    return std.mem.startsWith(u8, rhs, "fadd ") or
+        std.mem.startsWith(u8, rhs, "fsub ") or
+        std.mem.startsWith(u8, rhs, "fmul ") or
+        std.mem.startsWith(u8, rhs, "fdiv ") or
+        std.mem.startsWith(u8, rhs, "fcmp_") or
+        std.mem.startsWith(u8, rhs, "uitofp ") or
+        std.mem.startsWith(u8, rhs, "sitofp ") or
+        std.mem.startsWith(u8, rhs, "fptosi ") or
+        std.mem.startsWith(u8, rhs, "fpext ") or
+        std.mem.startsWith(u8, rhs, "fptrunc ") or
+        std.mem.startsWith(u8, rhs, "fneg ");
+}
+
+/// Assign callee-saved registers (`%rbx, %r12, %r13, %r14, %r15`) to the hottest
+/// non-pinned scalar variables. Because callee-saved registers survive `call`,
+/// `EXPAND`, and arbitrary loops untouched, this works on functions with
+/// branches, back-edges, calls, and intrinsics with zero spill/reload traffic.
+fn assignCalleeRegs(func: *Func) !void {
+    if (!use_linear_scan_ra or !ra_emission_allowed or func.dyn_stack.count() != 0) {
         lsra_fallback_count += 1;
         return;
     }
-    func.ra_regs = res.slot_reg;
-    func.ra_active = true;
+    const alloc = func.var_offsets.allocator;
+    var float_vars = std.StringHashMap(void).init(alloc);
+    defer float_vars.deinit();
+    var tokens = std.array_list.Managed([]const u8).init(alloc);
+    defer tokens.deinit();
+
+    var back_edges = try collectBackEdges(func, alloc);
+    defer back_edges.deinit();
+
+    const Stat = struct {
+        defs: usize = 0,
+        uses: usize = 0,
+        weighted_refs: usize = 0,
+        const_init: bool = false,
+        blocks: usize = 0,
+        last_block: usize = std.math.maxInt(usize),
+    };
+    var stats = std.StringHashMap(Stat).init(alloc);
+    defer stats.deinit();
+
+    for (func.params.items) |p| {
+        try stats.put(p, .{ .defs = 1, .uses = 0, .weighted_refs = 1, .blocks = 1, .last_block = 0 });
+    }
+
+    var cur_block: usize = 0;
+    for (func.body.items, 0..) |raw, idx| {
+        const line = stripComment(raw);
+        if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.startsWith(u8, line, "#") or std.mem.startsWith(u8, line, "[")) continue;
+        if (std.mem.endsWith(u8, line, ":")) {
+            cur_block += 1;
+            continue;
+        }
+        if (isFloatOpLine(line)) {
+            try lineTokens(line, &tokens);
+            for (tokens.items) |tok| {
+                if (func.var_offsets.contains(tok)) try float_vars.put(tok, {});
+            }
+        }
+        // Exclude cmpxchg destinations from register homes.
+        if (std.mem.indexOf(u8, line, " = cmpxchg ")) |eq| {
+            var dit = std.mem.splitScalar(u8, std.mem.trim(u8, line[0..eq], " \t"), ',');
+            while (dit.next()) |part| {
+                const d = std.mem.trim(u8, part, " \t");
+                if (d.len > 0) try float_vars.put(d, {});
+            }
+        }
+        var depth: usize = 0;
+        for (back_edges.items) |be| {
+            if (idx >= be.dst and idx <= be.src) depth += 1;
+        }
+        const weight: usize = 1 + depth * 16;
+
+        // Track def vs uses.
+        var def_name: ?[]const u8 = null;
+        var def_const = false;
+        if (expandDest(line)) |_| {
+            const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+            const sp = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+            const tail = std.mem.trimStart(u8, rest[sp..], " \t");
+            const end = std.mem.indexOfScalar(u8, tail, ',') orelse tail.len;
+            const out_name = plainName(std.mem.trim(u8, tail[0..end], " \t"));
+            if (func.var_offsets.contains(out_name)) def_name = out_name;
+        } else if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+            const d = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
+            if (func.var_offsets.contains(d)) {
+                def_name = d;
+                const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+                def_const = immOf(parseOperand(rhs)) != null;
+            }
+        }
+
+        try lineTokens(line, &tokens);
+        for (tokens.items, 0..) |tok, ti| {
+            if (!func.var_offsets.contains(tok)) continue;
+            const gop = try stats.getOrPut(tok);
+            if (!gop.found_existing) gop.value_ptr.* = .{};
+            const st = gop.value_ptr;
+            if (st.last_block != cur_block) {
+                st.blocks += 1;
+                st.last_block = cur_block;
+            }
+            if (ti == 0 and def_name != null and std.mem.eql(u8, tok, def_name.?)) {
+                st.defs += 1;
+                if (st.defs == 1 and def_const) st.const_init = true else st.const_init = false;
+            } else {
+                st.uses += 1;
+                st.weighted_refs += weight;
+            }
+        }
+        if (isBranch(line) or std.mem.startsWith(u8, line, "br_null") or std.mem.startsWith(u8, line, "jmp") or
+            std.mem.startsWith(u8, line, "return") or std.mem.eql(u8, line, "ret"))
+        {
+            cur_block += 1;
+        }
+    }
+
+    const Cand = struct { name: []const u8, score: usize, mir_idx: ?usize };
+    var cands = std.array_list.Managed(Cand).init(alloc);
+    defer cands.deinit();
+
+    var it = stats.iterator();
+    while (it.next()) |e| {
+        const name = e.key_ptr.*;
+        const st = e.value_ptr.*;
+        if (st.uses == 0) continue;
+        if (st.defs == 1 and st.const_init and st.blocks <= 1) continue;
+        if ((func.var_sizes.get(name) orelse 8) != 8) continue;
+        if (func.pinned_vars.contains(name)) continue;
+        if (float_vars.contains(name)) continue;
+        if (func.var_width.get(name)) |w| {
+            if (w.len > 0 and w[0] == 'f') continue;
+        }
+        const m_idx = if (func.mir) |*m| indexOfSlot(m, name) else null;
+        if (func.mir) |*m| {
+            if (m_idx) |mi| {
+                if (m.isNeverRead(mi)) continue;
+            }
+        }
+        try cands.append(.{ .name = name, .score = st.weighted_refs, .mir_idx = m_idx });
+    }
+
+    if (cands.items.len == 0) {
+        lsra_fallback_count += 1;
+        return;
+    }
+
+    std.mem.sort(Cand, cands.items, {}, struct {
+        fn lessThan(_: void, a: Cand, b: Cand) bool {
+            if (a.score != b.score) return a.score > b.score;
+            return std.mem.lessThan(u8, a.name, b.name);
+        }
+    }.lessThan);
+
+    const acyclic = func.mir != null and func.mir.?.back_edges == 0;
+    if (acyclic) {
+        const m = &func.mir.?;
+        var occupants: [lsra.REG_COUNT]std.array_list.Managed(usize) = undefined;
+        for (&occupants) |*occ| occ.* = std.array_list.Managed(usize).init(alloc);
+        defer for (&occupants) |*occ| occ.deinit();
+
+        for (cands.items) |c| {
+            const ci = c.mir_idx orelse continue;
+            for (0..lsra.REG_COUNT) |r| {
+                var ok = true;
+                for (occupants[r].items) |oi| {
+                    if (!m.liveSetsDisjoint(oi, ci)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    try occupants[r].append(ci);
+                    try func.reg_homes.put(c.name, lsra.reg_names[r]);
+                    func.used_callee_regs[r] = true;
+                    break;
+                }
+            }
+        }
+    } else {
+        var r: usize = 0;
+        for (cands.items) |c| {
+            if (r >= lsra.REG_COUNT) break;
+            try func.reg_homes.put(c.name, lsra.reg_names[r]);
+            func.used_callee_regs[r] = true;
+            r += 1;
+        }
+    }
+}
+
+fn isLeafInlinable(func: *const Func) bool {
+    if (func.fallible or func.params.items.len > 6) return false;
+    if (func.stack_vars.count() != 0 or func.dyn_stack.count() != 0) return false;
+    var active: usize = 0;
+    for (func.body.items) |raw| {
+        const line = stripComment(raw);
+        if (line.len == 0 or isOwnershipMarker(line) or std.mem.startsWith(u8, line, "#")) continue;
+        if (isMacroDecl(line) or std.mem.startsWith(u8, line, "[")) return false;
+        if (line.len >= 2 and line[0] == '$') return false;
+        if (std.mem.startsWith(u8, line, "call ") or std.mem.startsWith(u8, line, "call_indirect ")) return false;
+        if (std.mem.indexOf(u8, line, " = call ") != null or std.mem.indexOf(u8, line, " = call_indirect ") != null) return false;
+        if (std.mem.indexOf(u8, line, "stack_alloc") != null or std.mem.indexOf(u8, line, " = alloc ") != null) return false;
+        if (std.mem.indexOf(u8, line, " = cmpxchg ") != null or std.mem.startsWith(u8, line, "panic")) return false;
+        var k: usize = 0;
+        while (k < line.len) : (k += 1) {
+            if (line[k] == '&') {
+                var j = k + 1;
+                while (j < line.len and (line[j] == ' ' or line[j] == '\t')) j += 1;
+                if (j + 4 <= line.len and std.mem.startsWith(u8, line[j..], "mut ")) j += 4;
+                const start = j;
+                while (j < line.len and isIdentChar(line[j])) j += 1;
+                if (j > start and func.var_offsets.contains(line[start..j])) return false;
+            } else if (line[k] == '+') {
+                var j = k;
+                while (j > 0 and (line[j - 1] == ' ' or line[j - 1] == '\t')) j -= 1;
+                var start = j;
+                while (start > 0 and isIdentChar(line[start - 1])) start -= 1;
+                if (start < j) {
+                    const name = line[start..j];
+                    if (func.var_offsets.contains(name) and !func.heap_vars.contains(name)) return false;
+                }
+            }
+        }
+        active += 1;
+        if (active > 45) return false;
+    }
+    return active > 0;
+}
+
+fn renameLeafVars(allocator: std.mem.Allocator, text: []const u8, vars: *const std.StringHashMap(i64), pfx: []const u8) ![]const u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var i: usize = 0;
+    while (i < text.len) {
+        if (isIdentChar(text[i])) {
+            const start = i;
+            i += 1;
+            while (i < text.len and isIdentChar(text[i])) i += 1;
+            const tok = text[start..i];
+            const prev_special = start > 0 and (text[start - 1] == '@' or text[start - 1] == '#' or text[start - 1] == '+');
+            if (!prev_special and vars.contains(tok)) {
+                try out.appendSlice(pfx);
+            }
+            try out.appendSlice(tok);
+        } else {
+            try out.append(text[i]);
+            i += 1;
+        }
+    }
+    return out.items;
+}
+
+fn inlineMicroFuncs(allocator: std.mem.Allocator, funcs: *std.array_list.Managed(Func)) !void {
+    var by_name = std.StringHashMap(usize).init(allocator);
+    defer by_name.deinit();
+    for (funcs.items, 0..) |*f, idx| {
+        if (isLeafInlinable(f)) try by_name.put(f.name, idx);
+    }
+    if (by_name.count() == 0) return;
+
+    var inl_seq: usize = 0;
+    for (funcs.items) |*caller| {
+        if (caller.body.items.len >= 4000) continue;
+        var changed = false;
+        var new_body = std.array_list.Managed([]const u8).init(allocator);
+        for (caller.body.items) |raw| {
+            const line = stripComment(raw);
+            var call_dest: ?[]const u8 = null;
+            var call_text: ?[]const u8 = null;
+            if (std.mem.startsWith(u8, line, "call ")) {
+                call_text = line[5..];
+            } else if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+                const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+                if (std.mem.startsWith(u8, rhs, "call ")) {
+                    call_dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
+                    call_text = rhs[5..];
+                }
+            }
+            var inlined = false;
+            if (call_text) |ct| blk: {
+                const open = std.mem.indexOfScalar(u8, ct, '(') orelse break :blk;
+                const close = std.mem.lastIndexOfScalar(u8, ct, ')') orelse break :blk;
+                const callee_name = plainName(std.mem.trim(u8, ct[0..open], " \t@"));
+                if (std.mem.eql(u8, callee_name, caller.name)) break :blk;
+                const f_idx = by_name.get(callee_name) orelse break :blk;
+                const callee = &funcs.items[f_idx];
+                const args = try splitOperandList(ct[open + 1 .. close], allocator);
+                if (args.items.len != callee.params.items.len) break :blk;
+                if (caller.body.items.len + new_body.items.len >= 4000) break :blk;
+
+                const pfx = try std.fmt.allocPrint(allocator, "__inl_{d}_", .{inl_seq});
+                inl_seq += 1;
+
+                for (callee.params.items, args.items) |param, arg| {
+                    const atrim = std.mem.trim(u8, arg, " \t");
+                    if (callee.heap_vars.contains(param)) {
+                        if (atrim.len > 0 and atrim[0] == '&') {
+                            try new_body.append(try std.fmt.allocPrint(allocator, "    {s}{s} = {s}", .{ pfx, param, atrim }));
+                        } else {
+                            var acap = atrim;
+                            if (acap.len > 1 and (acap[0] == '^' or acap[0] == '*')) acap = std.mem.trim(u8, acap[1..], " \t");
+                            try new_body.append(try std.fmt.allocPrint(allocator, "    {s}{s} = *{s}", .{ pfx, param, acap }));
+                        }
+                    } else {
+                        try new_body.append(try std.fmt.allocPrint(allocator, "    {s}{s} = {s}", .{ pfx, param, atrim }));
+                    }
+                }
+
+                // Count active lines in callee to detect non-trailing returns.
+                var last_active_idx: usize = 0;
+                for (callee.body.items, 0..) |craw, ci| {
+                    const cl = stripComment(craw);
+                    if (cl.len == 0 or isOwnershipMarker(cl) or std.mem.startsWith(u8, cl, "#")) continue;
+                    last_active_idx = ci;
+                }
+                var need_exit = false;
+                for (callee.body.items, 0..) |craw, ci| {
+                    const cl = stripComment(craw);
+                    if (cl.len == 0 or isOwnershipMarker(cl) or std.mem.startsWith(u8, cl, "#")) continue;
+                    if (std.mem.endsWith(u8, cl, ":")) {
+                        const lbl = std.mem.trimEnd(u8, cl, ":");
+                        try new_body.append(try std.fmt.allocPrint(allocator, "{s}{s}:", .{ pfx, lbl }));
+                        continue;
+                    }
+                    if (std.mem.startsWith(u8, cl, "jmp")) {
+                        const tgt = std.mem.trim(u8, cl[3..], " \t");
+                        try new_body.append(try std.fmt.allocPrint(allocator, "    jmp {s}{s}", .{ pfx, tgt }));
+                        continue;
+                    }
+                    if (std.mem.startsWith(u8, cl, "br_null")) {
+                        const arrow = std.mem.indexOf(u8, cl, "->") orelse break :blk;
+                        const cond = try renameLeafVars(allocator, std.mem.trim(u8, cl[7..arrow], " \t"), &callee.var_offsets, pfx);
+                        const tgts = try splitOperandList(cl[arrow + 2 ..], allocator);
+                        if (tgts.items.len < 2) break :blk;
+                        try new_body.append(try std.fmt.allocPrint(allocator, "    br_null {s} -> {s}{s}, {s}{s}", .{ cond, pfx, tgts.items[0], pfx, tgts.items[1] }));
+                        continue;
+                    }
+                    if (isBranch(cl)) {
+                        const arrow = std.mem.indexOf(u8, cl, "->") orelse break :blk;
+                        const cond = try renameLeafVars(allocator, std.mem.trim(u8, cl[2..arrow], " \t"), &callee.var_offsets, pfx);
+                        const tgts = try splitOperandList(cl[arrow + 2 ..], allocator);
+                        if (tgts.items.len < 2) break :blk;
+                        try new_body.append(try std.fmt.allocPrint(allocator, "    br {s} -> {s}{s}, {s}{s}", .{ cond, pfx, tgts.items[0], pfx, tgts.items[1] }));
+                        continue;
+                    }
+                    if (std.mem.eql(u8, cl, "ret")) {
+                        if (ci != last_active_idx) {
+                            try new_body.append(try std.fmt.allocPrint(allocator, "    jmp {s}EXIT", .{pfx}));
+                            need_exit = true;
+                        }
+                        continue;
+                    }
+                    if (std.mem.startsWith(u8, cl, "return")) {
+                        const rest = std.mem.trim(u8, cl[6..], " \t");
+                        if (call_dest) |cd| {
+                            if (rest.len != 0) {
+                                const rrest = try renameLeafVars(allocator, rest, &callee.var_offsets, pfx);
+                                if (callee.returns_ptr or callee.heap_vars.contains(plainName(rest))) {
+                                    if (rrest[0] == '&' or rrest[0] == '*')
+                                        try new_body.append(try std.fmt.allocPrint(allocator, "    {s} = {s}", .{ cd, rrest }))
+                                    else
+                                        try new_body.append(try std.fmt.allocPrint(allocator, "    {s} = *{s}", .{ cd, rrest }));
+                                } else {
+                                    try new_body.append(try std.fmt.allocPrint(allocator, "    {s} = {s}", .{ cd, rrest }));
+                                }
+                            }
+                        }
+                        if (ci != last_active_idx) {
+                            try new_body.append(try std.fmt.allocPrint(allocator, "    jmp {s}EXIT", .{pfx}));
+                            need_exit = true;
+                        }
+                        continue;
+                    }
+                    try new_body.append(try renameLeafVars(allocator, craw, &callee.var_offsets, pfx));
+                }
+                if (need_exit) {
+                    try new_body.append(try std.fmt.allocPrint(allocator, "{s}EXIT:", .{pfx}));
+                }
+                inlined = true;
+                changed = true;
+            }
+            if (!inlined) try new_body.append(raw);
+        }
+        if (changed) {
+            caller.body = new_body;
+            for (new_body.items) |nraw| try collectVarNames(caller, nraw);
+        } else {
+            new_body.deinit();
+        }
+    }
 }
 
 fn frameSize(func: *const Func) i64 {
@@ -1295,10 +1666,16 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 try params.append(p);
                 if (is_ptr) try ptr_params.append(p);
             }
+            const ret_ptr = blk: {
+                const arrow = std.mem.lastIndexOf(u8, line[close..], "->") orelse break :blk false;
+                const rt = std.mem.trim(u8, std.mem.trimEnd(u8, line[close + arrow + 2 ..], ":!"), " \t^*&");
+                break :blk std.mem.eql(u8, rt, "ptr");
+            };
             current = .{
                 .name = name,
                 .exported = exported,
                 .fallible = std.mem.endsWith(u8, std.mem.trimEnd(u8, line, ":"), "!"),
+                .returns_ptr = ret_ptr,
                 .params = params,
                 .body = std.array_list.Managed([]const u8).init(allocator),
                 .var_offsets = std.StringHashMap(i64).init(allocator),
@@ -1309,6 +1686,9 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .var_sizes = std.StringHashMap(i64).init(allocator),
                 .next_offset = 0,
                 .orig_offsets = std.StringHashMap(i64).init(allocator),
+                .pinned_vars = std.StringHashMap(void).init(allocator),
+                .reg_homes = std.StringHashMap([]const u8).init(allocator),
+                .const_vals = std.StringHashMap(i64).init(allocator),
             };
             for (current.?.params.items) |p| _ = try current.?.reserve(p, 8);
             for (ptr_params.items) |p| try current.?.heap_vars.put(p, {});
@@ -1320,15 +1700,17 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         }
     }
     if (current) |f| {
-        var fcopy = f;
-        var oit = fcopy.var_offsets.iterator();
-        while (oit.next()) |e| try fcopy.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
-        try funcs.append(fcopy);
+        try funcs.append(f);
     }
     if (opt_config.emitter_roundtrip) {
-        for (funcs.items) |*f| try reuseSlots(f);
-        // SEG91 step 1: MIR + precise liveness under the original emitter.
-        for (funcs.items) |*f| try buildMirForFunc(f);
+        try inlineMicroFuncs(allocator, &funcs);
+        for (funcs.items) |*f| {
+            var oit = f.var_offsets.iterator();
+            while (oit.next()) |e| try f.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
+            try computePinnedVars(f);
+            try reuseSlots(f);
+            try buildMirForFunc(f);
+        }
         // SEG91 step 2: switch slot assignment to the precise intervals only
         // when it strictly shrinks the frame; never regress a shape.
         if (use_precise_slot_assignment) {
@@ -1336,9 +1718,56 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 _ = try chooseSlotAssignment(f);
             }
         }
-        for (funcs.items) |*f| try tryLinearScan(f);
+        for (funcs.items) |*f| try assignCalleeRegs(f);
+    } else {
+        for (funcs.items) |*f| {
+            var oit = f.var_offsets.iterator();
+            while (oit.next()) |e| try f.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
+        }
     }
     return funcs;
+}
+
+fn isFloatVar(func: *const Func, name: []const u8) bool {
+    if (func.var_width.get(name)) |w| {
+        return w.len > 0 and w[0] == 'f';
+    }
+    return false;
+}
+
+fn invalidateVar(func: *Func, name: []const u8) void {
+    _ = func.const_vals.remove(name);
+    if (func.r11_var) |rv| {
+        if (std.mem.eql(u8, rv, name)) func.r11_var = null;
+    }
+}
+
+fn resolveImm(func: *const Func, text: []const u8) ?i64 {
+    const op = parseOperand(text);
+    if (immOf(op)) |v| return v;
+    if (op == .variable) return func.const_vals.get(op.variable);
+    return null;
+}
+
+fn storeRegToVar(writer: *std.Io.Writer, func: *Func, dest: []const u8, src_reg: []const u8, update_r11: bool) !void {
+    if (func.reg_homes.get(dest)) |r| {
+        if (!std.mem.eql(u8, r, src_reg)) {
+            try encoder.line(writer, "    movq %{s}, %{s}", .{ src_reg, r });
+        }
+        if (func.r11_var) |rv| {
+            if (std.mem.eql(u8, rv, dest)) func.r11_var = null;
+        }
+        return;
+    }
+    try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ src_reg, func.slotOffset(dest) });
+    if (update_r11 and opt_config.emitter_roundtrip and !func.pinned_vars.contains(dest) and
+        !std.mem.eql(u8, src_reg, "r11") and !isFloatVar(func, dest))
+    {
+        try encoder.line(writer, "    movq %{s}, %r11", .{src_reg});
+        func.r11_var = dest;
+    } else if (func.r11_var) |rv| {
+        if (std.mem.eql(u8, rv, dest)) func.r11_var = null;
+    }
 }
 
 fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
@@ -1354,10 +1783,17 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
             // use (ptr_add base, bitcast, pointer arg, ...) must take the
             // frame address; loading the slot yields its last stored value
             // and dereferences it (DEF-ASM-PTRADD-STACKALLOC).
-            if (func.stack_vars.contains(name))
-                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg })
-            else
+            if (func.stack_vars.contains(name)) {
+                try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg });
+            } else if (func.const_vals.get(name)) |cv| {
+                try encoder.line(writer, "    movq ${d}, %{s}", .{ cv, reg });
+            } else if (func.reg_homes.get(name)) |r| {
+                if (!std.mem.eql(u8, r, reg)) try encoder.line(writer, "    movq %{s}, %{s}", .{ r, reg });
+            } else if (func.r11_var != null and std.mem.eql(u8, func.r11_var.?, name)) {
+                if (!std.mem.eql(u8, "r11", reg)) try encoder.line(writer, "    movq %r11, %{s}", .{reg});
+            } else {
                 try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(name), reg });
+            }
         },
         .addr => |name| {
             const n = plainName(name);
@@ -1366,7 +1802,13 @@ fn evalOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8
                 // stack_alloc) holds the address itself. borrow = value copy
                 // (interpreter_execfunction.zig .borrow: coerce(readValue,.ptr)),
                 // so &p must yield p's value, not the frame slot address.
-                try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg });
+                if (func.reg_homes.get(n)) |r| {
+                    if (!std.mem.eql(u8, r, reg)) try encoder.line(writer, "    movq %{s}, %{s}", .{ r, reg });
+                } else if (func.r11_var != null and std.mem.eql(u8, func.r11_var.?, n)) {
+                    if (!std.mem.eql(u8, "r11", reg)) try encoder.line(writer, "    movq %r11, %{s}", .{reg});
+                } else {
+                    try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg });
+                }
             } else if (func.var_offsets.contains(n))
                 try encoder.line(writer, "    leaq {d}(%rbp), %{s}", .{ func.slotOffset(n), reg })
             else
@@ -1409,6 +1851,21 @@ fn targetMem(writer: *std.Io.Writer, func: *Func, target: Operand) ![]const u8 {
     };
     const slot = func.slotOffset(name);
     if (func.heap_vars.contains(name)) {
+        const fits_disp32 = off >= -2147483648 and off <= 2147483647;
+        if (func.reg_homes.get(name)) |r| {
+            if (off == 0) return try std.fmt.allocPrint(func.var_offsets.allocator, "(%{s})", .{r});
+            if (fits_disp32) return try std.fmt.allocPrint(func.var_offsets.allocator, "{d}(%{s})", .{ off, r });
+            try encoder.line(writer, "    movq %{s}, %r10", .{r});
+            try encoder.line(writer, "    addq ${d}, %r10", .{off});
+            return "(%r10)";
+        }
+        if (func.r11_var != null and std.mem.eql(u8, func.r11_var.?, name)) {
+            if (off == 0) return "(%r11)";
+            if (fits_disp32) return try std.fmt.allocPrint(func.var_offsets.allocator, "{d}(%r11)", .{off});
+            try writer.writeAll("    movq %r11, %r10\n");
+            try encoder.line(writer, "    addq ${d}, %r10", .{off});
+            return "(%r10)";
+        }
         try encoder.line(writer, "    movq {d}(%rbp), %r10", .{slot});
         if (off != 0) try encoder.line(writer, "    addq ${d}, %r10", .{off});
         return "(%r10)";
@@ -1449,7 +1906,8 @@ fn emitExtend(writer: *std.Io.Writer, func: *Func, dest: []const u8, operand: []
         else if (std.mem.eql(u8, width, "i32") or std.mem.eql(u8, width, "u32"))
             try writer.writeAll("    movl %eax, %eax\n");
     }
-    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+    invalidateVar(func, dest);
+    try storeRegToVar(writer, func, dest, "rax", true);
 }
 
 fn evalFloatOperand(writer: *std.Io.Writer, func: *Func, op: Operand, reg: []const u8) !void {
@@ -1480,9 +1938,11 @@ fn emitFloatBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
         const set = if (std.mem.eql(u8, op_name, "fcmp_eq")) "sete" else if (std.mem.eql(u8, op_name, "fcmp_ne")) "setne" else if (std.mem.eql(u8, op_name, "fcmp_lt")) "setb" else if (std.mem.eql(u8, op_name, "fcmp_gt")) "seta" else if (std.mem.eql(u8, op_name, "fcmp_le")) "setbe" else "setae";
         try encoder.line(writer, "    {s} %al", .{set});
         try writer.writeAll("    movzbq %al, %rax\n");
-        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+        invalidateVar(func, dest);
+        try storeRegToVar(writer, func, dest, "rax", true);
         return;
     } else return error.UnsupportedOp;
+    invalidateVar(func, dest);
     try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
 }
 
@@ -1492,6 +1952,7 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
     if (std.mem.eql(u8, kind, "bitcast") and std.mem.eql(u8, target, "f32")) {
         try evalOperand(writer, func, parseOperand(operand), "rax");
         try writer.writeAll("    movd %eax, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+        invalidateVar(func, dest);
         try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
         return;
     }
@@ -1502,13 +1963,15 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
         if (source_width.len == 0 or source_width[0] != 'f') {
             try evalOperand(writer, func, parseOperand(operand), "rax");
             try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+            invalidateVar(func, dest);
+            try storeRegToVar(writer, func, dest, "rax", true);
             return;
         }
         try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
         try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    movd %xmm0, %eax\n");
         try writer.writeAll(if (std.mem.eql(u8, target, "u32")) "    movl %eax, %eax\n" else "    movslq %eax, %rax\n");
-        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+        invalidateVar(func, dest);
+        try storeRegToVar(writer, func, dest, "rax", true);
         return;
     }
     try evalOperand(writer, func, parseOperand(operand), "rax");
@@ -1532,7 +1995,8 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
     else if (std.mem.eql(u8, kind, "zext"))
         try writer.writeAll("    movl %eax, %eax\n");
     // bitcast / assume_borrow / assume_safe are bit-preserving annotations.
-    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+    invalidateVar(func, dest);
+    try storeRegToVar(writer, func, dest, "rax", true);
 }
 
 fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: []const u8) !void {
@@ -1579,7 +2043,7 @@ fn operandsUnsigned(func: *Func, args: []const []const u8) bool {
 }
 
 fn storeResult(writer: *std.Io.Writer, func: *Func, dest: []const u8) !void {
-    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+    try storeRegToVar(writer, func, dest, "rax", true);
 }
 
 fn immOf(op: Operand) ?i64 {
@@ -1609,6 +2073,20 @@ fn pow2Shift(v: i64) ?u6 {
     return n;
 }
 
+/// Match `v == factor * 2^shift` for `factor in {3, 5, 9}` and `shift >= 1`
+/// (e.g. `40 = 5 * 8` for `NODE_SIZE`).
+fn mulLeaShift(v: i64) ?struct { scale: u8, shift: u6 } {
+    if (v <= 0) return null;
+    const u: u64 = @intCast(v);
+    const tz: u6 = @intCast(@ctz(u));
+    if (tz == 0) return null;
+    const odd = u >> tz;
+    if (odd == 3 or odd == 5 or odd == 9) {
+        return .{ .scale = @intCast(odd - 1), .shift = tz };
+    }
+    return null;
+}
+
 fn shiftMnemonic(func: *Func, op_name: []const u8, args: []const []const u8) ?[]const u8 {
     if (std.mem.eql(u8, op_name, "shl")) return "shlq";
     if (std.mem.eql(u8, op_name, "lshr")) return "shrq";
@@ -1622,17 +2100,17 @@ fn shiftMnemonic(func: *Func, op_name: []const u8, args: []const []const u8) ?[]
 /// divide-by-zero / overflow and folding would erase that trap.
 fn foldConstBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !bool {
     if (args.len == 1) {
-        const a = immOf(parseOperand(args[0])) orelse return false;
+        const a = resolveImm(func, args[0]) orelse return false;
         const r: i64 = if (std.mem.eql(u8, op_name, "neg")) -%a else if (std.mem.eql(u8, op_name, "not")) ~a else return false;
         try encoder.line(writer, "    movq ${d}, %rax", .{r});
-        try storeResult(writer, func, dest);
+        invalidateVar(func, dest);
+        if (!func.pinned_vars.contains(dest)) try func.const_vals.put(dest, r);
+        try storeRegToVar(writer, func, dest, "rax", false);
         return true;
     }
     if (args.len < 2) return false;
-    const op0 = parseOperand(args[0]);
-    const op1 = parseOperand(args[1]);
-    const a = immOf(op0) orelse return false;
-    const b = immOf(op1) orelse return false;
+    const a = resolveImm(func, args[0]) orelse return false;
+    const b = resolveImm(func, args[1]) orelse return false;
 
     var result: ?i64 = null;
     if (std.mem.eql(u8, op_name, "add")) result = a +% b else if (std.mem.eql(u8, op_name, "sub")) result = a -% b else if (std.mem.eql(u8, op_name, "mul")) result = a *% b else if (std.mem.eql(u8, op_name, "and")) result = a & b else if (std.mem.eql(u8, op_name, "or")) result = a | b else if (std.mem.eql(u8, op_name, "xor")) result = a ^ b;
@@ -1658,7 +2136,9 @@ fn foldConstBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
         }
     }
     try encoder.line(writer, "    movq ${d}, %rax", .{result.?});
-    try storeResult(writer, func, dest);
+    invalidateVar(func, dest);
+    if (!func.pinned_vars.contains(dest)) try func.const_vals.put(dest, result.?);
+    try storeRegToVar(writer, func, dest, "rax", false);
     return true;
 }
 
@@ -1667,34 +2147,61 @@ fn foldConstBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
 /// encode (imm32 for ALU, imm8 for shifts) are used.
 fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !bool {
     if (args.len < 2) return false;
+    const imm0 = resolveImm(func, args[0]);
+    const imm1 = resolveImm(func, args[1]);
+    if (imm0 != null and imm1 != null) return false; // both-fold path
 
     // SEG94: identity selection. SLA emits these constantly (e.g. `x = add
     // zero, 0`); materialising the identity operand in %rcx is pure noise.
-    if (immOf(parseOperand(args[1]))) |b| {
+    if (imm1) |b| {
         const identity = (std.mem.eql(u8, op_name, "add") or
             std.mem.eql(u8, op_name, "or") or std.mem.eql(u8, op_name, "sub")) and b == 0 or
             (std.mem.eql(u8, op_name, "mul") and b == 1) or
             (std.mem.eql(u8, op_name, "and") and b == -1);
         if (identity) {
             try evalOperand(writer, func, parseOperand(args[0]), "rax");
+            invalidateVar(func, dest);
             try storeResult(writer, func, dest);
             return true;
         }
         if (std.mem.eql(u8, op_name, "mul") and b == 0) {
             try writer.writeAll("    xorq %rax, %rax\n");
-            try storeResult(writer, func, dest);
+            invalidateVar(func, dest);
+            if (!func.pinned_vars.contains(dest)) try func.const_vals.put(dest, 0);
+            try storeRegToVar(writer, func, dest, "rax", false);
             return true;
         }
     }
 
-    // SEG94: mul-by-small-constant -> one VEX-free LEA. K-1 must fit the
-    // x86 scale field {1,2,4,8}; K=2 is already a shift under `mul`.
+    // `and x, 0xffffffff` -> zero-extending `movl %eax, %eax` (2 bytes, no imm64).
+    if (std.mem.eql(u8, op_name, "and")) {
+        if (imm1) |b| {
+            if (b == 0xffffffff) {
+                try evalOperand(writer, func, parseOperand(args[0]), "rax");
+                try writer.writeAll("    movl %eax, %eax\n");
+                invalidateVar(func, dest);
+                try storeResult(writer, func, dest);
+                return true;
+            }
+        }
+    }
+
+    // SEG94: mul-by-small-constant -> one VEX-free LEA (plus optional shift).
     if (std.mem.eql(u8, op_name, "mul")) {
-        if (immOf(parseOperand(args[1]))) |b| {
+        if (imm1) |b| {
             if (b == 3 or b == 5 or b == 9) {
                 const scale: u8 = @intCast(b - 1);
                 try evalOperand(writer, func, parseOperand(args[0]), "rax");
                 try encoder.line(writer, "    leaq (%rax,%rax,{d}), %rax", .{scale});
+                invalidateVar(func, dest);
+                try storeResult(writer, func, dest);
+                return true;
+            }
+            if (mulLeaShift(b)) |ls| {
+                try evalOperand(writer, func, parseOperand(args[0]), "rax");
+                try encoder.line(writer, "    leaq (%rax,%rax,{d}), %rax", .{ls.scale});
+                try encoder.line(writer, "    shlq ${d}, %rax", .{ls.shift});
+                invalidateVar(func, dest);
                 try storeResult(writer, func, dest);
                 return true;
             }
@@ -1702,23 +2209,24 @@ fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name
     }
     const op0 = parseOperand(args[0]);
     const op1 = parseOperand(args[1]);
-    if (immOf(op0) != null and immOf(op1) != null) return false; // both-fold path
 
     // `mul` by a positive power of two -> left shift (low 64 bits agree).
     if (std.mem.eql(u8, op_name, "mul")) {
-        if (immOf(op1)) |b| {
+        if (imm1) |b| {
             if (pow2Shift(b)) |n| {
                 try evalOperand(writer, func, op0, "rax");
                 try encoder.line(writer, "    shlq ${d}, %rax", .{n});
+                invalidateVar(func, dest);
                 try storeResult(writer, func, dest);
                 return true;
             }
         }
-        if (immOf(op0)) |a| {
+        if (imm0) |a| {
             if (pow2Shift(a)) |n| {
                 try evalOperand(writer, func, op1, "rcx");
                 try encoder.line(writer, "    shlq ${d}, %rcx", .{n});
                 try writer.writeAll("    movq %rcx, %rax\n");
+                invalidateVar(func, dest);
                 try storeResult(writer, func, dest);
                 return true;
             }
@@ -1726,11 +2234,12 @@ fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name
         return false;
     }
 
-    const b = immOf(op1) orelse return false;
+    const b = imm1 orelse return false;
     if (isOp(op_name, &.{ "add", "sub", "and", "or", "xor" })) {
         if (b < -2147483648 or b > 2147483647) return false;
         try evalOperand(writer, func, op0, "rax");
         try encoder.line(writer, "    {s}q ${d}, %rax", .{ op_name, b });
+        invalidateVar(func, dest);
         try storeResult(writer, func, dest);
         return true;
     }
@@ -1744,10 +2253,26 @@ fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name
         const n: u6 = @intCast(b & 63);
         try evalOperand(writer, func, op0, "rax");
         try encoder.line(writer, "    {s} ${d}, %rax", .{ mnem, n });
+        invalidateVar(func, dest);
         try storeResult(writer, func, dest);
         return true;
     }
     return false;
+}
+
+/// If operand `arg` is a variable currently resident in a callee-saved home
+/// register or `%r11`, return `"%reg"` so binary/cmp ops can read it directly.
+fn directSrcReg(func: *const Func, arg: []const u8) ?[]const u8 {
+    const op = parseOperand(arg);
+    if (op != .variable) return null;
+    const name = op.variable;
+    if (func.stack_vars.contains(name)) return null;
+    if (func.const_vals.contains(name)) return null;
+    if (func.reg_homes.get(name)) |r| return r;
+    if (func.r11_var) |rv| {
+        if (std.mem.eql(u8, rv, name)) return "r11";
+    }
+    return null;
 }
 
 fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []const u8, args: []const []const u8) !void {
@@ -1761,19 +2286,26 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
     } else if (std.mem.eql(u8, op_name, "not")) {
         try writer.writeAll("    notq %rax\n");
     } else if (args.len >= 2) {
-        try evalOperand(writer, func, parseOperand(args[1]), "rcx");
+        const direct_eligible = isOp(op_name, &.{ "add", "sub", "mul", "and", "or", "xor", "eq", "ne", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge", "gt", "lt", "ge", "le" });
+        const rhs_reg: []const u8 = if (direct_eligible) (directSrcReg(func, args[1]) orelse blk: {
+            try evalOperand(writer, func, parseOperand(args[1]), "rcx");
+            break :blk "rcx";
+        }) else blk: {
+            try evalOperand(writer, func, parseOperand(args[1]), "rcx");
+            break :blk "rcx";
+        };
         if (std.mem.eql(u8, op_name, "add"))
-            try writer.writeAll("    addq %rcx, %rax\n")
+            try encoder.line(writer, "    addq %{s}, %rax", .{rhs_reg})
         else if (std.mem.eql(u8, op_name, "sub"))
-            try writer.writeAll("    subq %rcx, %rax\n")
+            try encoder.line(writer, "    subq %{s}, %rax", .{rhs_reg})
         else if (std.mem.eql(u8, op_name, "mul"))
-            try writer.writeAll("    imulq %rcx, %rax\n")
+            try encoder.line(writer, "    imulq %{s}, %rax", .{rhs_reg})
         else if (std.mem.eql(u8, op_name, "and"))
-            try writer.writeAll("    andq %rcx, %rax\n")
+            try encoder.line(writer, "    andq %{s}, %rax", .{rhs_reg})
         else if (std.mem.eql(u8, op_name, "or"))
-            try writer.writeAll("    orq %rcx, %rax\n")
+            try encoder.line(writer, "    orq %{s}, %rax", .{rhs_reg})
         else if (std.mem.eql(u8, op_name, "xor"))
-            try writer.writeAll("    xorq %rcx, %rax\n")
+            try encoder.line(writer, "    xorq %{s}, %rax", .{rhs_reg})
         else if (std.mem.eql(u8, op_name, "sdiv") or std.mem.eql(u8, op_name, "div")) {
             try writer.writeAll("    cqto\n    idivq %rcx\n");
         } else if (std.mem.eql(u8, op_name, "srem") or std.mem.eql(u8, op_name, "rem")) {
@@ -1810,7 +2342,7 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
         {
             const unsigned = operandsUnsigned(func, args);
             const set = if (std.mem.eql(u8, op_name, "eq")) "sete" else if (std.mem.eql(u8, op_name, "ne")) "setne" else if (std.mem.eql(u8, op_name, "slt")) "setl" else if (std.mem.eql(u8, op_name, "sle")) "setle" else if (std.mem.eql(u8, op_name, "sgt")) "setg" else if (std.mem.eql(u8, op_name, "sge")) "setge" else if (std.mem.eql(u8, op_name, "ult")) "setb" else if (std.mem.eql(u8, op_name, "ule")) "setbe" else if (std.mem.eql(u8, op_name, "ugt")) "seta" else if (std.mem.eql(u8, op_name, "uge")) "setae" else if (std.mem.eql(u8, op_name, "gt")) (if (unsigned) "seta" else "setg") else if (std.mem.eql(u8, op_name, "lt")) (if (unsigned) "setb" else "setl") else if (std.mem.eql(u8, op_name, "ge")) (if (unsigned) "setae" else "setge") else (if (unsigned) "setbe" else "setle");
-            try writer.writeAll("    cmpq %rcx, %rax\n");
+            try encoder.line(writer, "    cmpq %{s}, %rax", .{rhs_reg});
             try encoder.line(writer, "    {s} %al", .{set});
             try writer.writeAll("    movzbq %al, %rax\n");
         } else {
@@ -1821,7 +2353,8 @@ fn emitBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name: []
         std.debug.print("unary op unsupported: {s}\n", .{op_name});
         return error.UnsupportedOp;
     }
-    try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+    invalidateVar(func, dest);
+    try storeResult(writer, func, dest);
 }
 
 /// SysV AMD64: integer arguments 7+ travel on the stack, pushed right-to-left
@@ -1942,6 +2475,7 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
     if (std.mem.eql(u8, callee, "sa_print_i64")) {
         if (args.items.len == 0) return error.BadCall;
         try evalOperand(writer, func, parseOperand(args.items[0]), "rdi");
+        func.r11_var = null;
         try writer.writeAll("    call __sa_print_i64\n");
         return;
     }
@@ -1949,6 +2483,7 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         if (args.items.len == 0) return error.BadCall;
         try evalOperand(writer, func, parseOperand(args.items[0]), "rsi");
         if (args.items.len > 1) try evalOperand(writer, func, parseOperand(args.items[1]), "rdx") else try writer.writeAll("    movq $0, %rdx\n");
+        func.r11_var = null;
         try writer.writeAll("    movq $1, %rdi\n    movq $1, %rax\n    syscall\n");
         return;
     }
@@ -1965,10 +2500,12 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
     for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
         try evalOperand(writer, func, parseOperand(arg), argregs[i]);
     }
+    func.r11_var = null;
     try encoder.line(writer, "    call {s}", .{plainName(callee)});
     if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
     if (dest) |name| {
-        try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+        invalidateVar(func, name);
+        try storeRegToVar(writer, func, name, "rax", true);
         // A call returning a heap pointer yields a pointer value: later
         // `name+off` accesses must dereference it, not index the frame slot.
         if (returnsPtr(callee)) try func.heap_vars.put(name, {});
@@ -1987,9 +2524,13 @@ fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text
     }
     // Resolve the target last: stack-arg evaluation may use %r10 itself.
     try evalOperand(writer, func, parseOperand(callee), "r10");
+    func.r11_var = null;
     try writer.writeAll("    call *%r10\n");
     if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
-    if (dest) |name| try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(name)});
+    if (dest) |name| {
+        invalidateVar(func, name);
+        try storeRegToVar(writer, func, name, "rax", true);
+    }
 }
 
 /// SEG70 (emitter proper): drop stores to frame slots that are never read
@@ -2015,119 +2556,152 @@ fn isMovStoreMnemonic(mnem: []const u8) bool {
         std.mem.eql(u8, mnem, "movl") or std.mem.eql(u8, mnem, "movw");
 }
 
+const RegMov = struct { src: []const u8, dst: []const u8 };
+
+fn parseMovRegToReg64(line: []const u8) ?RegMov {
+    const t = std.mem.trimStart(u8, line, " \t");
+    if (!std.mem.startsWith(u8, t, "movq ")) return null;
+    const args = std.mem.trim(u8, t["movq ".len..], " \t\r\n");
+    const comma = std.mem.indexOfScalar(u8, args, ',') orelse return null;
+    const src = std.mem.trim(u8, args[0..comma], " \t");
+    const dst = std.mem.trim(u8, args[comma + 1 ..], " \t");
+    if (src.len < 2 or dst.len < 2 or src[0] != '%' or dst[0] != '%') return null;
+    if (std.mem.indexOfScalar(u8, src, '(') != null or std.mem.indexOfScalar(u8, dst, '(') != null) return null;
+    return .{ .src = src, .dst = dst };
+}
+
+fn isPureMovToReg64(t: []const u8, target_reg: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, t, "movq ")) return null;
+    const args = std.mem.trim(u8, t["movq ".len..], " \t\r\n");
+    const comma = std.mem.indexOfScalar(u8, args, ',') orelse return null;
+    const src = std.mem.trim(u8, args[0..comma], " \t");
+    const dst = std.mem.trim(u8, args[comma + 1 ..], " \t");
+    if (!std.mem.eql(u8, dst, target_reg)) return null;
+    if (src.len == 0 or (src[0] != '$' and src[0] != '%')) return null;
+    if (std.mem.indexOfScalar(u8, src, '(') != null) return null;
+    return src;
+}
+
 fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []const u8, func: *const Func) !void {
-    const has_write_only = func.has_write_only;
-    // SEG94: orphan stores from MIR. A slot the precise liveness never
-    // marks live is unread; its store can be dropped even when some other
-    // frame address is taken (that alias cannot name a provably-unread
-    // slot because `&v` would have pinned it in the MIR).
-    var mir_dead = std.StringHashMap(void).init(allocator);
-    defer mir_dead.deinit();
-    if (func.mir) |*m| {
-        // Same back-edge soundness gate as slot assignment: MIR liveness
-        // under-approximates on loops, so an "unread" slot may be read on a
-        // later iteration. Loop functions keep the legacy drop rule.
-        if (m.back_edges == 0) {
-            for (m.slots, 0..) |name, i| {
-                if (!m.isNeverRead(i) or m.slot_pinned[i]) continue;
-                if (func.var_offsets.get(name)) |off| {
-                    var buf: [32]u8 = undefined;
-                    const key = std.fmt.bufPrint(&buf, "{d}", .{off}) catch continue;
-                    try mir_dead.put(try allocator.dupe(u8, key), {});
-                }
-            }
-        }
-    }
-    // bit 1 = read as source/address, bit 2 = written as store destination
-    var mem_flags = std.StringHashMap(u8).init(allocator);
-    defer mem_flags.deinit();
-    // A `leaq N(%rbp), %reg` hands the frame address to a pointer that can
-    // read/write neighbouring offsets (output buffers, stack arrays, `&v`).
-    // Literal-offset reads cannot see those aliases, so when any frame
-    // address is taken we disable dropping entirely for this function.
-    var frame_address_taken = false;
-    // SEG94: exact frame offsets whose address escapes via `leaq`. A slot
-    // whose address escapes can be written through a pointer even when the
-    // literal-offset scan sees only a store, so it is never an orphan.
-    var leaked_offsets = std.StringHashMap(void).init(allocator);
-    defer leaked_offsets.deinit();
+    // Pass 1: store->load forwarding, redundant reload, self-mov removal,
+    // adjacent inverse reg-mov removal, and fallthrough jmp removal.
+    var fwd_buf: std.Io.Writer.Allocating = .init(allocator);
+    defer fwd_buf.deinit();
 
-    // First pass: which offsets are ever observed as a source/address?
-    // Skipped for functions with no write-only variable: there is no dead
-    // store to find, but the load-forwarding rules below still apply.
-    var pos: usize = 0;
-    if (has_write_only) {
-        while (pos < text.len) {
-            const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
-            const line = std.mem.trimStart(u8, text[pos..nl], " \t");
-            if (line.len != 0 and line[0] != '.' and line[0] != '#') {
-                const sp = std.mem.indexOfAny(u8, line, " \t");
-                if (sp) |s| {
-                    const mnem = line[0..s];
-                    if (std.mem.eql(u8, mnem, "leaq")) {
-                        const a = std.mem.trim(u8, line[s..], " \t\n");
-                        if (deadStoreOffset(a)) |lo| {
-                            frame_address_taken = true;
-                            try leaked_offsets.put(try allocator.dupe(u8, lo), {});
-                        } else if (std.mem.indexOf(u8, a, "(%rbp)") != null) {
-                            frame_address_taken = true;
-                        }
-                    }
-                    const args = std.mem.trim(u8, line[s..], " \t\n");
-                    var ops: [4][]const u8 = undefined;
-                    var nops: usize = 0;
-                    var ai = std.mem.splitScalar(u8, args, ',');
-                    while (ai.next()) |raw_op| {
-                        if (nops >= ops.len) break;
-                        ops[nops] = std.mem.trim(u8, raw_op, " \t");
-                        nops += 1;
-                    }
-                    if (isMovStoreMnemonic(mnem) and nops == 2) {
-                        if (deadStoreOffset(ops[0])) |off| {
-                            const gop = try mem_flags.getOrPut(off);
-                            if (!gop.found_existing) gop.value_ptr.* = 0;
-                            gop.value_ptr.* |= 1;
-                        }
-                        if (deadStoreOffset(ops[1])) |off| {
-                            const gop = try mem_flags.getOrPut(off);
-                            if (!gop.found_existing) gop.value_ptr.* = 0;
-                            gop.value_ptr.* |= 2;
-                        }
-                    } else {
-                        for (ops[0..nops]) |op| {
-                            if (deadStoreOffset(op)) |off| {
-                                const gop = try mem_flags.getOrPut(off);
-                                if (!gop.found_existing) gop.value_ptr.* = 0;
-                                gop.value_ptr.* |= 1;
-                            }
-                        }
-                    }
-                }
-            }
-            pos = if (nl < text.len) nl + 1 else text.len;
-        }
-    }
-    const allow_drop = has_write_only and !frame_address_taken;
-    pos = 0;
-
-    // Second pass: drop write-only stores and apply the seg-57 store→load /
-    // redundant-reload rules with one-line lookahead. We call the peephole's
-    // rule parsers directly (they are the right *semantic* layer) but do it
-    // inside the buffered per-function pass: a streaming writer filter costs
-    // ~7% compile time on the 83 KB JSON drivers, over the 5% budget.
     var known_mem: ?[]const u8 = null;
     var held: ?[]const u8 = null;
     var rewrite: [256]u8 = undefined;
-    pos = 0;
+    var pos: usize = 0;
     while (pos < text.len) {
         const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
         const line = text[pos..nl];
-        var drop = false;
+        pos = if (nl < text.len) nl + 1 else text.len;
+
+        if (parseMovRegToReg64(line)) |rm| {
+            if (std.mem.eql(u8, rm.src, rm.dst)) continue;
+        }
+
+        if (held) |h| {
+            var forwarded = false;
+            var dropped_curr = false;
+            if (opt_config.dead_jmp) {
+                if (peephole.jmpTarget(h)) |target| {
+                    if (peephole.isLabelLine(line, target)) {
+                        known_mem = null;
+                        held = line;
+                        continue;
+                    }
+                }
+            }
+            if (peephole.parseMovRegToMem(h)) |st| {
+                if (peephole.parseMovMemToReg(line)) |ld| {
+                    if (std.mem.eql(u8, st.mem, ld.mem)) {
+                        try emitHeldLine(&fwd_buf.writer, h, &known_mem);
+                        try fwd_buf.writer.writeAll("\n");
+                        if (std.mem.eql(u8, st.reg, ld.reg)) {
+                            dropped_curr = true;
+                        } else {
+                            held = std.fmt.bufPrint(&rewrite, "    movq {s}, {s}", .{ st.reg, ld.reg }) catch h;
+                            forwarded = true;
+                        }
+                    }
+                }
+            } else if (parseMovRegToReg64(h)) |r1| {
+                if (parseMovRegToReg64(line)) |r2| {
+                    if (std.mem.eql(u8, r1.src, r2.dst) and std.mem.eql(u8, r1.dst, r2.src)) {
+                        try emitHeldLine(&fwd_buf.writer, h, &known_mem);
+                        try fwd_buf.writer.writeAll("\n");
+                        dropped_curr = true;
+                    }
+                }
+            }
+            if (!forwarded and !dropped_curr) {
+                try emitHeldLine(&fwd_buf.writer, h, &known_mem);
+                try fwd_buf.writer.writeAll("\n");
+                held = line;
+            } else if (dropped_curr) {
+                held = null;
+            }
+        } else {
+            held = line;
+        }
+    }
+    if (held) |h| {
+        try emitHeldLine(&fwd_buf.writer, h, &known_mem);
+        try fwd_buf.writer.writeAll("\n");
+    }
+
+    const fwd_text = fwd_buf.written();
+
+    // Pass 2: collect frame-slot read/write flags on the forwarded stream so
+    // slots whose reads were all eliminated by forwarding or constant folding
+    // become dead stores and are dropped too.
+    var mir_dead = std.StringHashMap(void).init(allocator);
+    defer mir_dead.deinit();
+    if (func.mir) |*m| {
+        if (m.back_edges == 0) {
+            var off_live = std.StringHashMap(bool).init(allocator);
+            defer off_live.deinit();
+            for (m.slots, 0..) |name, i| {
+                const off = func.var_offsets.get(name) orelse continue;
+                var buf: [32]u8 = undefined;
+                const key = std.fmt.bufPrint(&buf, "{d}", .{off}) catch continue;
+                const slot_dead = m.isNeverRead(i) and !m.slot_pinned[i];
+                if (off_live.get(key)) |already_live| {
+                    if (!slot_dead and !already_live) try off_live.put(try allocator.dupe(u8, key), true);
+                } else {
+                    try off_live.put(try allocator.dupe(u8, key), !slot_dead);
+                }
+            }
+            var oit = off_live.iterator();
+            while (oit.next()) |e| {
+                if (!e.value_ptr.*) try mir_dead.put(e.key_ptr.*, {});
+            }
+        }
+    }
+
+    var mem_flags = std.StringHashMap(u8).init(allocator);
+    defer mem_flags.deinit();
+    var frame_address_taken = false;
+
+    var lines = std.array_list.Managed([]const u8).init(allocator);
+    defer lines.deinit();
+
+    pos = 0;
+    while (pos < fwd_text.len) {
+        const nl = std.mem.indexOfScalarPos(u8, fwd_text, pos, '\n') orelse fwd_text.len;
+        const line = fwd_text[pos..nl];
+        pos = if (nl < fwd_text.len) nl + 1 else fwd_text.len;
+        try lines.append(line);
+
         const t = std.mem.trimStart(u8, line, " \t");
         if (t.len != 0 and t[0] != '.' and t[0] != '#') {
-            const sp = std.mem.indexOfAny(u8, t, " \t");
-            if (sp) |s| {
+            if (std.mem.indexOfAny(u8, t, " \t")) |s| {
                 const mnem = t[0..s];
+                if (std.mem.eql(u8, mnem, "leaq")) {
+                    const a = std.mem.trim(u8, t[s..], " \t\n");
+                    if (std.mem.indexOf(u8, a, "(%rbp)") != null) frame_address_taken = true;
+                }
                 const args = std.mem.trim(u8, t[s..], " \t\n");
                 var ops: [4][]const u8 = undefined;
                 var nops: usize = 0;
@@ -2138,52 +2712,124 @@ fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []
                     nops += 1;
                 }
                 if (isMovStoreMnemonic(mnem) and nops == 2) {
-                    if (deadStoreOffset(ops[0]) == null) {
-                        if (deadStoreOffset(ops[1])) |off| {
-                            if (mir_dead.contains(off)) {
-                                drop = true;
-                            } else if (allow_drop and (mem_flags.get(off) orelse 0) == 2) drop = true;
+                    if (deadStoreOffset(ops[0])) |off| {
+                        const gop = try mem_flags.getOrPut(off);
+                        if (!gop.found_existing) gop.value_ptr.* = 0;
+                        gop.value_ptr.* |= 1;
+                    }
+                    if (deadStoreOffset(ops[1])) |off| {
+                        const gop = try mem_flags.getOrPut(off);
+                        if (!gop.found_existing) gop.value_ptr.* = 0;
+                        gop.value_ptr.* |= 2;
+                    }
+                } else {
+                    for (ops[0..nops]) |op| {
+                        if (deadStoreOffset(op)) |off| {
+                            const gop = try mem_flags.getOrPut(off);
+                            if (!gop.found_existing) gop.value_ptr.* = 0;
+                            gop.value_ptr.* |= 1;
                         }
                     }
                 }
             }
         }
-        if (drop) {
-            pos = if (nl < text.len) nl + 1 else text.len;
+    }
+
+    const allow_drop = !frame_address_taken;
+    const dead = try allocator.alloc(bool, lines.items.len);
+    defer allocator.free(dead);
+    @memset(dead, false);
+
+    // Mark dead frame-slot stores.
+    for (lines.items, 0..) |line, i| {
+        const t = std.mem.trimStart(u8, line, " \t");
+        if (t.len == 0 or t[0] == '.' or t[0] == '#') continue;
+        const s = std.mem.indexOfAny(u8, t, " \t") orelse continue;
+        const mnem = t[0..s];
+        if (!isMovStoreMnemonic(mnem)) continue;
+        const args = std.mem.trim(u8, t[s..], " \t\n");
+        const comma = std.mem.indexOfScalar(u8, args, ',') orelse continue;
+        const op0 = std.mem.trim(u8, args[0..comma], " \t");
+        const op1 = std.mem.trim(u8, args[comma + 1 ..], " \t");
+        if (deadStoreOffset(op0) == null) {
+            if (deadStoreOffset(op1)) |off| {
+                if (mir_dead.contains(off) or (allow_drop and (mem_flags.get(off) orelse 0) == 2)) {
+                    dead[i] = true;
+                }
+            }
+        }
+    }
+
+    // Pass 3: backward intra-block dead %rax / %r11 move cleanup (drops dead
+    // `movq $imm, %rax` left behind by dropped frame stores and unused `%r11`
+    // write-through copies). Conservative across all labels and branches.
+    var rax_live = true;
+    var r11_live = true;
+    var i = lines.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (dead[i]) continue;
+        const t = std.mem.trim(u8, lines.items[i], " \t\r\n");
+        if (t.len == 0 or t[0] == '.' or t[0] == '#') continue;
+        if (t[t.len - 1] == ':' or std.mem.startsWith(u8, t, "jmp ") or std.mem.startsWith(u8, t, "j")) {
+            rax_live = true;
+            r11_live = true;
             continue;
         }
-        if (held) |h| {
-            var forwarded = false;
-            var dropped_load = false;
-            if (peephole.parseMovRegToMem(h)) |st| {
-                if (peephole.parseMovMemToReg(line)) |ld| {
-                    if (std.mem.eql(u8, st.mem, ld.mem)) {
-                        try emitHeldLine(writer, h, &known_mem);
-                        try writer.writeAll("\n");
-                        if (std.mem.eql(u8, st.reg, ld.reg)) {
-                            dropped_load = true; // value already in that reg
-                        } else {
-                            held = std.fmt.bufPrint(&rewrite, "    movq {s}, {s}", .{ st.reg, ld.reg }) catch h;
-                            forwarded = true;
-                        }
-                    }
-                }
-            }
-            if (!forwarded and !dropped_load) {
-                try emitHeldLine(writer, h, &known_mem);
-                try writer.writeAll("\n");
-                held = line;
-            } else if (dropped_load) {
-                held = null;
-            }
-            // forwarded: `held` already holds the rewritten current line.
-        } else {
-            held = line;
+        if (std.mem.startsWith(u8, t, "ret") or std.mem.startsWith(u8, t, "leave") or std.mem.startsWith(u8, t, "syscall")) {
+            rax_live = true;
+            r11_live = false;
+            continue;
         }
-        pos = if (nl < text.len) nl + 1 else text.len;
+        if (std.mem.startsWith(u8, t, "call")) {
+            rax_live = true;
+            r11_live = false;
+            continue;
+        }
+        if (isPureMovToReg64(t, "%rax")) |src| {
+            const reads_rax = std.mem.indexOf(u8, src, "rax") != null or std.mem.indexOf(u8, src, "eax") != null or
+                std.mem.indexOf(u8, src, "ax") != null or std.mem.indexOf(u8, src, "al") != null;
+            if (!reads_rax) {
+                if (!rax_live) {
+                    dead[i] = true;
+                    continue;
+                }
+                rax_live = false;
+                if (std.mem.indexOf(u8, src, "r11") != null) r11_live = true;
+                continue;
+            }
+        }
+        if (isPureMovToReg64(t, "%r11")) |src| {
+            const reads_r11 = std.mem.indexOf(u8, src, "r11") != null;
+            if (!reads_r11) {
+                if (!r11_live) {
+                    dead[i] = true;
+                    continue;
+                }
+                r11_live = false;
+                if (std.mem.indexOf(u8, src, "rax") != null or std.mem.indexOf(u8, src, "eax") != null or
+                    std.mem.indexOf(u8, src, "ax") != null or std.mem.indexOf(u8, src, "al") != null)
+                {
+                    rax_live = true;
+                }
+                continue;
+            }
+        }
+        if (std.mem.indexOf(u8, t, "rax") != null or std.mem.indexOf(u8, t, "eax") != null or
+            std.mem.indexOf(u8, t, "ax") != null or std.mem.indexOf(u8, t, "al") != null or
+            std.mem.indexOf(u8, t, "cqto") != null or std.mem.indexOf(u8, t, "idiv") != null or
+            std.mem.indexOf(u8, t, "divq") != null)
+        {
+            rax_live = true;
+        }
+        if (std.mem.indexOf(u8, t, "r11") != null) {
+            r11_live = true;
+        }
     }
-    if (held) |h| {
-        try emitHeldLine(writer, h, &known_mem);
+
+    for (lines.items, 0..) |line, idx| {
+        if (dead[idx]) continue;
+        try writer.writeAll(line);
         try writer.writeAll("\n");
     }
 }
@@ -2213,194 +2859,6 @@ fn emitHeldLine(writer: *std.Io.Writer, line: []const u8, known_mem: *?[]const u
     try writer.writeAll(line);
 }
 
-/// SEG94 step (b): rewrite the emitted per-function stream using the
-/// linear-scan assignment. `#RAOP:<pos>` markers tie emitted lines to MIR
-/// ops; a slot's value moves from its frame slot into a callee-saved register
-/// on definition and is written back when it stops being live. All other
-/// lines pass through untouched, so no emit helper needs a register mode.
-fn raSlotAtOffset(func: *const Func, off: []const u8, op_pos: ?usize, need_def: bool) ?usize {
-    const m = &func.mir.?;
-    var best: ?usize = null;
-    for (m.slots, 0..) |name, i| {
-        const r = func.ra_regs.?[i] orelse continue;
-        _ = r;
-        const o = func.var_offsets.get(name) orelse continue;
-        var buf: [32]u8 = undefined;
-        const key = std.fmt.bufPrint(&buf, "{d}", .{o}) catch continue;
-        if (!std.mem.eql(u8, key, off)) continue;
-        if (op_pos) |p| {
-            var is_def = false;
-            var is_use = false;
-            for (m.ops) |op| {
-                if (op.pos != p) continue;
-                for (op.defs) |d| if (d == i) {
-                    is_def = true;
-                };
-                for (op.uses) |u| if (u == i) {
-                    is_use = true;
-                };
-            }
-            if (need_def and !is_def) continue;
-            if (!need_def and !is_use) continue;
-        }
-        best = i;
-        if (need_def) break;
-    }
-    return best;
-}
-
-fn applyLinearScan(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []const u8, func: *Func) !void {
-    const m = &func.mir.?;
-    const n = m.slots.len;
-    const wpb = m.words_per_block;
-    const resident = try allocator.alloc(bool, n);
-    defer allocator.free(resident);
-    @memset(resident, false);
-    var cur_op: ?usize = null;
-    var pushed = false;
-    var used_regs = std.mem.zeroes([lsra.REG_COUNT]bool);
-    for (func.ra_regs.?) |r| {
-        if (r) |ri| used_regs[ri] = true;
-    }
-
-    var pos: usize = 0;
-    while (pos < text.len) {
-        const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
-        const line = text[pos..nl];
-        pos = if (nl < text.len) nl + 1 else text.len;
-        const t = std.mem.trimStart(u8, line, " \t");
-
-        if (std.mem.startsWith(u8, t, "#RAOP:")) {
-            cur_op = std.fmt.parseInt(usize, t["#RAOP:".len..], 10) catch null;
-            if (cur_op) |p| {
-                var oi: ?usize = null;
-                for (m.ops, 0..) |op, k| {
-                    if (op.pos == p) {
-                        oi = k;
-                        break;
-                    }
-                }
-                if (oi) |k| {
-                    const live = m.op_live[k * wpb ..][0..wpb];
-                    for (0..n) |i| {
-                        if (!resident[i]) continue;
-                        if (mir.Mir.getBit(live, i)) continue;
-                        // No future read: the step-(a) dead-store pass would
-                        // have dropped this write anyway.
-                        if (m.intervals[i].last < p) {
-                            resident[i] = false;
-                            continue;
-                        }
-                        const r = func.ra_regs.?[i].?;
-                        const off = func.var_offsets.get(m.slots[i]) orelse continue;
-                        try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ lsra.reg_names[r], off });
-                        resident[i] = false;
-                    }
-                    for (0..n) |i| {
-                        if (!mir.Mir.getBit(live, i)) continue;
-                        const r = func.ra_regs.?[i] orelse continue;
-                        if (resident[i]) continue;
-                        // A def at this op establishes the value; loading
-                        // the stale slot would clobber it.
-                        var is_def = false;
-                        for (m.ops[k].defs) |d| if (d == i) {
-                            is_def = true;
-                        };
-                        if (is_def) continue;
-                        const off = func.var_offsets.get(m.slots[i]) orelse continue;
-                        try encoder.line(writer, "    movq {d}(%rbp), %{s}", .{ off, lsra.reg_names[r] });
-                        resident[i] = true;
-                    }
-                }
-            }
-            continue;
-        }
-
-        if (!pushed and std.mem.indexOf(u8, t, "subq $") == 0 and std.mem.indexOf(u8, t, "%rsp") != null) {
-            try writer.writeAll(line);
-            try writer.writeAll("\n");
-            var k: usize = lsra.REG_COUNT;
-            while (k > 0) {
-                k -= 1;
-                if (used_regs[k]) try encoder.line(writer, "    pushq %{s}", .{lsra.reg_names[k]});
-            }
-            pushed = true;
-            continue;
-        }
-        if (std.mem.eql(u8, t, "leave")) {
-            var k: usize = 0;
-            while (k < lsra.REG_COUNT) : (k += 1) {
-                if (used_regs[k]) try encoder.line(writer, "    popq %{s}", .{lsra.reg_names[k]});
-            }
-        }
-
-        // Rewrite scalar slot traffic while the value is register-resident.
-        if (cur_op != null) {
-            if (std.mem.startsWith(u8, t, "movq %rax, -")) {
-                if (std.mem.indexOf(u8, t, "(%rbp)")) |par| {
-                    const offstr = t["movq %rax, ".len..par];
-                    if (raSlotAtOffset(func, offstr, cur_op, true)) |i| {
-                        const r = func.ra_regs.?[i].?;
-                        try encoder.line(writer, "    movq %rax, %{s}", .{lsra.reg_names[r]});
-                        resident[i] = true;
-                        continue;
-                    }
-                }
-            }
-            if (std.mem.startsWith(u8, t, "movq -")) {
-                if (std.mem.indexOf(u8, t, "(%rbp), %")) |par| {
-                    const offstr = t["movq ".len..par];
-                    const dst_raw = t[par + "(%rbp), ".len ..];
-                    const dst = if (dst_raw.len > 0 and dst_raw[0] == '%') dst_raw[1..] else dst_raw;
-                    if (raSlotAtOffset(func, offstr, cur_op, false)) |i| {
-                        if (resident[i]) {
-                            const r = func.ra_regs.?[i].?;
-                            try encoder.line(writer, "    movq %{s}, %{s}", .{ lsra.reg_names[r], dst });
-                            continue;
-                        }
-                    }
-                }
-            }
-        }
-        try writer.writeAll(line);
-        try writer.writeAll("\n");
-    }
-}
-
-fn writeWithoutMarkers(writer: *std.Io.Writer, text: []const u8) !void {
-    var pos: usize = 0;
-    while (pos < text.len) {
-        const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
-        const line = text[pos..nl];
-        pos = if (nl < text.len) nl + 1 else text.len;
-        if (std.mem.startsWith(u8, std.mem.trimStart(u8, line, " \t"), "#RAOP:")) continue;
-        try writer.writeAll(line);
-        try writer.writeAll("\n");
-    }
-}
-
-fn raCountLines(text: []const u8, slot_only: bool) usize {
-    var n: usize = 0;
-    var pos: usize = 0;
-    while (pos < text.len) {
-        const nl = std.mem.indexOfScalarPos(u8, text, pos, '\n') orelse text.len;
-        const line = text[pos..nl];
-        pos = if (nl < text.len) nl + 1 else text.len;
-        const t = std.mem.trimStart(u8, line, " \t");
-        if (t.len == 0 or t[0] == '.' or t[0] == '#' or t[t.len - 1] == ':') continue;
-        if (slot_only and std.mem.indexOf(u8, t, "(%rbp)") == null) continue;
-        n += 1;
-    }
-    return n;
-}
-
-fn raIsBefore(step_a: []const u8, ra: []const u8) bool {
-    const a_slots = raCountLines(step_a, true);
-    const b_slots = raCountLines(ra, true);
-    if (b_slots >= a_slots) return false;
-    return raCountLines(ra, false) <= raCountLines(step_a, false);
-}
-
 fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     if (!opt_config.emitter_roundtrip) {
         try emitFunctionBody(writer, func);
@@ -2409,37 +2867,7 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     var aw: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
     defer aw.deinit();
     try emitFunctionBody(&aw.writer, func);
-    var aw2: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
-    defer aw2.deinit();
-    try dropDeadStores(func.var_offsets.allocator, &aw2.writer, aw.written(), func);
-    if (func.ra_active) {
-        // Second emission with MIR-op markers, used only by the RA pass. The
-        // step-(a) text above never sees a marker, so its peephole facts are
-        // exactly the base behaviour.
-        var awm: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
-        defer awm.deinit();
-        ra_emit_markers = true;
-        defer ra_emit_markers = false;
-        try emitFunctionBody(&awm.writer, func);
-        var awm2: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
-        defer awm2.deinit();
-        try dropDeadStores(func.var_offsets.allocator, &awm2.writer, awm.written(), func);
-        var aw3: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
-        defer aw3.deinit();
-        try applyLinearScan(func.var_offsets.allocator, &aw3.writer, awm2.written(), func);
-        if (raIsBefore(aw2.written(), aw3.written())) {
-            try writer.writeAll(aw3.written());
-        } else {
-            // SEG94: monotone fallback — never emit a register allocation
-            // that is not strictly better in slot traffic and no worse in
-            // total instruction count.
-            lsra_fallback_count += 1;
-            func.ra_active = false;
-            try writeWithoutMarkers(writer, aw2.written());
-        }
-    } else {
-        try writer.writeAll(aw2.written());
-    }
+    try dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
 }
 
 /// SEG94: jump condition for a comparison op whose bool feeds a `br`.
@@ -2462,19 +2890,57 @@ fn isCompareOp(op_name: []const u8) bool {
     return branchCond(op_name, false) != null;
 }
 
+const NextActive = struct { idx: usize, line: []const u8 };
+
 /// Next non-metadata body line after `idx` (source-level lookahead).
-fn nextActiveLine(func: *const Func, idx: usize) ?[]const u8 {
+fn nextActiveLine(func: *const Func, idx: usize) ?NextActive {
     var i = idx + 1;
     while (i < func.body.items.len) : (i += 1) {
         const line = stripComment(func.body.items[i]);
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
         if (std.mem.startsWith(u8, line, "#")) continue;
-        return line;
+        return .{ .idx = i, .line = line };
     }
     return null;
 }
 
+fn emitEpilogue(writer: *std.Io.Writer, func: *const Func) !void {
+    var k: usize = lsra.REG_COUNT;
+    while (k > 0) {
+        k -= 1;
+        if (func.used_callee_regs[k]) try encoder.line(writer, "    popq %{s}", .{lsra.reg_names[k]});
+    }
+    try writer.writeAll("    leave\n    ret\n");
+}
+
+fn resolveForwardTarget(func: *const Func, raw_target: []const u8) ![]const u8 {
+    var cur: []const u8 = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trim(u8, raw_target, " \t") });
+    if (func.forwarding) |map| {
+        var hops: usize = 0;
+        while (hops < 16) : (hops += 1) {
+            if (map.get(cur)) |nxt| {
+                cur = nxt;
+            } else break;
+        }
+    }
+    return cur;
+}
+
+fn castConstVal(val: i64, size: []const u8) ?i64 {
+    const u: u64 = @bitCast(val);
+    if (std.mem.eql(u8, size, "i8")) return @as(i64, @as(i8, @bitCast(@as(u8, @truncate(u)))));
+    if (std.mem.eql(u8, size, "u8")) return @as(i64, @as(u8, @truncate(u)));
+    if (std.mem.eql(u8, size, "i16")) return @as(i64, @as(i16, @bitCast(@as(u16, @truncate(u)))));
+    if (std.mem.eql(u8, size, "u16")) return @as(i64, @as(u16, @truncate(u)));
+    if (std.mem.eql(u8, size, "i32")) return @as(i64, @as(i32, @bitCast(@as(u32, @truncate(u)))));
+    if (std.mem.eql(u8, size, "u32")) return @as(i64, @as(u32, @truncate(u)));
+    if (std.mem.eql(u8, size, "i64") or std.mem.eql(u8, size, "u64") or std.mem.eql(u8, size, "ptr")) return val;
+    return null;
+}
+
 fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
+    func.const_vals.clearRetainingCapacity();
+    func.r11_var = null;
     try encoder.label(writer, func.name);
     try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
     // Callee side of the SysV 7+ argument rule: on entry the stack args are
@@ -2482,37 +2948,37 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
     if (func.params.items.len > 6) {
         for (func.params.items[6..], 0..) |p, j| {
             try encoder.line(writer, "    movq {d}(%rbp), %rax", .{16 + 8 * j});
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(p)});
+            try storeRegToVar(writer, func, p, "rax", false);
         }
     }
+    var used_count: usize = 0;
+    for (func.used_callee_regs) |u| if (u) {
+        used_count += 1;
+    };
     const frame = std.mem.alignForward(i64, -func.next_offset, 16);
-    try encoder.line(writer, "    subq ${d}, %rsp", .{frame});
+    const pad: i64 = if (used_count % 2 == 1) 8 else 0;
+    try encoder.line(writer, "    subq ${d}, %rsp", .{frame + pad});
+    for (0..lsra.REG_COUNT) |k| {
+        if (func.used_callee_regs[k]) try encoder.line(writer, "    pushq %{s}", .{lsra.reg_names[k]});
+    }
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
     for (func.params.items[0..@min(func.params.items.len, argregs.len)], 0..) |p, i| {
-        try encoder.line(writer, "    movq %{s}, {d}(%rbp)", .{ argregs[i], func.slotOffset(p) });
+        try storeRegToVar(writer, func, p, argregs[i], false);
     }
     // Macro-time conditionals (line_classifier.zig:525-542, docs/progress.md:107).
     // `[IF 0]` suppresses its branch through the matching `[END_IF]`; `[ELSE]`
     // flips the current level. Nested levels are ANDed.
     var cond_stack = std.array_list.Managed(bool).init(func.var_offsets.allocator);
-    var skip_next = false;
+    var skip_idx: ?usize = null;
     for (func.body.items, 0..) |raw, body_idx| {
-        if (skip_next) {
-            skip_next = false;
-            continue;
+        if (skip_idx) |si| {
+            if (body_idx == si) {
+                skip_idx = null;
+                continue;
+            }
         }
         const line = stripComment(raw);
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
-        if (func.ra_active and ra_emit_markers) {
-            if (func.mir) |*m| {
-                for (m.ops) |op| {
-                    if (op.pos == body_idx) {
-                        try encoder.line(writer, "#RAOP:{d}", .{op.pos});
-                        break;
-                    }
-                }
-            }
-        }
         if (std.mem.startsWith(u8, line, "[IF ")) {
             const close = std.mem.lastIndexOfScalar(u8, line, ']') orelse continue;
             const cond = std.mem.trim(u8, line[4..close], " \t");
@@ -2543,11 +3009,11 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         if (std.mem.startsWith(u8, line, "EXPAND STR_FROM_CONST ")) {
             const args = try splitOperandList(line["EXPAND STR_FROM_CONST ".len..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
-            const dest_off = func.slotOffset(plainName(args.items[0]));
+            const dname = plainName(args.items[0]);
             const label = plainName(args.items[1]);
             const len = std.fmt.parseInt(i64, args.items[2], 10) catch 0;
             // Slice layout: pointer @0, length @8 (sa_std/core/slice.sal).
-            try encoder.line(writer, "    movq {d}(%rbp), %r10", .{dest_off});
+            try evalOperand(writer, func, .{ .variable = dname }, "r10");
             try encoder.line(writer, "    leaq {s}(%rip), %rax", .{label});
             try writer.writeAll("    movq %rax, 0(%r10)\n");
             try encoder.line(writer, "    movq ${d}, 8(%r10)", .{len});
@@ -2556,18 +3022,16 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         if (std.mem.startsWith(u8, line, "EXPAND SLICE_GET_LEN ")) {
             const args = try splitOperandList(line["EXPAND SLICE_GET_LEN ".len..], func.var_offsets.allocator);
             if (args.items.len < 2) return error.BadOp;
-            const dest_off = func.slotOffset(plainName(args.items[0]));
-            const slice_off = func.slotOffset(plainName(args.items[1]));
-            try encoder.line(writer, "    movq {d}(%rbp), %r10", .{slice_off});
+            const dname = plainName(args.items[0]);
+            const sname = plainName(args.items[1]);
+            try evalOperand(writer, func, .{ .variable = sname }, "r10");
             try writer.writeAll("    movq 8(%r10), %rax\n");
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{dest_off});
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
         // seg-63: builtin expansions for the sa_std/ptr.sa macros used by
-        // SLA-emitted parsers. The asm backend does not resolve imported
-        // .sa macros (same layering gap as the seg-62 thread macros), so
-        // without these the EXPAND lines are silently skipped and the DOM
-        // writes vanish. Keep the expansions byte-level and backend-local.
+        // SLA-emitted parsers.
         if (std.mem.startsWith(u8, line, "EXPAND PTR_WRITE_U64 ")) {
             const args = try splitOperandList(line["EXPAND PTR_WRITE_U64 ".len..], func.var_offsets.allocator);
             if (args.items.len < 2) return error.BadOp;
@@ -2579,50 +3043,62 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         if (std.mem.startsWith(u8, line, "EXPAND PTR_READ_U64 ")) {
             const args = try splitOperandList(line["EXPAND PTR_READ_U64 ".len..], func.var_offsets.allocator);
             if (args.items.len < 2) return error.BadOp;
+            const dname = plainName(args.items[0]);
             try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
             try writer.writeAll("    movq 0(%r10), %rax\n");
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
         if (std.mem.startsWith(u8, line, "EXPAND PTR_BYTE_ADD ")) {
             const args = try splitOperandList(line["EXPAND PTR_BYTE_ADD ".len..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
+            const dname = plainName(args.items[0]);
             try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
-            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
-            try writer.writeAll("    addq %rax, %r10\n");
-            try encoder.line(writer, "    movq %r10, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            const imm_off = if (opt_config.const_fold) resolveImm(func, args.items[2]) else null;
+            if (imm_off != null and imm_off.? >= -2147483648 and imm_off.? <= 2147483647) {
+                if (imm_off.? != 0) try encoder.line(writer, "    addq ${d}, %r10", .{imm_off.?});
+            } else {
+                try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+                try writer.writeAll("    addq %rax, %r10\n");
+            }
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "r10", true);
             continue;
         }
         if (std.mem.startsWith(u8, line, "EXPAND PTR_BYTE_AT ")) {
             const args = try splitOperandList(line["EXPAND PTR_BYTE_AT ".len..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
+            const dname = plainName(args.items[0]);
             try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
-            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
-            try writer.writeAll("    addq %rax, %r10\n    movzbl 0(%r10), %eax\n");
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            const imm_off = if (opt_config.const_fold) resolveImm(func, args.items[2]) else null;
+            if (imm_off != null and imm_off.? >= -2147483648 and imm_off.? <= 2147483647) {
+                if (imm_off.? == 0)
+                    try writer.writeAll("    movzbl 0(%r10), %eax\n")
+                else
+                    try encoder.line(writer, "    movzbl {d}(%r10), %eax", .{imm_off.?});
+            } else {
+                try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+                try writer.writeAll("    movzbl (%r10,%rax), %eax\n");
+            }
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
-        // SEG-78: `PTR_SCAN_U8 <out>, <ptr>, <byte>, <n>` is the asm fast
-        // face of the closed pointer-builtin set. It returns the index of
-        // the first <byte> in <ptr>[0..<n>], or <n> when absent, so it is a
-        // drop-in memchr/scan_u8. The SLA SWAR scan loop costs a store and
-        // a load for every one of its word temporaries on this unoptimising
-        // emitter; this lowers one call to a register-only SSE2 loop.
-        //
-        // The fast path is pcmpeqb/pmovmskb, not `repne scasb`: a same-host
-        // microbench (tmp_seg78/scan_micro.sa, 2M scans of 32 bytes) put
-        // repne at 401 ms versus 80 ms for a plain scalar loop (5x slower
-        // on this Skylake Xeon, where SCAS lacks the ERMSB fast path). The
-        // vector loop does 16 bytes per iteration and a scalar tail for
-        // the remainder, so it beats both without changing the contract.
-        // Scratch: rdi=current ptr, r8=base, rcx=remaining, r10=n,
-        // r9=needle byte, rax=mask/lane/result, xmm0/xmm1 compare.
+        // SEG-78 + SSE2-first/AVX2 vzeroupper fix: `PTR_SCAN_U8 <out>, <ptr>, <byte>, <n>`.
+        // Probes 16 bytes with SSE2 first (zero VEX, zero vzeroupper on short hits)
+        // and enters AVX2 YMM only when remaining >= 32 after the first 16 bytes,
+        // emitting `vzeroupper` on every YMM exit (hit or fallthrough to SSE2).
         if (std.mem.startsWith(u8, line, "EXPAND PTR_SCAN_U8 ")) {
             const args = try splitOperandList(line["EXPAND PTR_SCAN_U8 ".len..], func.var_offsets.allocator);
             if (args.items.len < 4) return error.BadOp;
+            const dname = plainName(args.items[0]);
             const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scan_{d}", .{ func.name, func.scan_seq });
             func.scan_seq += 1;
+            const first_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_first_hit", .{suffix});
             const vec32_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec32", .{suffix});
+            const ymm_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_ymm_hit", .{suffix});
+            const ymm_to_sse_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_ymm_to_sse", .{suffix});
             const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
             const tail_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail_hit", .{suffix});
             const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
@@ -2636,20 +3112,28 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(args.items[3]), "r10");
             try writer.writeAll("    movq %r10, %rcx\n    movq %rdi, %r8\n    movq %rax, %r9\n");
             try encoder.line(writer, "    testq %rcx, %rcx\n    jz {s}", .{miss_label});
-            // Broadcast the byte into all 32 lanes of ymm1. GPR->ymm
-            // `vpbroadcastb` is EVEX-only (AVX-512BW); xmm->ymm is VEX and
-            // runs on AVX2. `vmovd` leaves xmm1's low lane usable by the
-            // SSE2 loop below, and dropping the punpck chain keeps byte
-            // 0x62 (EVEX prefix / punpckldq opcode) out of the scan loop.
-            try writer.writeAll("    vmovd %r9d, %xmm1\n    vpbroadcastb %xmm1, %ymm1\n");
+            try writer.writeAll("    movd %r9d, %xmm1\n    pxor %xmm4, %xmm4\n    pshufb %xmm4, %xmm1\n");
+            try writer.writeAll("    cmpq $16, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{tail_label});
+            try writer.writeAll("    movdqu (%rdi), %xmm0\n    pcmpeqb %xmm1, %xmm0\n");
+            try writer.writeAll("    pmovmskb %xmm0, %eax\n    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{first_hit_label});
+            try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try writer.writeAll("    vpbroadcastb %xmm1, %ymm1\n");
             try encoder.label(writer, vec32_label);
             try writer.writeAll("    cmpq $32, %rcx\n");
-            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try encoder.line(writer, "    jb {s}", .{ymm_to_sse_label});
             try writer.writeAll("    vmovdqu (%rdi), %ymm0\n    vpcmpeqb %ymm1, %ymm0, %ymm0\n");
             try writer.writeAll("    vpmovmskb %ymm0, %eax\n    testl %eax, %eax\n");
-            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try encoder.line(writer, "    jnz {s}", .{ymm_hit_label});
             try writer.writeAll("    addq $32, %rdi\n    subq $32, %rcx\n");
             try encoder.line(writer, "    jmp {s}", .{vec32_label});
+            try encoder.label(writer, ymm_hit_label);
+            try writer.writeAll("    vzeroupper\n");
+            try encoder.line(writer, "    jmp {s}", .{hit_label});
+            try encoder.label(writer, ymm_to_sse_label);
+            try writer.writeAll("    vzeroupper\n");
             try encoder.label(writer, vec_label);
             try writer.writeAll("    cmpq $16, %rcx\n");
             try encoder.line(writer, "    jb {s}", .{tail_label});
@@ -2659,8 +3143,6 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
             try encoder.line(writer, "    jmp {s}", .{vec_label});
             try encoder.label(writer, tail_label);
-            // SEG-83: 8..15 bytes left are handled by one masked 16-byte
-            // compare instead of up to 15 scalar iterations.
             try writer.writeAll("    testq %rcx, %rcx\n");
             try encoder.line(writer, "    jz {s}", .{miss_label});
             try writer.writeAll("    cmpq $8, %rcx\n");
@@ -2679,32 +3161,32 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.label(writer, tail_hit_label);
             try writer.writeAll("    xorl %eax, %eax\n");
             try encoder.line(writer, "    jmp {s}", .{index_label});
+            try encoder.label(writer, first_hit_label);
+            try writer.writeAll("    bsfl %eax, %eax\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
             try encoder.label(writer, hit_label);
             try writer.writeAll("    bsfl %eax, %eax\n");
             try encoder.label(writer, index_label);
-            // SEG-83: fold the hit-index into two instructions instead of
-            // four. %rdi is the vector-block start and %r8 the base; the
-            // caller reloads all live values from slots after this intrinsic.
             try writer.writeAll("    subq %r8, %rdi\n    addq %rdi, %rax\n");
             try encoder.line(writer, "    jmp {s}", .{end_label});
             try encoder.label(writer, miss_label);
-            // Miss (including n == 0): return n, unchanged.
             try writer.writeAll("    movq %r10, %rax\n");
-            try writer.writeAll("    vzeroupper\n");
             try encoder.label(writer, end_label);
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
-        // SEG-78: two-byte sibling of PTR_SCAN_U8. The JSON string scan
-        // needs the first quote OR backslash; doing it in one vector pass
-        // halves the scan work versus two single-byte calls. Scratch adds
-        // r10=second byte, r11=n, xmm2/xmm3 for the second compare.
+        // SEG-78 + SSE2-first/AVX2 vzeroupper fix: `PTR_SCAN_U8_PAIR <out>, <ptr>, <a>, <b>, <n>`.
         if (std.mem.startsWith(u8, line, "EXPAND PTR_SCAN_U8_PAIR ")) {
             const args = try splitOperandList(line["EXPAND PTR_SCAN_U8_PAIR ".len..], func.var_offsets.allocator);
             if (args.items.len < 5) return error.BadOp;
+            const dname = plainName(args.items[0]);
             const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scanpair_{d}", .{ func.name, func.scan_seq });
             func.scan_seq += 1;
+            const first_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_first_hit", .{suffix});
             const vec32_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec32", .{suffix});
+            const ymm_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_ymm_hit", .{suffix});
+            const ymm_to_sse_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_ymm_to_sse", .{suffix});
             const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
             const tail_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail_hit", .{suffix});
             const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
@@ -2719,23 +3201,34 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try evalOperand(writer, func, parseOperand(args.items[3]), "rax");
             try writer.writeAll("    movq %rax, %r10\n");
             try evalOperand(writer, func, parseOperand(args.items[4]), "r11");
+            func.r11_var = null;
             try writer.writeAll("    movq %rdi, %r8\n    movq %r11, %rcx\n");
             try encoder.line(writer, "    testq %rcx, %rcx\n    jz {s}", .{miss_label});
-            // Broadcast both needle bytes into ymm1/ymm2. GPR->ymm
-            // `vpbroadcastb` is EVEX-only (AVX-512BW); xmm->ymm is VEX and
-            // runs on AVX2. The xmm low lanes stay valid for the SSE2 loop,
-            // and removing the punpck chain keeps byte 0x62 out of the loop.
-            try writer.writeAll("    vmovd %r9d, %xmm1\n    vpbroadcastb %xmm1, %ymm1\n");
-            try writer.writeAll("    vmovd %r10d, %xmm2\n    vpbroadcastb %xmm2, %ymm2\n");
+            try writer.writeAll("    movd %r9d, %xmm1\n    movd %r10d, %xmm2\n    pxor %xmm4, %xmm4\n    pshufb %xmm4, %xmm1\n    pshufb %xmm4, %xmm2\n");
+            try writer.writeAll("    cmpq $16, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{tail_label});
+            try writer.writeAll("    movdqu (%rdi), %xmm0\n    movdqa %xmm0, %xmm3\n");
+            try writer.writeAll("    pcmpeqb %xmm1, %xmm0\n    pcmpeqb %xmm2, %xmm3\n");
+            try writer.writeAll("    por %xmm3, %xmm0\n    pmovmskb %xmm0, %eax\n    testl %eax, %eax\n");
+            try encoder.line(writer, "    jnz {s}", .{first_hit_label});
+            try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try writer.writeAll("    vpbroadcastb %xmm1, %ymm1\n");
+            try writer.writeAll("    vpbroadcastb %xmm2, %ymm2\n");
             try encoder.label(writer, vec32_label);
             try writer.writeAll("    cmpq $32, %rcx\n");
-            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try encoder.line(writer, "    jb {s}", .{ymm_to_sse_label});
             try writer.writeAll("    vmovdqu (%rdi), %ymm0\n    vmovdqa %ymm0, %ymm3\n");
             try writer.writeAll("    vpcmpeqb %ymm1, %ymm0, %ymm0\n    vpcmpeqb %ymm2, %ymm3, %ymm3\n");
             try writer.writeAll("    vpor %ymm3, %ymm0, %ymm0\n    vpmovmskb %ymm0, %eax\n    testl %eax, %eax\n");
-            try encoder.line(writer, "    jnz {s}", .{hit_label});
+            try encoder.line(writer, "    jnz {s}", .{ymm_hit_label});
             try writer.writeAll("    addq $32, %rdi\n    subq $32, %rcx\n");
             try encoder.line(writer, "    jmp {s}", .{vec32_label});
+            try encoder.label(writer, ymm_hit_label);
+            try writer.writeAll("    vzeroupper\n");
+            try encoder.line(writer, "    jmp {s}", .{hit_label});
+            try encoder.label(writer, ymm_to_sse_label);
+            try writer.writeAll("    vzeroupper\n");
             try encoder.label(writer, vec_label);
             try writer.writeAll("    cmpq $16, %rcx\n");
             try encoder.line(writer, "    jb {s}", .{tail_label});
@@ -2746,8 +3239,6 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
             try encoder.line(writer, "    jmp {s}", .{vec_label});
             try encoder.label(writer, tail_label);
-            // SEG-83: 8..15 bytes left are handled by one masked 16-byte
-            // compare instead of up to 15 scalar iterations.
             try writer.writeAll("    testq %rcx, %rcx\n");
             try encoder.line(writer, "    jz {s}", .{miss_label});
             try writer.writeAll("    cmpq $8, %rcx\n");
@@ -2770,33 +3261,268 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.label(writer, tail_hit_label);
             try writer.writeAll("    xorl %eax, %eax\n");
             try encoder.line(writer, "    jmp {s}", .{index_label});
+            try encoder.label(writer, first_hit_label);
+            try writer.writeAll("    bsfl %eax, %eax\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
             try encoder.label(writer, hit_label);
             try writer.writeAll("    bsfl %eax, %eax\n");
             try encoder.label(writer, index_label);
-            // SEG-83: fold the hit-index into two instructions instead of
-            // four. %rdi is the vector-block start and %r8 the base; the
-            // caller reloads all live values from slots after this intrinsic.
             try writer.writeAll("    subq %r8, %rdi\n    addq %rdi, %rax\n");
             try encoder.line(writer, "    jmp {s}", .{end_label});
             try encoder.label(writer, miss_label);
             try writer.writeAll("    movq %r11, %rax\n");
-            try writer.writeAll("    vzeroupper\n");
             try encoder.label(writer, end_label);
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
-        // SEG-79: `PTR_SKIP_WS <out>, <ptr>, <n>, <start>` is the asm fast
-        // face of the whitespace skip used on every JSON value boundary.
-        // The SLA body spends ~100 emitted instructions (mostly
-        // `movq -N(%rbp), %rax` / `movq %rax, -M(%rbp)` pairs for its
-        // temporaries) plus a call on what is one byte load and four
-        // compares on the corpora. Lower it to a register-only byte loop:
-        // rdi=base, rax=index, r10=n, rcx=byte. Per-site labels keep every
-        // call site independent; whitespace-free input executes only the
-        // head test and the four compares, with no frame traffic at all.
+        // Closed register-only JSON string scanner:
+        // `EXPAND PTR_SCAN_JSON_STR <out>, <data>, <n>, <start>`
+        // Keeps data=%r8, n=%r9, j=%rsi, dl=%rdx, xmm1=16x'"', xmm2=16x'\'
+        // across all escape segments. Probes 16B SSE2 first, uses AVX2 YMM
+        // only when remaining >= 48 (vzeroupper on every YMM exit).
+        if (std.mem.startsWith(u8, line, "EXPAND PTR_SCAN_JSON_STR ")) {
+            const args = try splitOperandList(line["EXPAND PTR_SCAN_JSON_STR ".len..], func.var_offsets.allocator);
+            if (args.items.len < 4) return error.BadOp;
+            const dname = plainName(args.items[0]);
+            const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_jstr_{d}", .{ func.name, func.json_str_seq });
+            func.json_str_seq += 1;
+            const loop_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_loop", .{suffix});
+            const hit_first_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit_first", .{suffix});
+            const vec32_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec32", .{suffix});
+            const ymm_hit_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_ymm_hit", .{suffix});
+            const ymm_to_sse_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_ymm_to_sse", .{suffix});
+            const vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_vec", .{suffix});
+            const tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_tail", .{suffix});
+            const scalar_tail_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_scalar_tail", .{suffix});
+            const hit_vec_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit_vec", .{suffix});
+            const hit_scalar_quote_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit_sq", .{suffix});
+            const hit_scalar_bs_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hit_sbs", .{suffix});
+            const escape_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_esc", .{suffix});
+            const esc_not_1b_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_esc_u", .{suffix});
+            const high_surr_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hsurr", .{suffix});
+            const utf8_1_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_u1", .{suffix});
+            const utf8_2_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_u2", .{suffix});
+            const quote_done_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_qdone", .{suffix});
+            const bad_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_bad", .{suffix});
+            const end_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_end", .{suffix});
+
+            try evalOperand(writer, func, parseOperand(args.items[1]), "r8");
+            try evalOperand(writer, func, parseOperand(args.items[2]), "r9");
+            try evalOperand(writer, func, parseOperand(args.items[3]), "rsi");
+            func.r11_var = null;
+            try writer.writeAll(
+                \\    incq %rsi
+                \\    xorl %edx, %edx
+                \\    movl $0x22222222, %eax
+                \\    movd %eax, %xmm1
+                \\    pshufd $0, %xmm1, %xmm1
+                \\    movl $0x5c5c5c5c, %eax
+                \\    movd %eax, %xmm2
+                \\    pshufd $0, %xmm2, %xmm2
+                \\
+            );
+            try encoder.label(writer, loop_label);
+            try writer.writeAll("    movq %r9, %rcx\n    subq %rsi, %rcx\n");
+            try encoder.line(writer, "    jbe {s}", .{bad_label});
+            try writer.writeAll("    leaq (%r8,%rsi), %rdi\n    cmpq $16, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{tail_label});
+            try writer.writeAll(
+                \\    movdqu (%rdi), %xmm0
+                \\    movdqa %xmm0, %xmm3
+                \\    pcmpeqb %xmm1, %xmm0
+                \\    pcmpeqb %xmm2, %xmm3
+                \\    por %xmm3, %xmm0
+                \\    pmovmskb %xmm0, %eax
+                \\    testl %eax, %eax
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{hit_first_label});
+            try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{vec_label});
+            try writer.writeAll("    vpbroadcastb %xmm1, %ymm1\n    vpbroadcastb %xmm2, %ymm2\n");
+            try encoder.label(writer, vec32_label);
+            try writer.writeAll("    cmpq $32, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{ymm_to_sse_label});
+            try writer.writeAll(
+                \\    vmovdqu (%rdi), %ymm0
+                \\    vmovdqa %ymm0, %ymm3
+                \\    vpcmpeqb %ymm1, %ymm0, %ymm0
+                \\    vpcmpeqb %ymm2, %ymm3, %ymm3
+                \\    vpor %ymm3, %ymm0, %ymm0
+                \\    vpmovmskb %ymm0, %eax
+                \\    testl %eax, %eax
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{ymm_hit_label});
+            try writer.writeAll("    addq $32, %rdi\n    subq $32, %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{vec32_label});
+            try encoder.label(writer, ymm_hit_label);
+            try writer.writeAll("    vzeroupper\n");
+            try encoder.line(writer, "    jmp {s}", .{hit_vec_label});
+            try encoder.label(writer, ymm_to_sse_label);
+            try writer.writeAll("    vzeroupper\n");
+            try encoder.label(writer, vec_label);
+            try writer.writeAll("    cmpq $16, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{tail_label});
+            try writer.writeAll(
+                \\    movdqu (%rdi), %xmm0
+                \\    movdqa %xmm0, %xmm3
+                \\    pcmpeqb %xmm1, %xmm0
+                \\    pcmpeqb %xmm2, %xmm3
+                \\    por %xmm3, %xmm0
+                \\    pmovmskb %xmm0, %eax
+                \\    testl %eax, %eax
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{hit_vec_label});
+            try writer.writeAll("    addq $16, %rdi\n    subq $16, %rcx\n");
+            try encoder.line(writer, "    jmp {s}", .{vec_label});
+            try encoder.label(writer, tail_label);
+            try writer.writeAll("    cmpq $8, %rcx\n");
+            try encoder.line(writer, "    jb {s}", .{scalar_tail_label});
+            try writer.writeAll(
+                \\    movdqu (%rdi), %xmm0
+                \\    movdqa %xmm0, %xmm3
+                \\    pcmpeqb %xmm1, %xmm0
+                \\    pcmpeqb %xmm2, %xmm3
+                \\    por %xmm3, %xmm0
+                \\    pmovmskb %xmm0, %eax
+                \\    movl $1, %r10d
+                \\    shll %cl, %r10d
+                \\    decl %r10d
+                \\    andl %r10d, %eax
+                \\    testl %eax, %eax
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{hit_vec_label});
+            try encoder.line(writer, "    jmp {s}", .{bad_label});
+            try encoder.label(writer, scalar_tail_label);
+            try writer.writeAll("    movzbl (%rdi), %eax\n    cmpb $34, %al\n");
+            try encoder.line(writer, "    je {s}", .{hit_scalar_quote_label});
+            try writer.writeAll("    cmpb $92, %al\n");
+            try encoder.line(writer, "    je {s}", .{hit_scalar_bs_label});
+            try writer.writeAll("    incq %rdi\n    decq %rcx\n");
+            try encoder.line(writer, "    jnz {s}", .{scalar_tail_label});
+            try encoder.line(writer, "    jmp {s}", .{bad_label});
+            try encoder.label(writer, hit_scalar_quote_label);
+            try writer.writeAll("    subq %r8, %rdi\n    movq %rdi, %rcx\n    subq %rsi, %rcx\n    addq %rcx, %rdx\n    movq %rdi, %rsi\n");
+            try encoder.line(writer, "    jmp {s}", .{quote_done_label});
+            try encoder.label(writer, hit_scalar_bs_label);
+            try writer.writeAll("    subq %r8, %rdi\n    movq %rdi, %rcx\n    subq %rsi, %rcx\n    addq %rcx, %rdx\n    movq %rdi, %rsi\n");
+            try encoder.line(writer, "    jmp {s}", .{escape_label});
+            try encoder.label(writer, hit_first_label);
+            try writer.writeAll("    bsfl %eax, %eax\n    addq %rax, %rdx\n    addq %rax, %rsi\n    cmpb $34, (%r8,%rsi)\n");
+            try encoder.line(writer, "    je {s}", .{quote_done_label});
+            try encoder.line(writer, "    jmp {s}", .{escape_label});
+            try encoder.label(writer, hit_vec_label);
+            try writer.writeAll("    bsfl %eax, %eax\n    subq %r8, %rdi\n    addq %rdi, %rax\n    movq %rax, %rcx\n    subq %rsi, %rcx\n    addq %rcx, %rdx\n    movq %rax, %rsi\n    cmpb $34, (%r8,%rsi)\n");
+            try encoder.line(writer, "    je {s}", .{quote_done_label});
+            try encoder.label(writer, escape_label);
+            try writer.writeAll("    leaq 1(%rsi), %rax\n    cmpq %r9, %rax\n");
+            try encoder.line(writer, "    jae {s}", .{bad_label});
+            try writer.writeAll(
+                \\    movzbl (%r8,%rax), %ecx
+                \\    leaq __sa_json_esc_lut(%rip), %r11
+                \\    movzbl (%r11,%rcx), %eax
+                \\    cmpl $1, %eax
+                \\
+            );
+            try encoder.line(writer, "    jne {s}", .{esc_not_1b_label});
+            try writer.writeAll("    incq %rdx\n    addq $2, %rsi\n");
+            try encoder.line(writer, "    jmp {s}", .{loop_label});
+            try encoder.label(writer, esc_not_1b_label);
+            try writer.writeAll("    cmpl $2, %eax\n");
+            try encoder.line(writer, "    jne {s}", .{bad_label});
+            try writer.writeAll("    leaq 6(%rsi), %rax\n    cmpq %r9, %rax\n");
+            try encoder.line(writer, "    ja {s}", .{bad_label});
+            try writer.writeAll(
+                \\    leaq __sa_json_hex_lut(%rip), %r10
+                \\    movzbl 2(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %ecx
+                \\    movl %ecx, %edi
+                \\    movzbl 3(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %r11d
+                \\    orl %r11d, %edi
+                \\    shll $4, %ecx
+                \\    orl %r11d, %ecx
+                \\    movzbl 4(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %r11d
+                \\    orl %r11d, %edi
+                \\    shll $4, %ecx
+                \\    orl %r11d, %ecx
+                \\    movzbl 5(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %r11d
+                \\    orl %r11d, %edi
+                \\    shll $4, %ecx
+                \\    orl %r11d, %ecx
+                \\    testl $0xf0, %edi
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{bad_label});
+            try writer.writeAll("    addq $6, %rsi\n    leal -0xd800(%rcx), %eax\n    cmpl $0x400, %eax\n");
+            try encoder.line(writer, "    jb {s}", .{high_surr_label});
+            try writer.writeAll("    cmpl $0x800, %eax\n");
+            try encoder.line(writer, "    jb {s}", .{bad_label});
+            try writer.writeAll("    cmpl $128, %ecx\n");
+            try encoder.line(writer, "    jb {s}", .{utf8_1_label});
+            try writer.writeAll("    cmpl $2048, %ecx\n");
+            try encoder.line(writer, "    jb {s}", .{utf8_2_label});
+            try writer.writeAll("    addq $3, %rdx\n");
+            try encoder.line(writer, "    jmp {s}", .{loop_label});
+            try encoder.label(writer, utf8_2_label);
+            try writer.writeAll("    addq $2, %rdx\n");
+            try encoder.line(writer, "    jmp {s}", .{loop_label});
+            try encoder.label(writer, utf8_1_label);
+            try writer.writeAll("    incq %rdx\n");
+            try encoder.line(writer, "    jmp {s}", .{loop_label});
+            try encoder.label(writer, high_surr_label);
+            try writer.writeAll("    leaq 6(%rsi), %rax\n    cmpq %r9, %rax\n");
+            try encoder.line(writer, "    ja {s}", .{bad_label});
+            try writer.writeAll("    cmpw $0x755c, (%r8,%rsi)\n");
+            try encoder.line(writer, "    jne {s}", .{bad_label});
+            try writer.writeAll(
+                \\    movzbl 2(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %ecx
+                \\    movl %ecx, %edi
+                \\    movzbl 3(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %r11d
+                \\    orl %r11d, %edi
+                \\    shll $4, %ecx
+                \\    orl %r11d, %ecx
+                \\    movzbl 4(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %r11d
+                \\    orl %r11d, %edi
+                \\    shll $4, %ecx
+                \\    orl %r11d, %ecx
+                \\    movzbl 5(%r8,%rsi), %eax
+                \\    movzbl (%r10,%rax), %r11d
+                \\    orl %r11d, %edi
+                \\    shll $4, %ecx
+                \\    orl %r11d, %ecx
+                \\    testl $0xf0, %edi
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{bad_label});
+            try writer.writeAll("    subl $0xdc00, %ecx\n    cmpl $0x400, %ecx\n");
+            try encoder.line(writer, "    jae {s}", .{bad_label});
+            try writer.writeAll("    addq $6, %rsi\n    addq $4, %rdx\n");
+            try encoder.line(writer, "    jmp {s}", .{loop_label});
+            try encoder.label(writer, quote_done_label);
+            try writer.writeAll("    leal 1(%rsi), %eax\n    shlq $32, %rax\n    movl %edx, %edx\n    orq %rdx, %rax\n");
+            try encoder.line(writer, "    jmp {s}", .{end_label});
+            try encoder.label(writer, bad_label);
+            try writer.writeAll("    xorl %eax, %eax\n");
+            try encoder.label(writer, end_label);
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
+            continue;
+        }
+        // SEG-79: `PTR_SKIP_WS <out>, <ptr>, <n>, <start>`.
         if (std.mem.startsWith(u8, line, "EXPAND PTR_SKIP_WS ")) {
             const args = try splitOperandList(line["EXPAND PTR_SKIP_WS ".len..], func.var_offsets.allocator);
             if (args.items.len < 4) return error.BadOp;
+            const dname = plainName(args.items[0]);
             const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_skipws_{d}", .{ func.name, func.skip_seq });
             func.skip_seq += 1;
             const head_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_head", .{suffix});
@@ -2809,12 +3535,6 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    cmpq %r10, %rax\n");
             try encoder.line(writer, "    jae {s}", .{done_label});
             try writer.writeAll("    movzbl (%rdi,%rax), %ecx\n");
-            // Four whitespace bytes are ORed: any match advances the index,
-            // only a byte that matches none of them ends the scan. Using
-            // `jne done` on each compare would stop on the first byte that
-            // is not *that* whitespace byte, which rejects every whitespace
-            // run. Keep the `je next` chain explicit so the emitted control
-            // flow matches the portable macro and the SLA source exactly.
             try writer.writeAll("    cmpq $32, %rcx\n");
             try encoder.line(writer, "    je {s}", .{next_label});
             try writer.writeAll("    cmpq $9, %rcx\n");
@@ -2828,18 +3548,17 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try writer.writeAll("    incq %rax\n");
             try encoder.line(writer, "    jmp {s}", .{head_label});
             try encoder.label(writer, done_label);
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
         // SEG-79: `PTR_WRITE_NODE <out>, <arena>, <idx>, <kind>, <payload>,
         // <link>, <key_len>, <parent>` writes the five words of one 40-byte
-        // DOM node with a single base computation. The generic SLA body
-        // lowers each of its five writes through a pointer temporary and a
-        // materialised offset (about 80 instructions per node); this is
-        // ~15 instructions and no frame traffic on the asm route.
+        // DOM node with a single base computation.
         if (std.mem.startsWith(u8, line, "EXPAND PTR_WRITE_NODE ")) {
             const args = try splitOperandList(line["EXPAND PTR_WRITE_NODE ".len..], func.var_offsets.allocator);
             if (args.items.len < 8) return error.BadOp;
+            const dname = plainName(args.items[0]);
             try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
             try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
             try writer.writeAll("    leaq (%rax,%rax,4), %rax\n    shlq $3, %rax\n");
@@ -2851,33 +3570,34 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             }
             try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
             try writer.writeAll("    addq $1, %rax\n");
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(plainName(args.items[0]))});
+            invalidateVar(func, dname);
+            try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
         if (expandDest(line) != null) continue;
         if (std.mem.endsWith(u8, line, ":")) {
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
             continue;
         }
         // E3: allocate a runtime-sized stack region at the point the SA
-        // statement executes. `leave` restores %rsp from %rbp on return, so
-        // no explicit unwind is required. The value expression is evaluated
-        // here (not in the prologue) because it may be a local assigned above.
+        // statement executes.
         if (std.mem.indexOf(u8, line, "= stack_alloc")) |eq| {
             const dest = std.mem.trim(u8, line[0..eq], " \t");
             const expr = std.mem.trim(u8, line[eq + "= stack_alloc".len ..], " \t");
             if (func.dyn_stack.contains(dest)) {
                 try evalOperand(writer, func, parseOperand(expr), "rax");
                 try writer.writeAll("    subq %rax, %rsp\n");
+                invalidateVar(func, dest);
                 try encoder.line(writer, "    movq %rsp, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
         }
         if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
         if (line.len >= 2 and line[0] == '$' and line[line.len - 1] == '$') {
-            // InstKind.native: `$...$` inline asm (flattener/line_classifier.zig:439).
-            // An empty `asm sideeffect ""` is a no-op (emit_c/linear.zig:464);
-            // otherwise splice the quoted asm text straight into GNU as output.
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             const body = line[1 .. line.len - 1];
             if (std.mem.indexOf(u8, body, "asm sideeffect \"")) |q| {
                 const start = q + "asm sideeffect \"".len;
@@ -2891,15 +3611,17 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             continue;
         }
         try recordWidth(func, line);
-        // `ret` is the flattened spelling of `return` (flattener/
-        // line_classifier_direct.zig:184), e.g. sa_std/tree_sitter/ts_array.sa.
         if (std.mem.eql(u8, line, "ret")) {
-            try writer.writeAll("    leave\n    ret\n");
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
+            try emitEpilogue(writer, func);
             continue;
         }
         if (std.mem.startsWith(u8, line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");
             if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             if (func.fallible) {
                 // Wire layout: {u32 status @0, T payload @8}; return its address.
                 try writer.writeAll("    leaq __sa_fallible_buf(%rip), %r10\n");
@@ -2907,12 +3629,14 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 try writer.writeAll("    testq %rax, %rax\n    setne %dl\n    movzbq %dl, %rax\n    movl %eax, 0(%r10)\n");
                 try writer.writeAll("    movq %r10, %rax\n");
             }
-            try writer.writeAll("    leave\n    ret\n");
+            try emitEpilogue(writer, func);
             continue;
         }
         if (std.mem.startsWith(u8, line, "jmp")) {
-            const target = std.mem.trim(u8, line[3..], " \t");
-            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, target });
+            const target = try resolveForwardTarget(func, line[3..]);
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
+            try encoder.line(writer, "    jmp {s}", .{target});
             continue;
         }
         if (std.mem.startsWith(u8, line, "br_null")) {
@@ -2921,9 +3645,13 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
             if (targets.items.len < 2) return error.BadBranch;
             try evalOperand(writer, func, parseOperand(cond), "rax");
+            const t0 = try resolveForwardTarget(func, targets.items[0]);
+            const t1 = try resolveForwardTarget(func, targets.items[1]);
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             try writer.writeAll("    cmpq $0, %rax\n");
-            try encoder.line(writer, "    je {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[0], " \t") });
-            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
+            try encoder.line(writer, "    je {s}", .{t0});
+            try encoder.line(writer, "    jmp {s}", .{t1});
             continue;
         }
         if (isBranch(line)) {
@@ -2932,9 +3660,13 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
             if (targets.items.len < 2) return error.BadBranch;
             try evalOperand(writer, func, parseOperand(cond), "rax");
+            const t0 = try resolveForwardTarget(func, targets.items[0]);
+            const t1 = try resolveForwardTarget(func, targets.items[1]);
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             try writer.writeAll("    cmpq $0, %rax\n");
-            try encoder.line(writer, "    jne {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[0], " \t") });
-            try encoder.line(writer, "    jmp {s}_{s}", .{ func.name, std.mem.trim(u8, targets.items[1], " \t") });
+            try encoder.line(writer, "    jne {s}", .{t0});
+            try encoder.line(writer, "    jmp {s}", .{t1});
             continue;
         }
         if (std.mem.startsWith(u8, line, "atomic_store ")) {
@@ -2968,8 +3700,10 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             var dit = std.mem.splitScalar(u8, dests, ',');
             const old_dest = std.mem.trim(u8, dit.next() orelse return error.BadOp, " \t");
             const ok_dest = std.mem.trim(u8, dit.next() orelse return error.BadOp, " \t");
-            try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(old_dest)});
-            try encoder.line(writer, "    movq %rdx, {d}(%rbp)", .{func.slotOffset(ok_dest)});
+            invalidateVar(func, old_dest);
+            invalidateVar(func, ok_dest);
+            try storeRegToVar(writer, func, old_dest, "rax", false);
+            try storeRegToVar(writer, func, ok_dest, "rdx", false);
             continue;
         }
         // Bulk byte-copy primitive: emit one inline rep movsb block instead
@@ -3064,7 +3798,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             if (try_src) |src| {
                 try evalOperand(writer, func, parseOperand(src), "rax");
                 try writer.writeAll("    movq 8(%rax), %rax\n");
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 continue;
             }
             // Variadic batch: a real SysV register-save ABI needs a host/libc
@@ -3072,7 +3807,9 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             // UnsupportedVariadic; no sa_std/rosetta instance exists). Accept
             // the assignment forms as an explicit zero stub — see GAPS_T4.md E.
             if (std.mem.startsWith(u8, rhs, "va_start") or std.mem.startsWith(u8, rhs, "va_arg")) {
-                try encoder.line(writer, "    movq $0, {d}(%rbp)", .{func.slotOffset(dest)});
+                try writer.writeAll("    xorq %rax, %rax\n");
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", false);
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "stack_alloc")) continue;
@@ -3122,7 +3859,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 } else {
                     try encoder.line(writer, "    lock {s}q %rcx, {s}", .{ op, mem });
                 }
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "load ")) {
@@ -3136,14 +3874,11 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 const target = parseOperand(addr_text);
                 const mem = try targetMem(writer, func, target);
                 try loadReg(writer, mem, size);
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 // A `load ... as ptr` yields a pointer: later `dest+off`
                 // accesses must dereference it (heap), not index the frame
-                // slot holding it. Two recorded shapes: (t100k) rec_0_1 stored
-                // the field sum into r's slot instead of the heap record, then
-                // freed the integer -> SIGSEGV; (SLA pointer slots) `r =
-                // stack_alloc 8; store r+0, p as ptr; q = load r+0 as ptr`
-                // hands the loaded pointer to later `store q+off` / `load q+off`.
+                // slot holding it.
                 if (std.mem.eql(u8, size, "ptr")) try func.heap_vars.put(dest, {});
                 continue;
             }
@@ -3152,16 +3887,23 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 const n = stackAllocSize(amount);
                 try writer.writeAll("    movq __sa_heap_off(%rip), %rax\n    leaq __sa_heap(%rip), %r10\n    addq %r10, %rax\n");
                 try encoder.line(writer, "    addq ${d}, __sa_heap_off(%rip)", .{n});
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "ptr_add ")) {
                 const args = try splitOperandList(rhs[8..], func.var_offsets.allocator);
                 if (args.items.len < 2) return error.BadOp;
                 try evalOperand(writer, func, parseOperand(args.items[0]), "rax");
-                try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
-                try writer.writeAll("    addq %rcx, %rax\n");
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                const imm_off = if (opt_config.const_fold) resolveImm(func, args.items[1]) else null;
+                if (imm_off != null and imm_off.? >= -2147483648 and imm_off.? <= 2147483647) {
+                    if (imm_off.? != 0) try encoder.line(writer, "    addq ${d}, %rax", .{imm_off.?});
+                } else {
+                    try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
+                    try writer.writeAll("    addq %rcx, %rax\n");
+                }
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 try func.heap_vars.put(dest, {});
                 continue;
             }
@@ -3172,7 +3914,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 const mem = try targetMem(writer, func, target);
                 try loadReg(writer, mem, "i64");
                 try encoder.line(writer, "    movq $0, {s}", .{mem});
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "sext ")) {
@@ -3232,6 +3975,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 try encoder.label(writer, pos);
                 try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
                 try encoder.label(writer, done);
+                invalidateVar(func, dest);
                 try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -3246,6 +3990,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
                 if (std.mem.eql(u8, target, "f32"))
                     try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+                invalidateVar(func, dest);
                 try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -3254,13 +3999,15 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
                 try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
                 try writer.writeAll("    cvttsd2si %xmm0, %rax\n");
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "fpext ")) {
                 var operand = std.mem.trim(u8, rhs[6..], " \t");
                 if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
                 try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
+                invalidateVar(func, dest);
                 try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -3269,12 +4016,14 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 if (std.mem.indexOf(u8, operand, " as ")) |as_idx| operand = std.mem.trim(u8, operand[0..as_idx], " \t");
                 try evalFloatOperand(writer, func, parseOperand(operand), "xmm0");
                 try writer.writeAll("    cvtsd2ss %xmm0, %xmm0\n    cvtss2sd %xmm0, %xmm0\n");
+                invalidateVar(func, dest);
                 try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
             if (std.mem.startsWith(u8, rhs, "fneg ")) {
                 try evalFloatOperand(writer, func, parseOperand(std.mem.trim(u8, rhs[5..], " \t")), "xmm0");
                 try writer.writeAll("    movabsq $-9223372036854775808, %rax\n    movq %rax, %xmm1\n    xorps %xmm1, %xmm0\n");
+                invalidateVar(func, dest);
                 try encoder.line(writer, "    movq %xmm0, {d}(%rbp)", .{func.slotOffset(dest)});
                 continue;
             }
@@ -3282,43 +4031,46 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 const value_text = std.mem.trim(u8, rhs[0..as_idx], " \t");
                 const size = std.mem.trim(u8, rhs[as_idx + 4 ..], " \t");
                 try emitCast(writer, func, value_text, size);
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                var is_const = false;
+                if (opt_config.const_fold and !func.pinned_vars.contains(dest)) {
+                    if (resolveImm(func, value_text)) |cv| {
+                        if (castConstVal(cv, size)) |casted| {
+                            try func.const_vals.put(dest, casted);
+                            is_const = true;
+                        }
+                    }
+                }
+                try storeRegToVar(writer, func, dest, "rax", !is_const);
                 continue;
             }
-            // InstKind.borrow: `dest = &name` / `&mut name`. A local slot
-            // resolves to its frame address; an unknown name is a top-level
-            // @const / vtable symbol (RIP-relative). The result is a pointer,
-            // so later `name+off` accesses dereference it.
+            // InstKind.borrow: `dest = &name` / `&mut name`.
             if (rhs.len > 0 and rhs[0] == '&') {
                 var name = std.mem.trim(u8, rhs[1..], " \t");
                 if (std.mem.startsWith(u8, name, "mut ")) name = std.mem.trim(u8, name[4..], " \t");
                 name = plainName(name);
                 if (func.heap_vars.contains(name) or func.dyn_stack.contains(name)) {
-                    // Pointer-valued slot: borrow = value copy (the slot already
-                    // holds the address); matches interpreter/emit_c/emit_js.
-                    try encoder.line(writer, "    movq {d}(%rbp), %rax", .{func.slotOffset(name)});
+                    try evalOperand(writer, func, .{ .addr = name }, "rax");
                 } else if (func.var_offsets.contains(name))
                     try encoder.line(writer, "    leaq {d}(%rbp), %rax", .{func.slotOffset(name)})
                 else
                     try encoder.line(writer, "    leaq {s}(%rip), %rax", .{name});
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 try func.heap_vars.put(dest, {});
                 continue;
             }
-            // InstKind.raw_cast: `dest = *src` — bit-preserving copy into the
-            // raw pointer domain (interp/interpreter_execfunction.zig:298 and
-            // emit_wasm/opcodes.zig:530 treat it as a value copy). The result
-            // is a pointer, so later `name+off` accesses dereference it.
+            // InstKind.raw_cast: `dest = *src`.
             if (rhs.len > 0 and rhs[0] == '*') {
                 const name = std.mem.trim(u8, rhs[1..], " \t");
                 if (name.len == 0) return error.BadOp;
                 try evalOperand(writer, func, parseOperand(name), "rax");
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", true);
                 try func.heap_vars.put(dest, {});
                 continue;
             }
-            // InstKind.assign: `dest = <single operand>` — immediate, variable,
-            // float literal or a ^move (a plain copy in this backend).
+            // InstKind.assign: `dest = <single operand>`.
             if (std.mem.indexOfScalar(u8, rhs, ' ') == null and rhs.len > 0 and
                 rhs[0] != '&' and rhs[0] != '*')
             {
@@ -3326,7 +4078,15 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 if (value_text[0] == '^') value_text = std.mem.trim(u8, value_text[1..], " \t");
                 if (value_text.len == 0) return error.BadOp;
                 try evalOperand(writer, func, parseOperand(value_text), "rax");
-                try encoder.line(writer, "    movq %rax, {d}(%rbp)", .{func.slotOffset(dest)});
+                invalidateVar(func, dest);
+                var is_const = false;
+                if (opt_config.const_fold and !func.pinned_vars.contains(dest)) {
+                    if (resolveImm(func, value_text)) |cv| {
+                        try func.const_vals.put(dest, cv);
+                        is_const = true;
+                    }
+                }
+                try storeRegToVar(writer, func, dest, "rax", !is_const);
                 // A pointer copy stays a pointer: `v = tmp` where tmp holds
                 // a heap address must keep `v+off` dereferencing it.
                 if (func.heap_vars.contains(value_text)) try func.heap_vars.put(dest, {});
@@ -3340,7 +4100,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             // bool slot or cmpq $0. The jump uses the flags of the original
             // comparison, so the truth value is identical.
             if (opt_config.const_fold and isCompareOp(op_name) and args.items.len >= 2) {
-                if (nextActiveLine(func, body_idx)) |nl| {
+                if (nextActiveLine(func, body_idx)) |na| {
+                    const nl = na.line;
                     if (std.mem.startsWith(u8, nl, "br ")) {
                         const arrow = std.mem.indexOf(u8, nl, "->") orelse nl.len;
                         const cond = std.mem.trim(u8, nl[3..arrow], " \t");
@@ -3350,16 +4111,26 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                             if (targets.items.len >= 2) {
                                 const uns = operandsUnsigned(func, args.items);
                                 try evalOperand(writer, func, parseOperand(args.items[0]), "rax");
-                                try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
-                                try writer.writeAll("    cmpq %rcx, %rax\n");
-                                try encoder.line(writer, "    {s} {s}_{s}", .{
-                                    branchCond(op_name, uns).?,                func.name,
-                                    std.mem.trim(u8, targets.items[0], " \t"),
-                                });
-                                try encoder.line(writer, "    jmp {s}_{s}", .{
-                                    func.name, std.mem.trim(u8, targets.items[1], " \t"),
-                                });
-                                skip_next = true;
+                                if (resolveImm(func, args.items[1])) |b_imm| {
+                                    if (b_imm >= -2147483648 and b_imm <= 2147483647) {
+                                        try encoder.line(writer, "    cmpq ${d}, %rax", .{b_imm});
+                                    } else {
+                                        try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
+                                        try writer.writeAll("    cmpq %rcx, %rax\n");
+                                    }
+                                } else if (directSrcReg(func, args.items[1])) |rhs_reg| {
+                                    try encoder.line(writer, "    cmpq %{s}, %rax", .{rhs_reg});
+                                } else {
+                                    try evalOperand(writer, func, parseOperand(args.items[1]), "rcx");
+                                    try writer.writeAll("    cmpq %rcx, %rax\n");
+                                }
+                                const t0 = try resolveForwardTarget(func, targets.items[0]);
+                                const t1 = try resolveForwardTarget(func, targets.items[1]);
+                                func.const_vals.clearRetainingCapacity();
+                                func.r11_var = null;
+                                try encoder.line(writer, "    {s} {s}", .{ branchCond(op_name, uns).?, t0 });
+                                try encoder.line(writer, "    jmp {s}", .{t1});
+                                skip_idx = na.idx;
                                 continue;
                             }
                         }
@@ -3383,16 +4154,9 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             std.mem.startsWith(u8, line, "early_return ") or
             std.mem.startsWith(u8, line, "native "))
         {
-            // Statement forms of variadic / early_return / native InstKinds:
-            // flattened wire or annotation values with no standalone machine
-            // effect. Their assignment forms are handled above.
             continue;
         }
         if (std.mem.startsWith(u8, line, "transfer ")) {
-            // Ownership-transfer annotation: the preceding store already
-            // moved the bytes; the Referee consumed the semantic fact.
-            // Runtime no-op (interp/interpreter_execfunction.zig:328,
-            // emit_c/linear.zig:442).
             continue;
         }
         if (std.mem.startsWith(u8, line, "fence ")) {
@@ -3400,14 +4164,14 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             continue;
         }
         if (std.mem.startsWith(u8, line, "panic_msg(")) {
-            // panic_msg(code, ptr, len): write the message, then exit(code).
-            // sa_std/core/panic/panic.sa:6, sa_core.sa:59.
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
             const args = try splitOperandList(line[10..close], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadPanic;
             try evalOperand(writer, func, parseOperand(args.items[0]), "r10");
             try evalOperand(writer, func, parseOperand(args.items[1]), "rsi");
             try evalOperand(writer, func, parseOperand(args.items[2]), "rdx");
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             try writer.writeAll("    movq $1, %rax\n    movq $1, %rdi\n    syscall\n");
             try writer.writeAll("    movq %r10, %rdi\n    movq $60, %rax\n    syscall\n");
             continue;
@@ -3415,6 +4179,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         if (std.mem.startsWith(u8, line, "panic(")) {
             const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse return error.BadPanic;
             const code = std.fmt.parseInt(i64, std.mem.trim(u8, line[6..close], " \t"), 10) catch 0;
+            func.const_vals.clearRetainingCapacity();
+            func.r11_var = null;
             try encoder.line(writer, "    movq ${d}, %rdi", .{code});
             try writer.writeAll("    movq $60, %rax\n    syscall\n");
             continue;
@@ -3423,7 +4189,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         return error.UnsupportedLine;
     }
     if (func.body.items.len == 0 or !std.mem.startsWith(u8, stripComment(func.body.items[func.body.items.len - 1]), "return")) {
-        try writer.writeAll("    leave\n    ret\n");
+        try emitEpilogue(writer, func);
     }
 }
 
@@ -3720,10 +4486,15 @@ fn buildForwardingMap(funcs: []const Func, map: *std.StringHashMap([]const u8)) 
         while (i + 1 < func.body.items.len) : (i += 1) {
             const line = stripComment(func.body.items[i]);
             if (line.len == 0 or line[line.len - 1] != ':') continue;
-            const next = stripComment(func.body.items[i + 1]);
+            var j = i + 1;
+            var next: []const u8 = "";
+            while (j < func.body.items.len) : (j += 1) {
+                const cand = stripComment(func.body.items[j]);
+                if (cand.len == 0 or isOwnershipMarker(cand) or isMacroDecl(cand) or std.mem.startsWith(u8, cand, "#")) continue;
+                next = cand;
+                break;
+            }
             if (!std.mem.startsWith(u8, next, "jmp")) continue;
-            // The jmp must be the whole block: a following source label (or
-            // the end of the function) closes it.
             const target_name = std.mem.trim(u8, next[3..], " \t");
             if (target_name.len == 0) continue;
             const label = std.mem.trimEnd(u8, line, ":");
@@ -3732,6 +4503,32 @@ fn buildForwardingMap(funcs: []const Func, map: *std.StringHashMap([]const u8)) 
             try map.put(key, value);
         }
     }
+}
+
+fn emitJsonStrLuts(writer: *std.Io.Writer) !void {
+    try writer.writeAll("    .section .rodata\n");
+    try encoder.label(writer, "__sa_json_esc_lut");
+    for (0..256) |b| {
+        const v: u8 = switch (b) {
+            '"', '\\', '/', 'b', 'f', 'n', 'r', 't' => 1,
+            'u' => 2,
+            else => 0,
+        };
+        try encoder.line(writer, "    .byte {d}", .{v});
+    }
+    try encoder.label(writer, "__sa_json_hex_lut");
+    for (0..256) |b| {
+        const v: u8 = if (b >= '0' and b <= '9')
+            @intCast(b - '0')
+        else if (b >= 'a' and b <= 'f')
+            @intCast(b - 'a' + 10)
+        else if (b >= 'A' and b <= 'F')
+            @intCast(b - 'A' + 10)
+        else
+            255;
+        try encoder.line(writer, "    .byte {d}", .{v});
+    }
+    try writer.writeAll("    .text\n");
 }
 
 fn emitSourceInner(allocator: std.mem.Allocator, source: []const u8, writer: *std.Io.Writer, emit_start: bool, forwarding: ?*std.StringHashMap([]const u8)) !void {
@@ -3754,8 +4551,17 @@ fn emitSourceInner(allocator: std.mem.Allocator, source: []const u8, writer: *st
     const final_source = if (defs.count() == 0) expanded_source else try expandDefs(allocator, expanded_source, &defs);
     ra_emission_allowed = emit_start;
     const funcs = try parseFuncs(allocator, final_source);
-    if (forwarding) |map| try buildForwardingMap(funcs.items, map);
+    var local_fwd = std.StringHashMap([]const u8).init(allocator);
+    defer local_fwd.deinit();
+    const fwd_map: ?*std.StringHashMap([]const u8) = if (forwarding) |map| map else if (opt_config.dead_jmp) &local_fwd else null;
+    if (fwd_map) |map| {
+        try buildForwardingMap(funcs.items, map);
+        for (funcs.items) |*f| f.forwarding = map;
+    }
     try writer.writeAll("    .text\n");
+    if (std.mem.indexOf(u8, final_source, "EXPAND PTR_SCAN_JSON_STR ") != null) {
+        try emitJsonStrLuts(writer);
+    }
     var lines = std.mem.splitScalar(u8, final_source, '\n');
     while (lines.next()) |raw| {
         const line = stripComment(raw);
@@ -5046,7 +5852,7 @@ test "emits PTR_SCAN_U8_PAIR masked SSE2 tail and 2-instruction hit index with n
     var lines = std.mem.splitScalar(u8, out, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trim(u8, raw, " \t\r");
-        if (!in_scan and std.mem.indexOf(u8, line, "vmovd %r9d, %xmm1") != null) in_scan = true;
+        if (!in_scan and std.mem.indexOf(u8, line, "movd %r9d, %xmm1") != null) in_scan = true;
         if (!in_scan) continue;
         if (std.mem.indexOf(u8, line, "_end:") != null) break;
         if (line.len == 0 or line[0] == '.' or std.mem.indexOfScalar(u8, line, ':') != null) continue;
@@ -5091,4 +5897,139 @@ test "emits PTR_SCAN_U8_PAIR masked SSE2 tail and 2-instruction hit index with n
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0xd3, 0xe2 }) != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x4c, 0x29, 0xc7 }) != null);
     try std.testing.expect(std.mem.indexOf(u8, bytes, &[_]u8{ 0x48, 0x01, 0xf8 }) != null);
+}
+
+test "emits PTR_SCAN_U8 and PTR_SCAN_U8_PAIR SSE2-first with vzeroupper on all YMM exits" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = add 0, 0
+        \\    n = add 0, 64
+        \\    a = add 0, 34
+        \\    b = add 0, 92
+        \\    out1 = add 0, 0
+        \\    out2 = add 0, 0
+        \\    EXPAND PTR_SCAN_U8 out1, p, a, n
+        \\    EXPAND PTR_SCAN_U8_PAIR out2, p, a, b, n
+        \\    return out2
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scan_0_first_hit:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scan_0_ymm_hit:\n    vzeroupper\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scan_0_ymm_to_sse:\n    vzeroupper\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scanpair_1_first_hit:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scanpair_1_ymm_hit:\n    vzeroupper\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_scanpair_1_ymm_to_sse:\n    vzeroupper\n") != null);
+}
+
+test "emits PTR_SCAN_JSON_STR with LUTs, vzeroupper discipline, and zero EVEX bytes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    data = 0 as ptr
+        \\    n = add 0, 64
+        \\    s = add 0, 0
+        \\    out = add 0, 0
+        \\    EXPAND PTR_SCAN_JSON_STR out, data, n, s
+        \\    return out
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "__sa_json_esc_lut:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "__sa_json_hex_lut:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_jstr_0_ymm_hit:\n    vzeroupper\n") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_jstr_0_ymm_to_sse:\n    vzeroupper\n") != null);
+
+    // Assemble and confirm zero 0x62 EVEX prefixes anywhere in .text.
+    const tio = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var f = try tmp.dir.createFile(tio, "jstr.s", .{ .truncate = true });
+        defer f.close(tio);
+        try f.writeStreamingAll(tio, out);
+    }
+    const as_res = try std.process.run(allocator, tio, .{
+        .argv = &.{ "as", "--64", "-o", "jstr.o", "jstr.s" },
+        .cwd = .{ .dir = tmp.dir },
+    });
+    defer allocator.free(as_res.stdout);
+    defer allocator.free(as_res.stderr);
+    switch (as_res.term) {
+        .exited => |code| if (code != 0) return error.AssembleFailed,
+        else => return error.AssembleFailed,
+    }
+    const dis_res = try std.process.run(allocator, tio, .{
+        .argv = &.{ "objdump", "-d", "--show-raw-insn", "jstr.o" },
+        .cwd = .{ .dir = tmp.dir },
+    });
+    defer allocator.free(dis_res.stdout);
+    defer allocator.free(dis_res.stderr);
+    var lines = std.mem.splitScalar(u8, dis_res.stdout, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOfScalar(u8, line, '\t')) |tab1| {
+            const rest = line[tab1 + 1 ..];
+            const raw = std.mem.trim(u8, rest[0..(std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len)], " \t");
+            try std.testing.expect(!std.mem.startsWith(u8, raw, "62 "));
+        }
+    }
+}
+
+test "roundtrip allocates callee-saved regs across loops/calls, inlines leaf fns, and preserves shared-slot live stores" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@add1(x: i64) -> i64:
+        \\L_ENTRY:
+        \\    y = add x, 1
+        \\    return y
+        \\
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    acc = add 0, 0
+        \\    i = add 0, 0
+        \\    jmp L_HEAD
+        \\L_HEAD:
+        \\    more = slt i, 10
+        \\    !i
+        \\    br more -> L_BODY, L_DONE
+        \\L_BODY:
+        \\    acc = add acc, i
+        \\    i = call @add1(i)
+        \\    jmp L_HEAD
+        \\L_DONE:
+        \\    dead_tail = add acc, 99
+        \\    return acc
+        \\
+    ;
+    try emitSourceWithOpts(allocator, src, &aw.writer, true, .{
+        .mir_basic_passes = true,
+        .emitter_roundtrip = true,
+    });
+    const out = aw.writer.buffered();
+    // Micro leaf function @add1 was inlined into @main (no `call add1` in main).
+    const main_start = std.mem.indexOf(u8, out, "main:\n") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, out[main_start..], "call add1") == null);
+    // Callee-saved register allocation ran on the loop function.
+    try std.testing.expect(std.mem.indexOf(u8, out[main_start..], "pushq %rbx") != null);
+    // cmp/test fusion across `!i` skipped the duplicate `br` cleanly.
+    try std.testing.expect(std.mem.indexOf(u8, out[main_start..], "jl main_L_BODY") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out[main_start..], "jne main_L_BODY") == null);
 }
