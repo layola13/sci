@@ -22,26 +22,43 @@ pub extern fn sa_llvmc_init_native_target(out_error: *?[*:0]u8) callconv(.c) i32
 pub const LlvmcError = error{ Failed, InvalidOperand, UnsupportedType, UnknownFunction, UnsupportedInstruction, UnsupportedVariadic };
 pub const EmitOptions = emit_options.EmitOptions;
 
-pub threadlocal var last_error_buf: [512]u8 = undefined;
-pub threadlocal var last_error_len: usize = 0;
+// SEG-100 (xcix)(C): CGU workers emit on their own threads and join before
+// the CLI reports the error, so the last LLVM diagnostic must be visible
+// from the main thread. A threadlocal buffer dropped it; the old 512-byte
+// capacity also truncated multi-line verifier output ("Instruction has a
+// name, bu..."). Use one mutex-guarded, process-wide buffer instead.
+pub const last_error_capacity: usize = 16 * 1024;
+var last_error_buf: [last_error_capacity]u8 = undefined;
+var last_error_len: usize = 0;
+var last_error_mutex: std.atomic.Mutex = .unlocked;
 
-pub fn recordLastError(message: []const u8) void {
+fn storeLastError(message: []const u8) void {
     const len = @min(message.len, last_error_buf.len);
     @memcpy(last_error_buf[0..len], message[0..len]);
     last_error_len = len;
 }
 
+pub fn recordLastError(message: []const u8) void {
+    while (!last_error_mutex.tryLock()) {}
+    defer last_error_mutex.unlock();
+    storeLastError(message);
+}
+
 pub fn recordLlvmcError(prefix: []const u8, msg: [*:0]const u8) void {
     const message = std.mem.sliceTo(msg, 0);
+    while (!last_error_mutex.tryLock()) {}
+    defer last_error_mutex.unlock();
     var stream = std.Io.Writer.fixed(&last_error_buf);
     stream.print("{s}: {s}", .{ prefix, message }) catch {
-        recordLastError(message);
+        storeLastError(message);
         return;
     };
     last_error_len = stream.end;
 }
 
 pub fn lastErrorMessage() ?[]const u8 {
+    while (!last_error_mutex.tryLock()) {}
+    defer last_error_mutex.unlock();
     if (last_error_len == 0) return null;
     return last_error_buf[0..last_error_len];
 }

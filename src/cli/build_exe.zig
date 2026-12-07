@@ -336,7 +336,14 @@ pub fn executeBuildExe(allocator: std.mem.Allocator, source_path: []const u8, ou
                 }
 
                 for (cgu_emit_workers) |w| {
-                    if (w.err) |err| return err;
+                    if (w.err) |err| {
+                        // SEG-100 (xcix)(C): the worker recorded the real
+                        // LLVM diagnostic on its own thread; route it through
+                        // the same printer as the single-module path instead
+                        // of returning bare (which only prints "error: Failed").
+                        try printLlvmcEmitError(stderr, err, diagnostics_mode);
+                        return 1;
+                    }
                 }
                 const emit_ns = if (emit_start) |start| elapsedNs(start) else null;
                 recordMetricMemoryAfterEmit(&owned.metrics);
