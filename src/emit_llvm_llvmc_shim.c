@@ -296,9 +296,12 @@ static int verify_emit_module(EmitCtx *e, char **out_error) {
  * split across 50 functions build fine). For such oversized functions we
  * run only the cheap, converging passes (mem2reg + CFG simplification)
  * and skip InstCombine entirely; the code stays correct, just less
- * optimized, and the build succeeds within reasonable memory. Threshold
- * is 20000 instructions: push100 (~5.6k) is unaffected, push875 (~49k)
- * and push1000 (~56k) take the light path. */
+ * optimized, and the build succeeds within reasonable memory. SEG-96: the
+ * threshold is owned by the fn-size guard's error tier
+ * (src/fn_size_guard.zig DEFAULT_ERROR), injected by build/llvm.zig as
+ * -DDEF_BUILDEXE_MEM_INSN_THRESHOLD=<n>UL. The old literal 20000 claimed a
+ * 10000-20000 band that the guard rejects before emission, so that band was
+ * dead configuration; aligning to the guard tier removes the disagreement. */
 static unsigned long count_function_instructions(LLVMValueRef fn) {
     unsigned long n = 0;
     for (LLVMBasicBlockRef bb = LLVMGetFirstBasicBlock(fn); bb != NULL; bb = LLVMGetNextBasicBlock(bb)) {
@@ -309,7 +312,13 @@ static unsigned long count_function_instructions(LLVMValueRef fn) {
     return n;
 }
 
-#define DEF_BUILDEXE_MEM_INSN_THRESHOLD 20000UL
+/* SEG-96: the owning definition is fn_size_guard.DEFAULT_ERROR; build.zig
+ * (build/llvm.zig) injects it as a compile-time define. The fallback below
+ * only keeps standalone translations of this TU compiling; keep it equal to
+ * the guard error tier if the build ever stops injecting the define. */
+#ifndef DEF_BUILDEXE_MEM_INSN_THRESHOLD
+#define DEF_BUILDEXE_MEM_INSN_THRESHOLD 10000UL
+#endif
 
 static int module_has_oversized_function(EmitCtx *e) {
     if (e == NULL || e->module == NULL) return 0;

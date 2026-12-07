@@ -1,5 +1,9 @@
 const std = @import("std");
 const pathExists = @import("paths.zig").pathExists;
+// SEG-96: the DEF-BUILDEXE-MEM light-path threshold is owned by the fn-size
+// guard's error tier. Import the guard constant here and inject it into the C
+// shim below so the two definitions cannot drift apart again.
+const fn_size_guard = @import("../src/fn_size_guard.zig");
 
 pub fn defaultLlvmIncludeDir(os_tag: std.Target.Os.Tag) []const u8 {
     return switch (os_tag) {
@@ -136,7 +140,12 @@ pub fn addLlvmcSupportToModule(
     lib_name: []const u8,
 ) void {
     if (enable_llvm) {
-        module.addCSourceFile(.{ .file = b.path("src/emit_llvm_llvmc_shim.c"), .flags = &.{} });
+        // SEG-96: single source of truth for the light-path gate. The guard
+        // rejects functions beyond DEFAULT_ERROR before emission, so the
+        // old 20000 band was unreachable dead configuration. Pass the guard
+        // tier as a compile-time define instead of duplicating the number.
+        const mem_threshold_flag = b.fmt("-DDEF_BUILDEXE_MEM_INSN_THRESHOLD={d}UL", .{fn_size_guard.DEFAULT_ERROR});
+        module.addCSourceFile(.{ .file = b.path("src/emit_llvm_llvmc_shim.c"), .flags = &.{mem_threshold_flag} });
         // DEF-RF-DSE: hand-written release pipeline (PMB transcription minus
         // DSE) lives in C++ -- the legacy C API cannot express several of
         // its passes/options (threshold inliner, SimplifyCFG options, AA
