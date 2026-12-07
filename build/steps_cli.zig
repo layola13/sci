@@ -93,9 +93,37 @@ pub fn buildCli(ctx: *BuildCtx) void {
     ctx.install_sa_exe = install_sa_exe;
     b.getInstallStep().dependOn(&install_sa_exe.step);
 
+    // SEG-101: slim driver. Same frontend/verifier/asm emitter as the stock
+    // `sa`, but linked against the LLVM-C stub instead of libLLVM. It has no
+    // DT_NEEDED on libLLVM (nor on the 14 libraries libLLVM drags in), so
+    // the dynamic loader does not pay libLLVM's ~335k relative relocations
+    // on the asm route. `addLlvmcSupportToModule(..., false, ...)` swaps in
+    // src/emit_llvm_llvmc_stub.c, whose every entry point returns a loud
+    // "LLVM backend unavailable" error. The shared build_options keep their
+    // llvm_enabled value so LLVM-requiring routes take the normal LLVM path
+    // and fail loudly; there is deliberately no !llvm_enabled fallback for
+    // the slim driver (the only such branch is in build_wasm.zig).
+    const slim_module = b.createModule(.{
+        .root_source_file = b.path("src/main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    slim_module.addImport("sio", sio_module);
+    addLlvmcSupportToModule(b, slim_module, false, llvm_include_dir, llvm_lib_dir, llvm_lib_name);
+    slim_module.addOptions("build_options", build_options);
+    const slim_exe = b.addExecutable(.{
+        .name = "sa-slim",
+        .root_module = slim_module,
+    });
+    const install_slim_exe = b.addInstallArtifact(slim_exe, .{});
+    b.getInstallStep().dependOn(&install_slim_exe.step);
+
     // Compile-only check: useful when the install prefix is not writable.
     const cli_compile_step = b.step("sa-cli-compile", "Compile the sa CLI without installing");
     cli_compile_step.dependOn(&exe.step);
+    const slim_compile_step = b.step("sa-slim-compile", "Compile the slim sa-slim driver without installing");
+    slim_compile_step.dependOn(&slim_exe.step);
 
     // -- Shippable runtime bundle -------------------------------------
     // 'zig build sa-runtime-bundle' assembles what a distribution needs
