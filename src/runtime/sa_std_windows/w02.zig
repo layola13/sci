@@ -262,6 +262,14 @@ pub fn processArgsJsonAlloc(allocator: std.mem.Allocator, skip_program: bool) ![
     return try std.json.Stringify.valueAlloc(allocator, items, .{});
 }
 
+/// Count of argv entries, including the program name (argv[0]).
+/// Same source as processArgsJsonAlloc: sio.argsAlloc.
+pub fn processArgsCount(allocator: std.mem.Allocator) !u64 {
+    const args = try sio.argsAlloc(allocator);
+    defer sio.argsFree(allocator, args);
+    return @intCast(args.len);
+}
+
 pub fn envVarsJsonAlloc(allocator: std.mem.Allocator) ![]u8 {
     // 0.14 env-map helper is gone; 0.17 populates via Environ.createMap.
     var env_map = try std.process.Environ.createMap(.{ .block = .global }, allocator);

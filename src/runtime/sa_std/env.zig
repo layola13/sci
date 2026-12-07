@@ -17,6 +17,7 @@ const getResourceLocked = @import("../sa_std.zig").getResourceLocked;
 const openOwnedEnvBuffer = @import("../sa_std.zig").openOwnedEnvBuffer;
 const pathBytes = @import("../sa_std.zig").pathBytes;
 const policyAllows = @import("../sa_std.zig").policyAllows;
+const processArgsCount = @import("../sa_std.zig").processArgsCount;
 const processArgsJsonAlloc = @import("../sa_std.zig").processArgsJsonAlloc;
 const sa_std_close = @import("../sa_std.zig").sa_std_close;
 const sio = @import("../sa_std.zig").sio;
@@ -62,6 +63,10 @@ pub export fn sa_env_home_dir() u64 {
 pub export fn sa_env_args_json() u64 {
     const json = processArgsJsonAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedEnvBuffer(json) catch return 0;
+}
+
+pub export fn sa_env_argc() u64 {
+    return processArgsCount(std.heap.page_allocator) catch return 0;
 }
 
 pub export fn sa_env_vars_json() u64 {

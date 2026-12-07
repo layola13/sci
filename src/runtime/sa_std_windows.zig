@@ -79,7 +79,7 @@ pub const sa_env_current_exe = @import("sa_std_windows/w05.zig").sa_env_current_
 pub const sa_env_home_dir = @import("sa_std_windows/w05.zig").sa_env_home_dir; pub const sa_env_xdg_data_home_dir = @import("sa_std_windows/w05.zig").sa_env_xdg_data_home_dir;
 pub const sa_env_xdg_config_home_dir = @import("sa_std_windows/w05.zig").sa_env_xdg_config_home_dir; pub const sa_env_xdg_state_home_dir = @import("sa_std_windows/w05.zig").sa_env_xdg_state_home_dir;
 pub const sa_env_xdg_cache_home_dir = @import("sa_std_windows/w05.zig").sa_env_xdg_cache_home_dir; pub const sa_env_xdg_data_dirs = @import("sa_std_windows/w05.zig").sa_env_xdg_data_dirs;
-pub const sa_env_xdg_config_dirs = @import("sa_std_windows/w05.zig").sa_env_xdg_config_dirs; pub const sa_env_args_json = @import("sa_std_windows/w05.zig").sa_env_args_json;
+pub const sa_env_xdg_config_dirs = @import("sa_std_windows/w05.zig").sa_env_xdg_config_dirs; pub const sa_env_args_json = @import("sa_std_windows/w05.zig").sa_env_args_json; pub const sa_env_argc = @import("sa_std_windows/w05.zig").sa_env_argc;
 pub const sa_env_vars_json = @import("sa_std_windows/w05.zig").sa_env_vars_json; pub const sa_env_split_paths_json = @import("sa_std_windows/w05.zig").sa_env_split_paths_json;
 pub const sa_env_join_paths_json = @import("sa_std_windows/w05.zig").sa_env_join_paths_json; pub const sa_env_buffer_data = @import("sa_std_windows/w05.zig").sa_env_buffer_data;
 pub const sa_env_buffer_len = @import("sa_std_windows/w05.zig").sa_env_buffer_len; pub const sa_env_buffer_free = @import("sa_std_windows/w05.zig").sa_env_buffer_free;

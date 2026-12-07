@@ -34,6 +34,7 @@ const metadataAtime = @import("w06.zig").metadataAtime;
 const okU64 = @import("w02.zig").okU64;
 const openOwnedByteBuffer = @import("w02.zig").openOwnedByteBuffer;
 const pathBytes = @import("w02.zig").pathBytes;
+const processArgsCount = @import("w02.zig").processArgsCount;
 const processArgsJsonAlloc = @import("w02.zig").processArgsJsonAlloc;
 const registerBuffer = @import("w02.zig").registerBuffer;
 const registerDirEntriesLocked = @import("w03.zig").registerDirEntriesLocked;
@@ -190,6 +191,10 @@ pub export fn sa_env_xdg_config_dirs() u64 {
 pub export fn sa_env_args_json() u64 {
     const json = processArgsJsonAlloc(std.heap.page_allocator, false) catch return 0;
     return openOwnedByteBuffer(json) catch return 0;
+}
+
+pub export fn sa_env_argc() u64 {
+    return processArgsCount(std.heap.page_allocator) catch return 0;
 }
 
 pub export fn sa_env_vars_json() u64 {

@@ -868,6 +868,7 @@ uint64_t sa_env_temp_dir(void);
 uint64_t sa_env_current_exe(void);
 uint64_t sa_env_home_dir(void);
 uint64_t sa_env_args_json(void);
+uint64_t sa_env_argc(void);
 uint64_t sa_env_vars_json(void);
 uint64_t sa_env_split_paths_json(const uint8_t *path_list, uint64_t path_list_len);
 uint64_t sa_env_join_paths_json(const uint8_t *paths_json, uint64_t paths_json_len);

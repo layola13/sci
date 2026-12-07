@@ -403,6 +403,37 @@ pub fn processArgsJsonAlloc(allocator: std.mem.Allocator) ![]u8 {
     return std.json.Stringify.valueAlloc(allocator, args, .{});
 }
 
+/// Count of argv entries, including the program name (argv[0]).
+/// Same source as processArgsJsonAlloc: /proc/self/cmdline on Linux,
+/// sio.argsAlloc elsewhere. A genuine empty argument counts; only the
+/// trailing NUL terminator of cmdline is not an argument.
+pub fn processArgsCount(allocator: std.mem.Allocator) !u64 {
+    if (builtin.os.tag == .linux) {
+        const file = sio.openFileAbsolute("/proc/self/cmdline", .{}) catch |err| switch (err) {
+            error.FileNotFound, error.AccessDenied => null,
+            else => return err,
+        };
+        if (file) |cmdline_file| {
+            defer cmdline_file.close();
+            const cmdline = try cmdline_file.readToEndAlloc(allocator, 1024 * 1024);
+            defer allocator.free(cmdline);
+            if (cmdline.len == 0) return 0;
+            // NUL-separated argv: one argument per NUL, plus one more
+            // when the last byte is not a NUL (no trailing terminator).
+            var count: u64 = 0;
+            for (cmdline) |byte| {
+                if (byte == 0) count += 1;
+            }
+            if (cmdline[cmdline.len - 1] != 0) count += 1;
+            return count;
+        }
+    }
+
+    const args = try sio.argsAlloc(allocator);
+    defer sio.argsFree(allocator, args);
+    return @intCast(args.len);
+}
+
 pub fn unicodeNormalizerForForm(form: i32) ?*anyopaque {
     var err: c_int = 0;
     const inst = switch (form) {
