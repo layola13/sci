@@ -1,0 +1,9 @@
+// K13: a user-defined sa_print_i64 body is skipped and the builtin is emitted.
+@sa_print_i64(v: i64) -> void:
+L_ENTRY:
+    return
+
+@main() -> i32:
+L_ENTRY:
+    call @sa_print_i64(5)
+    return 0

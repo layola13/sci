@@ -1,0 +1,15 @@
+// K5: six concurrent scalar intervals over five scratch registers.
+@main() -> i32:
+L_ENTRY:
+    a = add 0, 1
+    b = add 0, 2
+    c = add 0, 3
+    d = add 0, 4
+    e = add 0, 5
+    f = add 0, 6
+    s = add a, b
+    s = add s, c
+    s = add s, d
+    s = add s, e
+    s = add s, f
+    return s

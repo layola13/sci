@@ -1,0 +1,5 @@
+// K2: unknown base/field in a load resolves to 0(%rbp).
+@main() -> i32:
+L_ENTRY:
+    v = load missing_base+0 as i64
+    return v

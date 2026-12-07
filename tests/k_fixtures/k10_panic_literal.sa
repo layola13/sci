@@ -1,0 +1,5 @@
+// K10 control: literal panic(7) exits 7 on both routes.
+@main() -> i32:
+L_ENTRY:
+    panic(7)
+    return 0

@@ -1,0 +1,23 @@
+// K13: dynamic stack_alloc grows per iteration (no explicit release).
+@main() -> i32:
+L_ENTRY:
+    n = stack_alloc 8
+    store n+0, 3 as i64
+    jmp L_HEAD
+L_HEAD:
+    i = load n+0 as i64
+    done = eq i, 0
+    br done -> L_FIN, L_BODY
+L_BODY:
+    t = stack_alloc i
+    store t+0, 7 as i64
+    i2 = sub i, 1
+    store n+0, i2 as i64
+    !i2
+    !i
+    !done
+    jmp L_HEAD
+L_FIN:
+    !i
+    !done
+    return 0

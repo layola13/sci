@@ -1,0 +1,22 @@
+// K9: an unrelated fallible call between return and unwrap clobbers the buffer.
+@inner() -> i64!:
+L_ENTRY:
+    return 1
+
+@zero() -> i64!:
+L_ENTRY:
+    return 0
+
+@outer() -> i64!:
+L_ENTRY:
+    a = call @inner()
+    x = ? a
+    return x
+
+@main() -> i32:
+L_ENTRY:
+    r = call @outer()
+    z = call @zero()
+    !z
+    v = ? r
+    return v

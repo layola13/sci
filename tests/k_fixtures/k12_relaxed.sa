@@ -1,0 +1,7 @@
+// K12: relaxed atomic store/load lowering; ordering field is unread.
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 8
+    atomic_store s+0, 7 as i32 relaxed
+    v = atomic_load s+0 as i32 relaxed
+    return v

@@ -1,0 +1,9 @@
+// K7: sa_mem_free is a no-op in the embedded asm runtime.
+@extern sa_mem_free(p: ptr) -> void
+@main() -> i32:
+L_ENTRY:
+    p = alloc 8
+    call @sa_mem_free(p)
+    q = alloc 8
+    same = eq p, q
+    return same

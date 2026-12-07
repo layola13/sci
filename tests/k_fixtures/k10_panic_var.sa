@@ -1,0 +1,6 @@
+// K10: panic(x) with x=7 parses to 0 and exits 0 on the asm route.
+@main() -> i32:
+L_ENTRY:
+    x = add 0, 7
+    panic(x)
+    return 0

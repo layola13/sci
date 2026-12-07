@@ -1,0 +1,5 @@
+// K1: unknown EXPAND is silently accepted by the asm route.
+@main() -> i32:
+L_ENTRY:
+    EXPAND K1_NO_SUCH_MACRO
+    return 0

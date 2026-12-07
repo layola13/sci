@@ -1,0 +1,11 @@
+// K8: u32-valued operand without an `as` annotation is compared as signed i64.
+@main() -> i32:
+L_ENTRY:
+    x = add -1, 0
+    y = add 1, 0
+    c = sgt x, y
+    br c -> L_T, L_F
+L_T:
+    return 1
+L_F:
+    return 0

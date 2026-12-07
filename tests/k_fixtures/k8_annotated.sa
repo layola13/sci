@@ -1,0 +1,14 @@
+// K8 control: the same value with `as u32` uses an unsigned compare.
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 16
+    store s+0, -1 as u32
+    store s+8, 1 as u32
+    x = load s+0 as u32
+    y = load s+8 as u32
+    c = sgt x, y
+    br c -> L_T, L_F
+L_T:
+    return 1
+L_F:
+    return 0

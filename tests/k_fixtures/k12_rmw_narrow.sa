@@ -1,0 +1,10 @@
+// K12: narrow RMW uses a qword cmpxchg and can corrupt adjacent words.
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 16
+    atomic_store s+0, 1 as i32 seq_cst
+    atomic_store s+4, 2 as i32 seq_cst
+    old = atomic_rmw_add s+0, 1 as i32 seq_cst
+    hi = atomic_load s+4 as i32 seq_cst
+    r = add old, hi
+    return r

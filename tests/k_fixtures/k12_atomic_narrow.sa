@@ -1,0 +1,8 @@
+// K12: narrow atomic store/load are plain mov, ordering is ignored.
+@main() -> i32:
+L_ENTRY:
+    s = stack_alloc 16
+    atomic_store s+0, 7 as i32 seq_cst
+    atomic_store s+4, 9 as i32 seq_cst
+    v = atomic_load s+0 as i32 seq_cst
+    return v

@@ -1,0 +1,4 @@
+// K1: --target and --jobs are accepted by build-asm but do not affect output.
+@main() -> i32:
+L_ENTRY:
+    return 3

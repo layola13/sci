@@ -1,0 +1,6 @@
+// K4: write-only donor shares a legacy offset with a live store.
+@main() -> i32:
+L_ENTRY:
+    a = add 7, 5
+    b = add 3, 4
+    return b

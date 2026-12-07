@@ -1,0 +1,5 @@
+// K2: unknown variable name resolves to 0(%rbp).
+@main() -> i32:
+L_ENTRY:
+    v = add unknown_k2, 0
+    return v

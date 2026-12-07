@@ -1,0 +1,24 @@
+// K9: recursive fallible result clobbered by an intervening fallible call.
+@zero() -> i64!:
+L_ENTRY:
+    return 0
+
+@rec(n: i64) -> i64!:
+L_ENTRY:
+    c = eq n, 0
+    br c -> L_BASE, L_STEP
+L_BASE:
+    return 3
+L_STEP:
+    m = sub n, 1
+    r = call @rec(m)
+    z = call @zero()
+    !z
+    x = ? r
+    return x
+
+@main() -> i32:
+L_ENTRY:
+    r = call @rec(4)
+    v = ? r
+    return v

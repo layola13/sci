@@ -1,0 +1,24 @@
+// K7: pthread_spawn executes the entry synchronously in the embedded stub.
+@extern pthread_spawn(*entry: ptr, *arg: ptr) -> i32
+@extern sa_pthread_join(handle: i32, *out: ptr) -> i32
+@extern pthread_drop(handle: i32) -> void
+@extern sa_print_bytes(&msg: ptr, len: u64) -> void
+
+@const MARK = utf8:"7\n"
+@const VT = vtable { call = @worker }
+
+@worker(arg: ptr) -> i32:
+    call @sa_print_bytes(&MARK, 2)
+    return 0
+
+@main() -> i32:
+L_ENTRY:
+    cell = alloc 8
+    vt = &VT
+    fncell = load vt+0 as ptr
+    raw = *fncell
+    safe = assume_safe raw
+    h = call @pthread_spawn(*safe, *cell)
+    j = call @sa_pthread_join(h, *cell)
+    call @pthread_drop(h)
+    return j

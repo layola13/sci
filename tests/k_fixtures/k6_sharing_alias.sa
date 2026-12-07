@@ -1,0 +1,10 @@
+// K6: frame address escapes while precise liveness shares a scalar slot.
+@main() -> i32:
+L_ENTRY:
+    a = add 7, 5
+    b = add 3, 4
+    p = stack_alloc 16
+    store p+0, a as i64
+    c = load p+0 as i64
+    d = add c, b
+    return d

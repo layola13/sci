@@ -1,0 +1,12 @@
+// K3b: an ownership marker between cmp and br is eaten by skip_next.
+@main() -> i32:
+L_ENTRY:
+    i = add 0, 1
+    n = add 0, 2
+    c = slt i, n
+    !i
+    br c -> L_T, L_F
+L_T:
+    return 1
+L_F:
+    return 9

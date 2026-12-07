@@ -1,0 +1,10 @@
+// K13: returnsPtr name heuristic marks foo_new as pointer-returning.
+@foo_new() -> i64:
+L_ENTRY:
+    return 3
+
+@main() -> i32:
+L_ENTRY:
+    v = call @foo_new()
+    w = load v+0 as i64
+    return w

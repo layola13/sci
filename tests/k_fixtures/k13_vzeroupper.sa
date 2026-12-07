@@ -1,0 +1,9 @@
+// K13: vzeroupper is emitted only on the PTR_SCAN_U8 miss path.
+@import "sa_std/core/ptr/ptr.sa"
+
+@main() -> i32:
+L_ENTRY:
+    p = stack_alloc 8
+    store p+0, 65 as u8
+    EXPAND PTR_SCAN_U8 idx, p, 65, 1
+    return idx
