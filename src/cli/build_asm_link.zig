@@ -88,33 +88,117 @@ const runtime_stub =
     \\// seg-63: minimal native I/O + monotonic clock for SA-source bench
     \\// drivers on the asm route. These are infrastructure only: the timed
     \\// region calls the SLA-emitted parser, never a Zig JSON export.
+    \\// Files up to 64 MiB use the static buffer, exactly as before. A
+    \\// larger file is fstat-sized, mmap'd and read in a loop until it is
+    \\// fully in memory, so no file is ever silently truncated; a file
+    \\// larger than the caller's max_bytes fails loudly with -1, matching
+    \\// the Zig runtime's readToEndAlloc StreamTooLong behaviour. The
+    \\// path is copied by path_len into a NUL-terminated scratch buffer:
+    \\// emitted string constants are .ascii with no terminator, so using
+    \\// the caller's pointer directly makes open() depend on whatever
+    \\// byte happens to follow the path in .rodata.
     \\.lcomm bench_file_buf, 67108864
     \\.lcomm bench_file_meta, 16
+    \\.lcomm bench_path_buf, 4096
     \\.lcomm bench_ts, 16
     \\.global sa_std_fs_read_file
     \\sa_std_fs_read_file:
     \\    pushq %r12
+    \\    pushq %r13
+    \\    pushq %r14
+    \\    pushq %r15
+    \\    pushq %rbx
+    \\    pushq %rbp
     \\    movq %rcx, %r12
+    \\    movq %rdx, %r13
+    \\    cmpq $4096, %rsi
+    \\    jae 9f
+    \\    leaq bench_path_buf(%rip), %r10
+    \\    xorl %ecx, %ecx
+    \\5:
+    \\    cmpq %rsi, %rcx
+    \\    jae 6f
+    \\    movb (%rdi,%rcx), %al
+    \\    movb %al, (%r10,%rcx)
+    \\    incq %rcx
+    \\    jmp 5b
+    \\6:
+    \\    movb $0, (%r10,%rcx)
+    \\    movq %r10, %rdi
     \\    movq $2, %rax
     \\    xorl %esi, %esi
     \\    syscall
-    \\    movq %rax, %r8
     \\    testq %rax, %rax
-    \\    js 1f
-    \\    movq %r8, %rdi
+    \\    js 9f
+    \\    movq %rax, %r14
+    \\    subq $152, %rsp
+    \\    movq %rax, %rdi
+    \\    movq %rsp, %rsi
+    \\    movq $5, %rax
+    \\    syscall
+    \\    testq %rax, %rax
+    \\    js 8f
+    \\    movq 48(%rsp), %r15
+    \\    cmpq $67108864, %r15
+    \\    ja 2f
+    \\    movq %r14, %rdi
     \\    leaq bench_file_buf(%rip), %rsi
     \\    movq $67108864, %rdx
     \\    xorl %eax, %eax
     \\    syscall
+    \\    movq %rax, %rbp
+    \\    leaq bench_file_buf(%rip), %rbx
+    \\    jmp 3f
+    \\2:
+    \\    cmpq %r13, %r15
+    \\    ja 8f
+    \\    xorl %edi, %edi
+    \\    movq %r15, %rsi
+    \\    movq $3, %rdx
+    \\    movq $34, %r10
+    \\    movq $-1, %r8
+    \\    xorl %r9d, %r9d
+    \\    movq $9, %rax
+    \\    syscall
+    \\    testq %rax, %rax
+    \\    js 8f
+    \\    movq %rax, %rbx
+    \\    xorl %ebp, %ebp
+    \\4:
+    \\    cmpq %r15, %rbp
+    \\    jae 3f
+    \\    movq %r14, %rdi
+    \\    leaq (%rbx,%rbp), %rsi
+    \\    movq %r15, %rdx
+    \\    subq %rbp, %rdx
+    \\    xorl %eax, %eax
+    \\    syscall
+    \\    testq %rax, %rax
+    \\    jle 8f
+    \\    addq %rax, %rbp
+    \\    jmp 4b
+    \\3:
     \\    leaq bench_file_meta(%rip), %r9
-    \\    leaq bench_file_buf(%rip), %r10
-    \\    movq %r10, 0(%r9)
-    \\    movq %rax, 8(%r9)
+    \\    movq %rbx, 0(%r9)
+    \\    movq %rbp, 8(%r9)
     \\    movq %r9, (%r12)
+    \\    addq $152, %rsp
+    \\    popq %rbp
+    \\    popq %rbx
+    \\    popq %r15
+    \\    popq %r14
+    \\    popq %r13
     \\    popq %r12
     \\    xorl %eax, %eax
     \\    ret
-    \\1:
+    \\8:
+    \\    addq $152, %rsp
+    \\9:
+    \\    popq %rbp
+    \\    popq %rbx
+    \\    popq %r15
+    \\    popq %r14
+    \\    popq %r13
     \\    popq %r12
     \\    movq $-1, %rax
     \\    ret
