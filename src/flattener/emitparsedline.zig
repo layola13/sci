@@ -490,11 +490,35 @@ pub fn emitParsedLine(
             try instructions.append(inst);
         },
         .unknown => {
+            // SEG105: a backend that cannot honour a security primitive must
+            // reject loudly with a located diagnostic, never silently emit a
+            // weaker shape. These spellings have a lowering only in the x86
+            // asm backend (emit_x86/mod.zig:emitFunctionBody).
+            if (securityPrimitiveName(raw_line)) |name| {
+                std.debug.print("\n=== UNSUPPORTED SECURITY PRIMITIVE: {s} at line {d}: '{s}' ===\n", .{ name, source_line, raw_line });
+                std.debug.print("error[UnsupportedSecurityPrimitive]: {s} is only implemented by the x86 asm backend; refusing to degrade silently\n", .{name});
+                return error.UnsupportedSecurityPrimitive;
+            }
             std.debug.print("\n=== INVALID SYNTAX: .unknown line kind at line {d}: '{s}' ===\n", .{ source_line, raw_line });
             return error.InvalidSyntax;
         },
         .macro_start, .macro_end, .rep_start, .rep_end, .if_start, .else_, .if_end, .expand => return error.InvalidSyntax,
     }
+}
+
+/// SEG105: name the asm-only security primitives so the non-asm route can
+/// reject them with a located, primitive-specific diagnostic instead of a
+/// generic InvalidSyntax. Kept here (not in the classifier) so the classifier
+/// stays a pure syntax table and the asm emitter can still consume these
+/// spellings directly from source text.
+fn securityPrimitiveName(raw_line: []const u8) ?[]const u8 {
+    const t = std.mem.trim(u8, raw_line, " \t\r\n");
+    if (std.mem.startsWith(u8, t, "wipe ")) return "wipe";
+    if (std.mem.eql(u8, t, "lfence")) return "lfence";
+    if (std.mem.eql(u8, t, "verw")) return "verw";
+    if (std.mem.indexOf(u8, t, " = rdtsc") != null) return "rdtsc";
+    if (std.mem.indexOf(u8, t, " = ctsel ") != null) return "ctsel";
+    return null;
 }
 
 pub fn includeFileAsConst(

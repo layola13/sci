@@ -1,0 +1,69 @@
+// sa_std/crypto/ct.sa — constant-time helpers and security primitives (SEG105).
+//
+// The macros here are the SA-facing spelling of the hardened asm primitives.
+// On the x86 backend they lower to visible, machine-checkable emission shapes:
+//   CT_EQ       xor-accumulate loop + one final `eq diff, 0` (no secret branch)
+//   CT_SELECT   `cmovne` (no branch on the selector)
+//   CT_RDTSC    `rdtsc` + edx:eax fold
+//   CT_VERW_EXIT secure wipe + `verw %ax` at an exit point
+//
+// CT_EQ is expressed only with core ops, so it also compiles through the LLVM
+// frontend. The other three use asm-only core ops (ctsel / rdtsc / wipe+verw);
+// any backend that cannot honour them must reject loudly rather than emit a
+// weaker shape.
+
+// CT_EQ: constant-time equality over two byte slices of equal public length.
+// The loop branch depends only on the public index/length; the byte values are
+// accumulated with xor+or and tested exactly once at the end.
+[MACRO] CT_EQ %out_bool, %left_ptr, %right_ptr, %len
+    __ct_eq_diff_slot_%out_bool = stack_alloc 8
+    store __ct_eq_diff_slot_%out_bool+0, 0 as u64
+    __ct_eq_idx_slot_%out_bool = stack_alloc 8
+    store __ct_eq_idx_slot_%out_bool+0, 0 as u64
+    jmp L_CT_EQ_HEAD_%out_bool
+L_CT_EQ_HEAD_%out_bool:
+    __ct_eq_i_%out_bool = load __ct_eq_idx_slot_%out_bool+0 as u64
+    __ct_eq_done_%out_bool = eq __ct_eq_i_%out_bool, %len
+    br __ct_eq_done_%out_bool -> L_CT_EQ_END_%out_bool, L_CT_EQ_BODY_%out_bool
+L_CT_EQ_BODY_%out_bool:
+    __ct_eq_lp_%out_bool = ptr_add %left_ptr, __ct_eq_i_%out_bool
+    __ct_eq_rp_%out_bool = ptr_add %right_ptr, __ct_eq_i_%out_bool
+    __ct_eq_lb_%out_bool = load __ct_eq_lp_%out_bool+0 as u8
+    __ct_eq_rb_%out_bool = load __ct_eq_rp_%out_bool+0 as u8
+    __ct_eq_x_%out_bool = xor __ct_eq_lb_%out_bool, __ct_eq_rb_%out_bool
+    __ct_eq_d_%out_bool = load __ct_eq_diff_slot_%out_bool+0 as u64
+    __ct_eq_d2_%out_bool = or __ct_eq_d_%out_bool, __ct_eq_x_%out_bool
+    store __ct_eq_diff_slot_%out_bool+0, __ct_eq_d2_%out_bool as u64
+    __ct_eq_next_%out_bool = add __ct_eq_i_%out_bool, 1
+    store __ct_eq_idx_slot_%out_bool+0, __ct_eq_next_%out_bool as u64
+    jmp L_CT_EQ_HEAD_%out_bool
+L_CT_EQ_END_%out_bool:
+    __ct_eq_diff_%out_bool = load __ct_eq_diff_slot_%out_bool+0 as u64
+    %out_bool = eq __ct_eq_diff_%out_bool, 0
+[END_MACRO]
+
+// CT_SELECT: constant-time select. `cond != 0` selects %b, otherwise %a.
+// Lowered by the asm backend to `testq`/`cmovne`; no data-dependent branch.
+[MACRO] CT_SELECT %out, %cond, %a, %b
+    %out = ctsel %cond, %a, %b
+[END_MACRO]
+
+// CT_RDTSC: 64-bit time-stamp counter read, for timing smoke checks.
+[MACRO] CT_RDTSC %out_ticks
+    %out_ticks = rdtsc
+[END_MACRO]
+
+// CT_VERW_EXIT: scrub a secret buffer at a routine exit point, then issue
+// VERW. Intended for the last instruction sequence before returning from a
+// secret-handling routine; the wipe itself is non-elidable (SA_WIPE_STORE).
+//
+// Microcode-dependent scope: VERW's effect on microarchitectural fill buffers
+// (the MDS / MD_CLEAR mitigation) is not architecturally specified. Whether
+// it actually clears those buffers depends on CPU model and microcode version;
+// on hardware without the MD_CLEAR mitigation VERW is only a selector check.
+// Treat this wrapper as best-effort buffer scrubbing, not as a guarantee that
+// microarchitectural state is cleared.
+[MACRO] CT_VERW_EXIT %ptr, %len
+    wipe %ptr, %len
+    verw
+[END_MACRO]

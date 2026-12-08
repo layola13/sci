@@ -49,6 +49,8 @@ const Func = struct {
     rmw_seq: usize = 0,
     ui_seq: usize = 0,
     mmv_seq: usize = 0,
+    /// SEG105: distinct label stem per non-elidable secure-wipe loop.
+    wipe_seq: usize = 0,
     /// SEG-78: distinct label stem per lowered PTR_SCAN_U8 call site.
     scan_seq: usize = 0,
     /// SEG-79: distinct label stem per lowered PTR_SKIP_WS call site.
@@ -4284,6 +4286,60 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try storeReg(writer, mem, size);
             continue;
         }
+        // SEG105 Tier 1: secure wipe. The stores below are the primitive's
+        // observable behaviour: immediate-to-memory byte writes through a
+        // caller-supplied pointer, never a frame slot, so neither the
+        // emitter's frame-slot dead-store pass nor the peephole's movq
+        // store/load forwarding can remove them. The SA_WIPE_STORE marker
+        // makes the guarantee machine-checkable by the emitted-shape gate.
+        if (std.mem.startsWith(u8, line, "wipe ")) {
+            const args = try splitOperandList(line[5..], func.var_offsets.allocator);
+            if (args.items.len != 2) return error.BadWipe;
+            const ptr_text = std.mem.trim(u8, args.items[0], " \t");
+            const len_text = std.mem.trim(u8, args.items[1], " \t");
+            if (ptr_text.len == 0 or len_text.len == 0) return error.BadWipe;
+            if (resolveImm(func, len_text)) |n| {
+                if (n < 0) return error.BadWipe;
+                // rep stosb pins rdi/rcx/rax by hardware. The buffered
+                // emitter may home live variables there, so preserve all
+                // three across the primitive.
+                try writer.writeAll("    pushq %rax\n    pushq %rcx\n    pushq %rdi\n");
+                try evalOperand(writer, func, parseOperand(ptr_text), "rdi");
+                try writer.writeAll("    # SA_WIPE_NONELIDABLE: rep stosb, static length\n");
+                try writer.writeAll("    xorl %eax, %eax\n");
+                try encoder.line(writer, "    movq ${d}, %rcx", .{n});
+                try writer.writeAll("    cld\n    rep stosb # SA_WIPE_STORE\n");
+                try writer.writeAll("    popq %rdi\n    popq %rcx\n    popq %rax\n");
+            } else {
+                try evalOperand(writer, func, parseOperand(ptr_text), "r10");
+                try evalOperand(writer, func, parseOperand(len_text), "r11");
+                const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_wipe_{d}", .{ func.name, func.wipe_seq });
+                func.wipe_seq += 1;
+                const loop_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_loop", .{suffix});
+                const done_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_done", .{suffix});
+                try writer.writeAll("    # SA_WIPE_NONELIDABLE: byte-store loop, dynamic length\n");
+                try encoder.label(writer, loop_label);
+                try writer.writeAll("    testq %r11, %r11\n");
+                try encoder.line(writer, "    jz {s}", .{done_label});
+                try writer.writeAll("    movb $0, (%r10) # SA_WIPE_STORE\n");
+                try writer.writeAll("    incq %r10\n    decq %r11\n");
+                try encoder.line(writer, "    jmp {s}", .{loop_label});
+                try encoder.label(writer, done_label);
+            }
+            continue;
+        }
+        // SEG105 Tier 1: lfence-class speculation fence.
+        if (std.mem.eql(u8, line, "lfence")) {
+            try writer.writeAll("    lfence # SA_SPEC_FENCE\n");
+            continue;
+        }
+        // SEG105 Tier 2: VERW with the current data-segment selector. This is
+        // an exit-point helper only; its effect is microcode-dependent (see
+        // the CT_VERW_EXIT doc comment in sa_std/crypto/ct.sa).
+        if (std.mem.eql(u8, line, "verw")) {
+            try writer.writeAll("    pushq %rax\n    movw %ds, %ax\n    verw %ax # SA_VERW\n    popq %rax\n");
+            continue;
+        }
         if (std.mem.indexOf(u8, line, " = cmpxchg ")) |eq| {
             const dests = std.mem.trim(u8, line[0..eq], " \t");
             const text = std.mem.trim(u8, line[eq + 11 ..], " \t");
@@ -4428,6 +4484,27 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 try writer.writeAll("    movq 8(%rax), %rax\n");
                 invalidateVar(func, dest);
                 try storeRegToVar(writer, func, dest, "rax", true);
+                continue;
+            }
+            // SEG105 Tier 2: read the time-stamp counter as one 64-bit value.
+            if (std.mem.eql(u8, rhs, "rdtsc")) {
+                try writer.writeAll("    rdtsc # SA_RDTSC\n    salq $32, %rdx\n    orq %rdx, %rax\n");
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", false);
+                continue;
+            }
+            // SEG105 Tier 2: ct_select via cmov. Both arms are materialised
+            // before the flags are set, so no secret-dependent branch exists.
+            // Operand order: ct_select cond, a, b -> cond ? b : a.
+            if (std.mem.startsWith(u8, rhs, "ctsel ")) {
+                const args = try splitOperandList(rhs[6..], func.var_offsets.allocator);
+                if (args.items.len != 3) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rax");
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdx");
+                try writer.writeAll("    testq %rdx, %rdx\n    cmovne %rcx, %rax # SA_CT_SELECT\n");
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", false);
                 continue;
             }
             // Variadic batch: a real SysV register-save ABI needs a host/libc
@@ -7010,4 +7087,150 @@ test "roundtrip uses caller-saved regs in leaf loops, in-place ALU, and direct P
     try std.testing.expect(std.mem.indexOf(u8, ls_asm, "addq $1, %") != null);
     // PTR_WRITE_NODE with imm fields emits direct `movq $imm, off(%r10)`.
     try std.testing.expect(std.mem.indexOf(u8, out[main_start..], "movq $6, 0(%r10)") != null);
+}
+
+// ── SEG105: security primitives ─────────────────────────────────────────────
+
+test "SEG105 wipe: non-elidable store markers survive every pass tier" {
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    buf = stack_alloc 16
+        \\    wipe buf, 16
+        \\    wipe buf, 16
+        \\    return 0
+        \\
+    ;
+    inline for (.{ false, true }) |with_passes| {
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const allocator = arena.allocator();
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        defer aw.deinit();
+        try emitSourceWithOpts(allocator, src, &aw.writer, true, .{
+            .enabled = with_passes,
+            .mir_basic_passes = with_passes,
+            .redundant_mov = with_passes,
+            .store_load = with_passes,
+            .dead_jmp = with_passes,
+            .reload = with_passes,
+            .emitter_roundtrip = with_passes,
+        });
+        const out = aw.writer.buffered();
+        try std.testing.expect(std.mem.indexOf(u8, out, "rep stosb # SA_WIPE_STORE") != null);
+        try std.testing.expect(std.mem.count(u8, out, "SA_WIPE_STORE") == 2);
+        try std.testing.expect(std.mem.count(u8, out, "SA_WIPE_NONELIDABLE") == 2);
+    }
+}
+
+test "SEG105 wipe: dynamic length lowers to a byte-store loop" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    buf = stack_alloc 16
+        \\    n = add 0, 16
+        \\    wipe buf, n
+        \\    return 0
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "movb $0, (%r10) # SA_WIPE_STORE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_wipe_0_loop:") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "main_wipe_0_done:") != null);
+}
+
+test "SEG105: lfence, rdtsc, ct_select and verw emission shapes" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    lfence
+        \\    t = rdtsc
+        \\    s = ctsel 1, 10, 20
+        \\    verw
+        \\    return s
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "lfence # SA_SPEC_FENCE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "rdtsc # SA_RDTSC") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "salq $32, %rdx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmovne %rcx, %rax # SA_CT_SELECT") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "verw %ax # SA_VERW") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmov") != null);
+}
+
+test "SEG105: CT_EQ body is xor-accumulate with no secret-dependent branch" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\[MACRO] CT_EQ %out_bool, %left_ptr, %right_ptr, %len
+        \\    __ct_eq_diff_slot_%out_bool = stack_alloc 8
+        \\    store __ct_eq_diff_slot_%out_bool+0, 0 as u64
+        \\    __ct_eq_idx_slot_%out_bool = stack_alloc 8
+        \\    store __ct_eq_idx_slot_%out_bool+0, 0 as u64
+        \\    jmp L_CT_EQ_HEAD_%out_bool
+        \\L_CT_EQ_HEAD_%out_bool:
+        \\    __ct_eq_i_%out_bool = load __ct_eq_idx_slot_%out_bool+0 as u64
+        \\    __ct_eq_done_%out_bool = eq __ct_eq_i_%out_bool, %len
+        \\    br __ct_eq_done_%out_bool -> L_CT_EQ_END_%out_bool, L_CT_EQ_BODY_%out_bool
+        \\L_CT_EQ_BODY_%out_bool:
+        \\    __ct_eq_lp_%out_bool = ptr_add %left_ptr, __ct_eq_i_%out_bool
+        \\    __ct_eq_rp_%out_bool = ptr_add %right_ptr, __ct_eq_i_%out_bool
+        \\    __ct_eq_lb_%out_bool = load __ct_eq_lp_%out_bool+0 as u8
+        \\    __ct_eq_rb_%out_bool = load __ct_eq_rp_%out_bool+0 as u8
+        \\    __ct_eq_x_%out_bool = xor __ct_eq_lb_%out_bool, __ct_eq_rb_%out_bool
+        \\    __ct_eq_d_%out_bool = load __ct_eq_diff_slot_%out_bool+0 as u64
+        \\    __ct_eq_d2_%out_bool = or __ct_eq_d_%out_bool, __ct_eq_x_%out_bool
+        \\    store __ct_eq_diff_slot_%out_bool+0, __ct_eq_d2_%out_bool as u64
+        \\    __ct_eq_next_%out_bool = add __ct_eq_i_%out_bool, 1
+        \\    store __ct_eq_idx_slot_%out_bool+0, __ct_eq_next_%out_bool as u64
+        \\    jmp L_CT_EQ_HEAD_%out_bool
+        \\L_CT_EQ_END_%out_bool:
+        \\    __ct_eq_diff_%out_bool = load __ct_eq_diff_slot_%out_bool+0 as u64
+        \\    %out_bool = eq __ct_eq_diff_%out_bool, 0
+        \\[END_MACRO]
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    a = stack_alloc 4
+        \\    b = stack_alloc 4
+        \\    EXPAND CT_EQ eq, a, b, 4
+        \\    return eq
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    const body_tag = "L_CT_EQ_BODY_eq:";
+    const end_tag = "L_CT_EQ_END_eq:";
+    const b = std.mem.indexOf(u8, out, body_tag) orelse return error.TestUnexpectedResult;
+    const e = std.mem.indexOf(u8, out, end_tag) orelse return error.TestUnexpectedResult;
+    try std.testing.expect(e > b);
+    const loop_body = out[b..e];
+    try std.testing.expect(std.mem.indexOf(u8, loop_body, "xorq") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loop_body, "orq") != null);
+    // Only the loop back-edge may branch inside the byte-dependent region.
+    var lines = std.mem.splitScalar(u8, loop_body, '\n');
+    while (lines.next()) |line| {
+        const t = std.mem.trim(u8, line, " \t");
+        if (std.mem.startsWith(u8, t, "jne ") or std.mem.startsWith(u8, t, "je ") or
+            std.mem.startsWith(u8, t, "jl ") or std.mem.startsWith(u8, t, "jg ") or
+            std.mem.startsWith(u8, t, "jb ") or std.mem.startsWith(u8, t, "ja "))
+            return error.TestUnexpectedResult;
+    }
+    // The single secret-dependent test is the final `eq diff, 0`.
+    try std.testing.expect(std.mem.indexOf(u8, out[e..], "sete %al") != null);
 }

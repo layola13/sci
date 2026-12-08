@@ -1,0 +1,91 @@
+// SEG105 corpus case: security primitives. Self-contained macro definitions
+// mirror sa_std/crypto/ct.sa so this file works with both `sa build-asm`
+// (which does not resolve imported macros) and asm_emit_cli.zig.
+// Base rc: rejected as UnsupportedLine (no wipe/lfence/ctsel/rdtsc/verw
+// handler in emitFunctionBody at dc3d3526).
+// CT_EQ: constant-time equality over two byte slices of equal public length.
+// The loop branch depends only on the public index/length; the byte values are
+// accumulated with xor+or and tested exactly once at the end.
+[MACRO] CT_EQ %out_bool, %left_ptr, %right_ptr, %len
+    __ct_eq_diff_slot_%out_bool = stack_alloc 8
+    store __ct_eq_diff_slot_%out_bool+0, 0 as u64
+    __ct_eq_idx_slot_%out_bool = stack_alloc 8
+    store __ct_eq_idx_slot_%out_bool+0, 0 as u64
+    jmp L_CT_EQ_HEAD_%out_bool
+L_CT_EQ_HEAD_%out_bool:
+    __ct_eq_i_%out_bool = load __ct_eq_idx_slot_%out_bool+0 as u64
+    __ct_eq_done_%out_bool = eq __ct_eq_i_%out_bool, %len
+    br __ct_eq_done_%out_bool -> L_CT_EQ_END_%out_bool, L_CT_EQ_BODY_%out_bool
+L_CT_EQ_BODY_%out_bool:
+    __ct_eq_lp_%out_bool = ptr_add %left_ptr, __ct_eq_i_%out_bool
+    __ct_eq_rp_%out_bool = ptr_add %right_ptr, __ct_eq_i_%out_bool
+    __ct_eq_lb_%out_bool = load __ct_eq_lp_%out_bool+0 as u8
+    __ct_eq_rb_%out_bool = load __ct_eq_rp_%out_bool+0 as u8
+    __ct_eq_x_%out_bool = xor __ct_eq_lb_%out_bool, __ct_eq_rb_%out_bool
+    __ct_eq_d_%out_bool = load __ct_eq_diff_slot_%out_bool+0 as u64
+    __ct_eq_d2_%out_bool = or __ct_eq_d_%out_bool, __ct_eq_x_%out_bool
+    store __ct_eq_diff_slot_%out_bool+0, __ct_eq_d2_%out_bool as u64
+    __ct_eq_next_%out_bool = add __ct_eq_i_%out_bool, 1
+    store __ct_eq_idx_slot_%out_bool+0, __ct_eq_next_%out_bool as u64
+    jmp L_CT_EQ_HEAD_%out_bool
+L_CT_EQ_END_%out_bool:
+    __ct_eq_diff_%out_bool = load __ct_eq_diff_slot_%out_bool+0 as u64
+    %out_bool = eq __ct_eq_diff_%out_bool, 0
+[END_MACRO]
+
+// CT_SELECT: constant-time select. `cond != 0` selects %b, otherwise %a.
+// Lowered by the asm backend to `testq`/`cmovne`; no data-dependent branch.
+[MACRO] CT_SELECT %out, %cond, %a, %b
+    %out = ctsel %cond, %a, %b
+[END_MACRO]
+
+// CT_RDTSC: 64-bit time-stamp counter read, for timing smoke checks.
+[MACRO] CT_RDTSC %out_ticks
+    %out_ticks = rdtsc
+[END_MACRO]
+
+// CT_VERW_EXIT: scrub a secret buffer at a routine exit point, then issue
+// VERW. Intended for the last instruction sequence before returning from a
+// secret-handling routine; the wipe itself is non-elidable (SA_WIPE_STORE).
+//
+// Microcode-dependent scope: VERW's effect on microarchitectural fill buffers
+// (the MDS / MD_CLEAR mitigation) is not architecturally specified. Whether
+// it actually clears those buffers depends on CPU model and microcode version;
+// on hardware without the MD_CLEAR mitigation VERW is only a selector check.
+// Treat this wrapper as best-effort buffer scrubbing, not as a guarantee that
+// microarchitectural state is cleared.
+[MACRO] CT_VERW_EXIT %ptr, %len
+    wipe %ptr, %len
+    verw
+[END_MACRO]
+
+
+@main() -> i32:
+L_ENTRY:
+    buf = stack_alloc 8
+    store buf+0, 170 as u8
+    store buf+1, 187 as u8
+    wipe buf, 2
+    lfence
+    t = rdtsc
+    masked = and t, 0
+    EXPAND CT_EQ eq1, buf, buf, 2
+    sel = ctsel 1, 10, 20
+    EXPAND CT_SELECT sel2, 0, 30, 40
+    EXPAND CT_VERW_EXIT buf, 2
+    ok1 = eq masked, 0
+    ok2 = eq eq1, 1
+    ok3 = eq sel, 20
+    ok4 = eq sel2, 30
+    a1 = and ok1, ok2
+    a2 = and a1, ok3
+    ok = and a2, ok4
+    !t
+    !masked
+    br ok -> L_OK, L_ERR
+L_OK:
+    !ok
+    return 0
+L_ERR:
+    !ok
+    return 1
