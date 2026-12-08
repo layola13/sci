@@ -2890,17 +2890,25 @@ L_JC_DONE:
 // The timed region calls ONLY @sla__json_dom_checksum -- no sa_json_*
 // extern, and the parse code is emitted by the backend from .sla source.
 // Output: 32 raw little-endian u64 bytes: bytes, iters, ns, checksum.
+// Corpus path is cwd-relative (corpus/<name>.json): run the built
+// binary with cwd = experiments/asm_exp/json_bench (that is the bindir
+// run_bench_seg63.py expects). No machine-specific absolute path is
+// baked in, so the bench works on any machine the tree is cloned to.
+// Note: at this commit the asm runtime rejects ".." in relative paths
+// and sa_env_current_exe / sa_env_current_dir return 0 under build-asm,
+// so neither exe-anchoring nor a bin/../corpus path is usable here;
+// cwd-anchoring is the working relative form (muse 39371 allows it).
 @import "sa_std/ptr.sa"
 @import "sa_std/io/print/print.sai"
 @import "sa_std/io/file/fs.sai"
 @import "sa_std/time/time.sai"
 
-@const PATH = utf8:"/content/agy-json3/sci/experiments/asm_exp/json_bench/corpus/objarr_10m.json"
+@const PATH = utf8:"corpus/objarr_10m.json"
 
 @main() -> i32:
 L_ENTRY:
     hslot = stack_alloc 8
-    st = call @sa_std_fs_read_file(&PATH, 76, 67108864, &hslot)
+    st = call @sa_std_fs_read_file(&PATH, 22, 67108864, &hslot)
     badread = ne st, 0
     br badread -> L_BADREAD, L_GOODREAD
 L_BADREAD:
