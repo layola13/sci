@@ -20,6 +20,10 @@
 @const SLA_FNPTR_VT_scan_number = vtable { call = @sla__scan_number }
 @const SLA_FNPTR_VT_parse_value = vtable { call = @sla__parse_value }
 @const SLA_FNPTR_VT_dom_sum = vtable { call = @sla__dom_sum }
+@const SLA_FNPTR_VT_json_refill_chunk = vtable { call = @sla__json_refill_chunk }
+@const SLA_FNPTR_VT_refill_shift = vtable { call = @sla__refill_shift }
+@const SLA_FNPTR_VT_parse_two_stage = vtable { call = @sla__parse_two_stage }
+@const SLA_FNPTR_VT_run_two_stage = vtable { call = @sla__run_two_stage }
 @const SLA_FNPTR_VT_json_dom_checksum = vtable { call = @sla__json_dom_checksum }
 @const JSON_ESC_LUT = hex:\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x01\x00\x01\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00
 @const JSON_HEX_LUT = hex:\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x0a\x0b\x0c\x0d\x0e\x0f\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff
@@ -916,58 +920,1847 @@ L_DS_SCALAR:
     !idx
     return pay
 L_DS_CONT:
-    end = load p+16 as u64
-    !p
-    j = add idx, 1
-    acc = 0
-    is_obj = eq k, 6
     !k
+    end = load p+16 as u64
+    j = add idx, 1
+    jp = ptr_add p, 40
+    !p
+    acc = 0
     jmp L_DS_LOOP
 L_DS_LOOP:
     more = ult j, end
     br more -> L_DS_STEP, L_DS_RET
 L_DS_STEP:
-    child = call @sla__dom_sum(arena, j)
-    joff = mul j, 40
-    jp = ptr_add arena, joff
-    !joff
-    br is_obj -> L_DS_OBJ_ADD, L_DS_ARR_ADD
-L_DS_OBJ_ADD:
-    klen = load jp+24 as u64
-    t1 = add acc, klen
-    !klen
-    !acc
-    acc = add t1, child
-    !t1
-    !child
-    jmp L_DS_ADV
-L_DS_ARR_ADD:
-    acc = add acc, child
-    !child
-    jmp L_DS_ADV
-L_DS_ADV:
-    next_j = load jp+16 as u64
-    !jp
-    no_link = eq next_j, 0
-    br no_link -> L_DS_INC, L_DS_JUMP
-L_DS_INC:
-    !next_j
+    jk = load jp+0 as u64
+    kl = load jp+24 as u64
+    acc = add acc, kl
+    !kl
+    is_sc = ult jk, 5
+    !jk
+    br is_sc -> L_DS_ADD_PAY, L_DS_NEXT
+L_DS_ADD_PAY:
+    jpay = load jp+8 as u64
+    acc = add acc, jpay
+    !jpay
+    jmp L_DS_NEXT
+L_DS_NEXT:
+    jp = ptr_add jp, 40
     j = add j, 1
     jmp L_DS_LOOP
-L_DS_JUMP:
-    j = add next_j, 0
-    !next_j
-    jmp L_DS_LOOP
 L_DS_RET:
-    !is_obj
+    !jp
     !end
     !j
     !arena
     !idx
     return acc
 
+@sla__json_refill_chunk(data: ptr, n: u64, work: ptr, out_buf: ptr, out_cap: u64) -> u64:
+L_ENTRY:
+    jmp L_LOOP
+L_LOOP:
+    pos = load work+24 as u64
+    eof = uge pos, n
+    br eof -> L_EOF, L_CHUNK
+L_CHUNK:
+    rem = sub n, pos
+    is_big = ugt rem, 32768
+    !rem
+    br is_big -> L_CLAMP, L_NOCLAMP
+L_CLAMP:
+    end = add pos, 32768
+    jmp L_SCAN
+L_NOCLAMP:
+    end = add n, 0
+    jmp L_SCAN
+L_SCAN:
+    EXPAND PTR_JSON_INDEX pk, data, pos, end, out_buf, out_cap, work
+    !pos
+    !end
+    st = load work+0 as u64
+    err_bits = and st, 8
+    !st
+    has_err = ne err_bits, 0
+    !err_bits
+    br has_err -> L_ERR, L_OK
+L_OK:
+    next_pos = lshr pk, 32
+    store work+24, next_pos as u64
+    !next_pos
+    cnt = and pk, 4294967295
+    !pk
+    is_zero = eq cnt, 0
+    br is_zero -> L_LOOP, L_RET
+L_RET:
+    !data
+    !n
+    !work
+    !out_buf
+    !out_cap
+    return cnt
+L_EOF:
+    !pos
+    !data
+    !n
+    !work
+    !out_buf
+    !out_cap
+    return 0
+L_ERR:
+    !pk
+    !data
+    !n
+    !work
+    !out_buf
+    !out_cap
+    return 18446744073709551615
+
+@sla__refill_shift(data: ptr, n: u64, work: ptr, idx_cur: ptr, idx_end: ptr, need_b: u64) -> u64:
+L_ENTRY:
+    rem_b = sub idx_end, idx_cur
+    idx_base = ptr_add work, 1152
+    sh_i = 0
+    jmp L_SHIFT_LOOP
+L_SHIFT_LOOP:
+    more_sh = ult sh_i, rem_b
+    br more_sh -> L_SHIFT_STEP, L_SHIFT_DONE
+L_SHIFT_STEP:
+    sh_src = ptr_add idx_cur, sh_i
+    sh_dst = ptr_add idx_base, sh_i
+    sh_v = load sh_src+0 as u32
+    !sh_src
+    store sh_dst+0, sh_v as u32
+    !sh_dst
+    !sh_v
+    sh_i = add sh_i, 4
+    jmp L_SHIFT_LOOP
+L_SHIFT_DONE:
+    !sh_i
+    rem_tok = lshr rem_b, 2
+    out_p = ptr_add idx_base, rem_b
+    !idx_base
+    out_cap = sub 32832, rem_tok
+    !rem_tok
+    rcnt = call @sla__json_refill_chunk(data, n, work, out_p, out_cap)
+    !out_p
+    !out_cap
+    bad_rc = eq rcnt, 18446744073709551615
+    br bad_rc -> L_ERR_R, L_REF_SET
+L_ERR_R:
+    !rcnt
+    !rem_b
+    !data
+    !n
+    !work
+    !idx_cur
+    !idx_end
+    !need_b
+    return 0
+L_REF_SET:
+    rbytes = mul rcnt, 4
+    !rcnt
+    tbytes = add rem_b, rbytes
+    !rem_b
+    !rbytes
+    bad_nb = ult tbytes, need_b
+    !data
+    !n
+    !work
+    !idx_cur
+    !idx_end
+    !need_b
+    br bad_nb -> L_ERR_NB, L_OK
+L_ERR_NB:
+    !tbytes
+    return 0
+L_OK:
+    return tbytes
+
+@sla__parse_two_stage(data: ptr, n: u64, start: u64, arena: ptr, cap: u64, work: ptr) -> u64:
+L_ENTRY:
+    store work+0, 0 as u64
+    store work+24, start as u64
+    !start
+    cstack_lim = ptr_add work, 1104
+    acc = load work+8 as u64
+    node_ptr = ptr_add arena, 0
+    cur_idx = 0
+    cur_parent = 0
+    cur_meta = 2
+    cstack_ptr = ptr_add work, 64
+    pending_klen = 0
+    idx_cur = ptr_add work, 1152
+    idx_end = ptr_add work, 1152
+    jmp L_VAL
+
+L_VAL:
+    rem0 = sub idx_end, idx_cur
+    has0 = uge rem0, 8
+    !rem0
+    br has0 -> L_HAVE_0, L_NEED_0
+L_NEED_0:
+    r_need = 8
+    r_tag = 0
+    jmp L_REFILL_CALL
+L_HAVE_0:
+    bad_c = uge cur_idx, cap
+    br bad_c -> L_ERR, L_VD_READ
+L_VD_READ:
+    tok32_0 = load idx_cur+0 as u32
+    tok = tok32_0 as u64
+    !tok32_0
+    idx_cur = ptr_add idx_cur, 4
+    tag = and tok, 15
+    pos = lshr tok, 4
+    !tok
+    is_str = eq tag, 6
+    br is_str -> L_V_STR, L_VD_CHK_NUM
+L_VD_CHK_NUM:
+    is_num = eq tag, 8
+    br is_num -> L_V_NUM, L_VD_CHK_OBJ
+L_VD_CHK_OBJ:
+    is_obj = eq tag, 0
+    br is_obj -> L_GO_OBJ, L_VD_CHK_ARR
+L_VD_CHK_ARR:
+    is_arr = eq tag, 2
+    br is_arr -> L_GO_ARR, L_VD_CHK_T
+L_VD_CHK_T:
+    is_t = eq tag, 9
+    br is_t -> L_V_TRUE, L_VD_CHK_F
+L_VD_CHK_F:
+    is_f = eq tag, 10
+    br is_f -> L_V_FALSE, L_VD_CHK_N
+L_VD_CHK_N:
+    is_n = eq tag, 11
+    !tag
+    br is_n -> L_V_NULL, L_ERR_POS
+
+L_GO_OBJ:
+    !tag
+    !pos
+    jmp L_V_OBJ
+L_GO_ARR:
+    !tag
+    !pos
+    jmp L_V_ARR
+L_ERR_POS:
+    !pos
+    jmp L_ERR
+
+// ---- String value (at least 1 token guaranteed in idx_buf!) ----
+L_V_STR:
+    tok32_1 = load idx_cur+0 as u32
+    tok2 = tok32_1 as u64
+    !tok32_1
+    tag2 = and tok2, 15
+    fast_s = eq tag2, 6
+    br fast_s -> L_V_STR_FAST, L_V_STR_CHK_ESC
+L_V_STR_FAST:
+    !tag2
+    idx_cur = ptr_add idx_cur, 4
+    pos2 = lshr tok2, 4
+    !tok2
+    tlen0 = sub pos2, pos
+    !pos2
+    !pos
+    dl_fast = sub tlen0, 1
+    !tlen0
+    store node_ptr+0, 4 as u64
+    store node_ptr+8, dl_fast as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, cur_parent as u64
+    !dl_fast
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    pending_klen = 0
+    jmp L_AFTER_VAL
+L_V_STR_CHK_ESC:
+    !tok2
+    is_esc = eq tag2, 7
+    !tag2
+    br is_esc -> L_V_STR_ESC, L_ERR_POS
+L_V_STR_ESC:
+    EXPAND PTR_SCAN_JSON_STR sr, data, n, pos
+    !pos
+    bad_sr = eq sr, 0
+    br bad_sr -> L_ERR, L_V_STR_ESC_OK
+L_V_STR_ESC_OK:
+    dl_esc = and sr, 4294967295
+    store work+1120, dl_esc as u64
+    !dl_esc
+    esc_a_v = lshr sr, 32
+    store work+1112, esc_a_v as u64
+    !esc_a_v
+    !sr
+    jmp L_ESC_SKIP_V
+L_ESC_SKIP_V:
+    has9 = ult idx_cur, idx_end
+    br has9 -> L_HAVE_9, L_NEED_9
+L_NEED_9:
+    r_need = 4
+    r_tag = 9
+    jmp L_REFILL_CALL
+L_HAVE_9:
+    tok32_9 = load idx_cur+0 as u32
+    etok = tok32_9 as u64
+    !tok32_9
+    epos = lshr etok, 4
+    !etok
+    esc_cmp_v = load work+1112 as u64
+    more_e = ult epos, esc_cmp_v
+    !esc_cmp_v
+    !epos
+    br more_e -> L_ESC_SKIP_ADV_V, L_V_STR_ESC_WRITE
+L_ESC_SKIP_ADV_V:
+    idx_cur = ptr_add idx_cur, 4
+    jmp L_ESC_SKIP_V
+L_V_STR_ESC_WRITE:
+    dl_esc_w = load work+1120 as u64
+    store node_ptr+0, 4 as u64
+    store node_ptr+8, dl_esc_w as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, cur_parent as u64
+    !dl_esc_w
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    pending_klen = 0
+    jmp L_AFTER_VAL
+
+// ---- Number value (at least 1 peek token guaranteed in idx_buf!) ----
+L_V_NUM:
+    tok32_2 = load idx_cur+0 as u32
+    tok2_n = tok32_2 as u64
+    !tok32_2
+    lim_n = lshr tok2_n, 4
+    !tok2_n
+    j_n = add pos, 0
+    !pos
+    dp0 = ptr_add data, j_n
+    b0 = load dp0+0 as u8
+    !dp0
+    is_neg = eq b0, 45
+    br is_neg -> L_N_NEG, L_N_POS_CHK0
+L_N_POS_CHK0:
+    is_pz = eq b0, 48
+    br is_pz -> L_N_POS_ZERO, L_N_POS_NZ
+L_N_POS_ZERO:
+    !b0
+    val_n = 0
+    j_n = add j_n, 1
+    at_plim0 = eq j_n, lim_n
+    br at_plim0 -> L_N_POS_DONE, L_N_POS_FRAC
+L_N_POS_FRAC:
+    neg_n = 0
+    jmp L_N_FRAC_CHK
+L_N_POS_NZ:
+    b0_64 = b0 as u64
+    !b0
+    d_nz = sub b0_64, 49
+    !b0_64
+    is_nz = ule d_nz, 8
+    br is_nz -> L_N_POS_INIT, L_N_POS_BAD0
+L_N_POS_BAD0:
+    !d_nz
+    !j_n
+    !lim_n
+    jmp L_ERR
+L_N_POS_INIT:
+    val_n = add d_nz, 1
+    !d_nz
+    j_n = add j_n, 1
+    at_plim1 = eq j_n, lim_n
+    br at_plim1 -> L_N_POS_DONE, L_N_POS_STEP
+L_N_POS_STEP:
+    dpi_p = ptr_add data, j_n
+    db_p = load dpi_p+0 as u8
+    !dpi_p
+    db64_p = db_p as u64
+    !db_p
+    dig_p = sub db64_p, 48
+    !db64_p
+    bad_dig_p = ugt dig_p, 9
+    br bad_dig_p -> L_N_POS_END, L_N_POS_ACC
+L_N_POS_END:
+    !dig_p
+    neg_n = 0
+    jmp L_N_FRAC_CHK
+L_N_POS_ACC:
+    v10_p = mul val_n, 10
+    val_n = add v10_p, dig_p
+    !v10_p
+    !dig_p
+    j_n = add j_n, 1
+    more_ip = ult j_n, lim_n
+    br more_ip -> L_N_POS_STEP, L_N_POS_DONE
+L_N_POS_DONE:
+    !j_n
+    !lim_n
+    jmp L_N_WRITE
+L_N_NEG:
+    !b0
+    neg_n = 1
+    j_n = add j_n, 1
+    no_d = uge j_n, lim_n
+    br no_d -> L_N_ERR, L_N_READ0
+L_N_ERR:
+    !j_n
+    !lim_n
+    !neg_n
+    jmp L_ERR
+L_N_READ0:
+    dp1 = ptr_add data, j_n
+    b0 = load dp1+0 as u8
+    !dp1
+    jmp L_N_CHK0
+L_N_CHK0:
+    is_z = eq b0, 48
+    br is_z -> L_N_ZERO, L_N_NZ
+L_N_ZERO:
+    !b0
+    val_n = 0
+    j_n = add j_n, 1
+    at_lim0 = eq j_n, lim_n
+    br at_lim0 -> L_N_DONE, L_N_FRAC_CHK
+L_N_NZ:
+    b0_64 = b0 as u64
+    !b0
+    d_nz = sub b0_64, 49
+    !b0_64
+    is_nz = ule d_nz, 8
+    br is_nz -> L_N_NZ_INIT, L_N_ERR_NZ
+L_N_ERR_NZ:
+    !d_nz
+    jmp L_N_ERR
+L_N_NZ_INIT:
+    val_n = add d_nz, 1
+    !d_nz
+    j_n = add j_n, 1
+    at_lim1 = eq j_n, lim_n
+    br at_lim1 -> L_N_DONE, L_N_INT_STEP
+L_N_INT_LOOP:
+    at_lim_i = uge j_n, lim_n
+    br at_lim_i -> L_N_DONE, L_N_INT_STEP
+L_N_INT_STEP:
+    dpi = ptr_add data, j_n
+    db = load dpi+0 as u8
+    !dpi
+    db64 = db as u64
+    !db
+    dig = sub db64, 48
+    !db64
+    bad_dig = ugt dig, 9
+    br bad_dig -> L_N_INT_END, L_N_INT_ACC
+L_N_INT_END:
+    !dig
+    jmp L_N_FRAC_CHK
+L_N_INT_ACC:
+    v10 = mul val_n, 10
+    val_n = add v10, dig
+    !v10
+    !dig
+    j_n = add j_n, 1
+    more_i = ult j_n, lim_n
+    br more_i -> L_N_INT_STEP, L_N_DONE
+L_N_FRAC_CHK:
+    oob_f = uge j_n, lim_n
+    br oob_f -> L_N_DONE, L_N_FRAC_DOT
+L_N_FRAC_DOT:
+    dpf = ptr_add data, j_n
+    fb = load dpf+0 as u8
+    !dpf
+    is_dot = eq fb, 46
+    br is_dot -> L_N_FRAC_REQ, L_N_EXP_CHK
+L_N_FRAC_REQ:
+    !fb
+    j_n = add j_n, 1
+    oob_fr = uge j_n, lim_n
+    br oob_fr -> L_N_ERR_VAL, L_N_FRAC_D0
+L_N_ERR_VAL:
+    !val_n
+    jmp L_N_ERR
+L_N_FRAC_D0:
+    dpf0 = ptr_add data, j_n
+    fb0 = load dpf0+0 as u8
+    !dpf0
+    fb0_64 = fb0 as u64
+    !fb0
+    fd0 = sub fb0_64, 48
+    !fb0_64
+    bad_fd0 = ugt fd0, 9
+    !fd0
+    br bad_fd0 -> L_N_ERR_VAL, L_N_FRAC_ADV
+L_N_FRAC_ADV:
+    j_n = add j_n, 1
+    jmp L_N_FRAC_LOOP
+L_N_FRAC_LOOP:
+    more_fl = ult j_n, lim_n
+    br more_fl -> L_N_FRAC_STEP, L_N_DONE
+L_N_FRAC_STEP:
+    dpfl = ptr_add data, j_n
+    fbl = load dpfl+0 as u8
+    !dpfl
+    fbl_64 = fbl as u64
+    !fbl
+    fdl = sub fbl_64, 48
+    !fbl_64
+    bad_fdl = ugt fdl, 9
+    !fdl
+    br bad_fdl -> L_N_EXP_READ, L_N_FRAC_ADV
+L_N_EXP_READ:
+    dpe0 = ptr_add data, j_n
+    fb = load dpe0+0 as u8
+    !dpe0
+    jmp L_N_EXP_CHK
+L_N_EXP_CHK:
+    fb64 = fb as u64
+    !fb
+    fblo = or fb64, 32
+    !fb64
+    is_e = eq fblo, 101
+    !fblo
+    br is_e -> L_N_EXP_SIGN, L_N_TAIL_WS
+L_N_EXP_SIGN:
+    j_n = add j_n, 1
+    oob_es = uge j_n, lim_n
+    br oob_es -> L_N_ERR_VAL, L_N_EXP_SCHK
+L_N_EXP_SCHK:
+    dpes = ptr_add data, j_n
+    sb = load dpes+0 as u8
+    !dpes
+    is_pl = eq sb, 43
+    br is_pl -> L_N_EXP_TS, L_N_EXP_MIN
+L_N_EXP_MIN:
+    is_mn = eq sb, 45
+    !sb
+    br is_mn -> L_N_EXP_TS2, L_N_EXP_REQ
+L_N_EXP_TS:
+    !sb
+    jmp L_N_EXP_TS2
+L_N_EXP_TS2:
+    j_n = add j_n, 1
+    oob_er = uge j_n, lim_n
+    br oob_er -> L_N_ERR_VAL, L_N_EXP_REQ
+L_N_EXP_REQ:
+    dper = ptr_add data, j_n
+    eb0 = load dper+0 as u8
+    !dper
+    eb0_64 = eb0 as u64
+    !eb0
+    ed0 = sub eb0_64, 48
+    !eb0_64
+    bad_ed0 = ugt ed0, 9
+    !ed0
+    br bad_ed0 -> L_N_ERR_VAL, L_N_EXP_ADV
+L_N_EXP_ADV:
+    j_n = add j_n, 1
+    jmp L_N_EXP_LOOP
+L_N_EXP_LOOP:
+    more_el = ult j_n, lim_n
+    br more_el -> L_N_EXP_STEP, L_N_DONE
+L_N_EXP_STEP:
+    dpel = ptr_add data, j_n
+    ebl = load dpel+0 as u8
+    !dpel
+    ebl_64 = ebl as u64
+    !ebl
+    edl = sub ebl_64, 48
+    !ebl_64
+    bad_edl = ugt edl, 9
+    !edl
+    br bad_edl -> L_N_TAIL_WS, L_N_EXP_ADV
+L_N_TAIL_WS:
+    dpt = ptr_add data, j_n
+    tb = load dpt+0 as u8
+    !dpt
+    ws1 = eq tb, 32
+    br ws1 -> L_N_TAIL_OK, L_N_T2
+L_N_T2:
+    ws2 = eq tb, 9
+    br ws2 -> L_N_TAIL_OK, L_N_T3
+L_N_T3:
+    ws3 = eq tb, 10
+    br ws3 -> L_N_TAIL_OK, L_N_T4
+L_N_T4:
+    ws4 = eq tb, 13
+    !tb
+    br ws4 -> L_N_TAIL_ADV, L_N_ERR_VAL
+L_N_TAIL_OK:
+    !tb
+    jmp L_N_TAIL_ADV
+L_N_TAIL_ADV:
+    j_n = add j_n, 1
+    more_tws = ult j_n, lim_n
+    br more_tws -> L_N_TAIL_WS, L_N_DONE
+L_N_DONE:
+    !j_n
+    !lim_n
+    is_n = eq neg_n, 1
+    !neg_n
+    br is_n -> L_N_NEGATE, L_N_WRITE
+L_N_NEGATE:
+    val_n = sub 0, val_n
+    jmp L_N_WRITE
+L_N_WRITE:
+    store node_ptr+0, 3 as u64
+    store node_ptr+8, val_n as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, cur_parent as u64
+    !val_n
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    pending_klen = 0
+    jmp L_AFTER_VAL_NOCHK
+
+// ---- true / false / null (at least 1 peek token guaranteed in idx_buf!) ----
+L_V_TRUE:
+    tok32_3t = load idx_cur+0 as u32
+    tok2_t = tok32_3t as u64
+    !tok32_3t
+    lim_t = lshr tok2_t, 4
+    !tok2_t
+    need4t = add pos, 4
+    bad_lt = ugt need4t, lim_t
+    br bad_lt -> L_ERR_T0, L_VT_CMP
+L_ERR_T0:
+    !pos
+    jmp L_ERR_T
+L_VT_CMP:
+    pt = ptr_add data, pos
+    !pos
+    wt = load pt+0 as u32
+    !pt
+    ok_t = eq wt, 1702195828
+    !wt
+    br ok_t -> L_VT_TAIL, L_ERR_T
+L_ERR_T:
+    !need4t
+    !lim_t
+    jmp L_ERR
+L_VT_TAIL:
+    exact_t = eq need4t, lim_t
+    br exact_t -> L_VT_WRITE, L_VT_WS
+L_VT_WS:
+    ptw = ptr_add data, need4t
+    tbt = load ptw+0 as u8
+    !ptw
+    wst1 = eq tbt, 32
+    br wst1 -> L_VT_WSOK, L_VT_W2
+L_VT_W2:
+    wst2 = eq tbt, 9
+    br wst2 -> L_VT_WSOK, L_VT_W3
+L_VT_W3:
+    wst3 = eq tbt, 10
+    br wst3 -> L_VT_WSOK, L_VT_W4
+L_VT_W4:
+    wst4 = eq tbt, 13
+    !tbt
+    br wst4 -> L_VT_WSADV, L_ERR_TN
+L_ERR_TN:
+    !need4t
+    !lim_t
+    jmp L_ERR
+L_VT_WSOK:
+    !tbt
+    jmp L_VT_WSADV
+L_VT_WSADV:
+    need4t = add need4t, 1
+    more_wt = ult need4t, lim_t
+    br more_wt -> L_VT_WS, L_VT_WRITE
+L_VT_WRITE:
+    !need4t
+    !lim_t
+    store node_ptr+0, 2 as u64
+    store node_ptr+8, 1 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, cur_parent as u64
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    pending_klen = 0
+    jmp L_AFTER_VAL_NOCHK
+
+L_V_FALSE:
+    tok32_3f = load idx_cur+0 as u32
+    tok2_f = tok32_3f as u64
+    !tok32_3f
+    lim_f = lshr tok2_f, 4
+    !tok2_f
+    need5f = add pos, 5
+    bad_lf = ugt need5f, lim_f
+    br bad_lf -> L_ERR_F0, L_VF_CMP
+L_ERR_F0:
+    !pos
+    jmp L_ERR_F
+L_VF_CMP:
+    pf1 = add pos, 1
+    !pos
+    pf = ptr_add data, pf1
+    !pf1
+    wf = load pf+0 as u32
+    !pf
+    ok_f = eq wf, 1702063201
+    !wf
+    br ok_f -> L_VF_TAIL, L_ERR_F
+L_ERR_F:
+    !need5f
+    !lim_f
+    jmp L_ERR
+L_VF_TAIL:
+    exact_f = eq need5f, lim_f
+    br exact_f -> L_VF_WRITE, L_VF_WS
+L_VF_WS:
+    pfw = ptr_add data, need5f
+    tbf = load pfw+0 as u8
+    !pfw
+    wsf1 = eq tbf, 32
+    br wsf1 -> L_VF_WSOK, L_VF_W2
+L_VF_W2:
+    wsf2 = eq tbf, 9
+    br wsf2 -> L_VF_WSOK, L_VF_W3
+L_VF_W3:
+    wsf3 = eq tbf, 10
+    br wsf3 -> L_VF_WSOK, L_VF_W4
+L_VF_W4:
+    wsf4 = eq tbf, 13
+    !tbf
+    br wsf4 -> L_VF_WSADV, L_ERR_FN
+L_ERR_FN:
+    !need5f
+    !lim_f
+    jmp L_ERR
+L_VF_WSOK:
+    !tbf
+    jmp L_VF_WSADV
+L_VF_WSADV:
+    need5f = add need5f, 1
+    more_wf = ult need5f, lim_f
+    br more_wf -> L_VF_WS, L_VF_WRITE
+L_VF_WRITE:
+    !need5f
+    !lim_f
+    store node_ptr+0, 2 as u64
+    store node_ptr+8, 0 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, cur_parent as u64
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    pending_klen = 0
+    jmp L_AFTER_VAL_NOCHK
+
+L_V_NULL:
+    tok32_3n = load idx_cur+0 as u32
+    tok2_nl = tok32_3n as u64
+    !tok32_3n
+    lim_nl = lshr tok2_nl, 4
+    !tok2_nl
+    need4n = add pos, 4
+    bad_ln = ugt need4n, lim_nl
+    br bad_ln -> L_ERR_N0, L_VN_CMP
+L_ERR_N0:
+    !pos
+    jmp L_ERR_NL
+L_VN_CMP:
+    pn = ptr_add data, pos
+    !pos
+    wn = load pn+0 as u32
+    !pn
+    ok_n = eq wn, 1819047278
+    !wn
+    br ok_n -> L_VN_TAIL, L_ERR_NL
+L_ERR_NL:
+    !need4n
+    !lim_nl
+    jmp L_ERR
+L_VN_TAIL:
+    exact_n = eq need4n, lim_nl
+    br exact_n -> L_VN_WRITE, L_VN_WS
+L_VN_WS:
+    pnw = ptr_add data, need4n
+    tbn = load pnw+0 as u8
+    !pnw
+    wsn1 = eq tbn, 32
+    br wsn1 -> L_VN_WSOK, L_VN_W2
+L_VN_W2:
+    wsn2 = eq tbn, 9
+    br wsn2 -> L_VN_WSOK, L_VN_W3
+L_VN_W3:
+    wsn3 = eq tbn, 10
+    br wsn3 -> L_VN_WSOK, L_VN_W4
+L_VN_W4:
+    wsn4 = eq tbn, 13
+    !tbn
+    br wsn4 -> L_VN_WSADV, L_ERR_NN
+L_ERR_NN:
+    !need4n
+    !lim_nl
+    jmp L_ERR
+L_VN_WSOK:
+    !tbn
+    jmp L_VN_WSADV
+L_VN_WSADV:
+    need4n = add need4n, 1
+    more_wn = ult need4n, lim_nl
+    br more_wn -> L_VN_WS, L_VN_WRITE
+L_VN_WRITE:
+    !need4n
+    !lim_nl
+    store node_ptr+0, 1 as u64
+    store node_ptr+8, 0 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, cur_parent as u64
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    pending_klen = 0
+    jmp L_AFTER_VAL_NOCHK
+
+// ---- Object open & key loop ----
+L_V_OBJ:
+    bad_do = uge cstack_ptr, cstack_lim
+    br bad_do -> L_ERR, L_V_OBJ_PUSH
+L_V_OBJ_PUSH:
+    par_o = add cur_parent, 0
+    store node_ptr+0, 6 as u64
+    store node_ptr+8, 0 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, par_o as u64
+    pending_klen = 0
+    store cstack_ptr+0, node_ptr as ptr
+    meta_o0 = shl par_o, 2
+    !par_o
+    meta_o = or meta_o0, cur_meta
+    !meta_o0
+    store cstack_ptr+8, meta_o as u64
+    !meta_o
+    cstack_ptr = ptr_add cstack_ptr, 16
+    cur_parent = add cur_idx, 0
+    cur_meta = 1
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    tok32_10 = load idx_cur+0 as u32
+    tok_o = tok32_10 as u64
+    !tok32_10
+    tag_o = and tok_o, 15
+    !tok_o
+    is_empty_o = eq tag_o, 1
+    !tag_o
+    br is_empty_o -> L_OBJ_EMPTY_POP, L_OBJ_KEY
+L_OBJ_EMPTY_POP:
+    idx_cur = ptr_add idx_cur, 4
+    cstack_ptr = ptr_add cstack_ptr, -16
+    open_ptr_eo = load cstack_ptr+0 as ptr
+    meta_eo = load cstack_ptr+8 as u64
+    store open_ptr_eo+16, cur_idx as u64
+    !open_ptr_eo
+    cur_meta = and meta_eo, 3
+    cur_parent = lshr meta_eo, 2
+    !meta_eo
+    jmp L_AFTER_VAL
+
+L_OBJ_KEY:
+    rem_k = sub idx_end, idx_cur
+    has6_k = uge rem_k, 24
+    br has6_k -> L_OK6_CAP, L_OK3_CHK_LEN
+L_OK6_CAP:
+    !rem_k
+    bad_ckv = uge cur_idx, cap
+    br bad_ckv -> L_ERR, L_OK6_FAST
+L_OK3_CHK_LEN:
+    has3_k = uge rem_k, 12
+    !rem_k
+    br has3_k -> L_OK3_FAST, L_NEED_4
+L_NEED_4:
+    r_need = 12
+    r_tag = 4
+    jmp L_REFILL_CALL
+
+L_OK6_FAST:
+    t0_32 = load idx_cur+0 as u32
+    t0 = t0_32 as u64
+    !t0_32
+    g0 = and t0, 15
+    bad_g0 = ne g0, 6
+    !g0
+    br bad_g0 -> L_OK3_BAD0_S, L_OK6_CHK1
+L_OK6_CHK1:
+    t1_32 = load idx_cur+4 as u32
+    t1 = t1_32 as u64
+    !t1_32
+    g1 = and t1, 15
+    bad_g1 = ne g1, 6
+    br bad_g1 -> L_OK3_ESC_CHK, L_OK6_CHK2
+L_OK6_CHK2:
+    !g1
+    p0 = lshr t0, 4
+    p1 = lshr t1, 4
+    !t0
+    !t1
+    kl0 = sub p1, p0
+    !p1
+    !p0
+    klen_fast = sub kl0, 1
+    !kl0
+    t2_32 = load idx_cur+8 as u32
+    t2 = t2_32 as u64
+    !t2_32
+    g2 = and t2, 15
+    !t2
+    bad_g2 = ne g2, 4
+    !g2
+    br bad_g2 -> L_OK3_BAD2, L_OKV_LOAD
+
+L_OK3_FAST:
+    t0_32 = load idx_cur+0 as u32
+    t0 = t0_32 as u64
+    !t0_32
+    g0 = and t0, 15
+    bad_g0 = ne g0, 6
+    !g0
+    br bad_g0 -> L_OK3_BAD0_S, L_OK3_CHK1
+L_OK3_BAD0_S:
+    !t0
+    jmp L_ERR
+L_OK3_CHK1:
+    t1_32 = load idx_cur+4 as u32
+    t1 = t1_32 as u64
+    !t1_32
+    g1 = and t1, 15
+    bad_g1 = ne g1, 6
+    br bad_g1 -> L_OK3_ESC_CHK, L_OK3_CHK2
+L_OK3_CHK2:
+    !g1
+    p0 = lshr t0, 4
+    p1 = lshr t1, 4
+    !t0
+    !t1
+    kl0 = sub p1, p0
+    !p1
+    !p0
+    klen_fast = sub kl0, 1
+    !kl0
+    t2_32 = load idx_cur+8 as u32
+    t2 = t2_32 as u64
+    !t2_32
+    g2 = and t2, 15
+    !t2
+    bad_g2 = ne g2, 4
+    !g2
+    br bad_g2 -> L_OK3_BAD2, L_OK3_TO_VAL
+L_OK3_BAD2:
+    !klen_fast
+    jmp L_ERR
+
+L_OKV_LOAD:
+    t3_32 = load idx_cur+12 as u32
+    t3 = t3_32 as u64
+    !t3_32
+    g3 = and t3, 15
+    is_kv_str = eq g3, 6
+    br is_kv_str -> L_OKV_STR, L_OKV_CHK_NUM
+L_OKV_STR:
+    !g3
+    t4_32 = load idx_cur+16 as u32
+    t4 = t4_32 as u64
+    !t4_32
+    g4 = and t4, 15
+    is_kv_q2 = eq g4, 6
+    !g4
+    br is_kv_q2 -> L_OKV_STR_SEP, L_OKV_NOT_Q2
+L_OKV_NOT_Q2:
+    !t3
+    !t4
+    jmp L_OK3_TO_VAL
+L_OKV_STR_SEP:
+    t5_32 = load idx_cur+20 as u32
+    t5 = t5_32 as u64
+    !t5_32
+    g5 = and t5, 15
+    !t5
+    is_kv_com = eq g5, 5
+    br is_kv_com -> L_OKV_STR_EMIT, L_OKV_STR_CHK_RB
+L_OKV_STR_CHK_RB:
+    is_kv_rb = eq g5, 1
+    br is_kv_rb -> L_OKV_STR_EMIT, L_OKV_STR_ERR
+L_OKV_STR_ERR:
+    !g5
+    !t3
+    !t4
+    !klen_fast
+    jmp L_ERR
+L_OKV_STR_EMIT:
+    p3 = lshr t3, 4
+    p4 = lshr t4, 4
+    !t3
+    !t4
+    dl0_kv = sub p4, p3
+    !p4
+    !p3
+    dl_kv = sub dl0_kv, 1
+    !dl0_kv
+    store node_ptr+0, 4 as u64
+    store node_ptr+8, dl_kv as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, klen_fast as u64
+    store node_ptr+32, cur_parent as u64
+    !dl_kv
+    !klen_fast
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    idx_cur = ptr_add idx_cur, 24
+    go_ks = eq g5, 5
+    !g5
+    br go_ks -> L_OBJ_KEY, L_CONT_FINISH_POP
+
+L_OKV_CHK_NUM:
+    is_kv_num = eq g3, 8
+    br is_kv_num -> L_OKV_NUM, L_OKV_CHK_OBJ
+L_OKV_NUM:
+    !g3
+    p3_n = lshr t3, 4
+    !t3
+    t4_32n = load idx_cur+16 as u32
+    t4_n = t4_32n as u64
+    !t4_32n
+    lim4_n = lshr t4_n, 4
+    g4_n = and t4_n, 15
+    !t4_n
+    dp3 = ptr_add data, p3_n
+    b3 = load dp3+0 as u8
+    !dp3
+    is_n3_z = eq b3, 48
+    br is_n3_z -> L_OKV_N_ZERO, L_OKV_N_NZ
+L_OKV_N_ZERO:
+    !b3
+    pj_nz = add p3_n, 1
+    !p3_n
+    ok_z4 = eq pj_nz, lim4_n
+    !pj_nz
+    !lim4_n
+    br ok_z4 -> L_OKV_N_ZCHK, L_OKV_N_FALL_G4
+L_OKV_N_ZCHK:
+    uv_n = 0
+    jmp L_OKV_N_TAIL
+L_OKV_N_FALL_G4:
+    !g4_n
+    jmp L_OK3_TO_VAL
+L_OKV_N_NZ:
+    b3_64 = b3 as u64
+    !b3
+    d3_nz = sub b3_64, 49
+    is_n3_nz = ule d3_nz, 8
+    !d3_nz
+    br is_n3_nz -> L_OKV_N_INIT, L_OKV_N_BAD0
+L_OKV_N_BAD0:
+    !b3_64
+    !p3_n
+    !lim4_n
+    !g4_n
+    jmp L_OK3_TO_VAL
+L_OKV_N_INIT:
+    uv_n = sub b3_64, 48
+    !b3_64
+    pj_n = add p3_n, 1
+    !p3_n
+    at_lim_kn1 = eq pj_n, lim4_n
+    br at_lim_kn1 -> L_OKV_N_DONE_LOOP, L_OKV_N_LOOP
+L_OKV_N_LOOP:
+    dpj = ptr_add data, pj_n
+    db_k = load dpj+0 as u8
+    !dpj
+    dbk_64 = db_k as u64
+    !db_k
+    dig_k = sub dbk_64, 48
+    !dbk_64
+    bad_dk = ugt dig_k, 9
+    br bad_dk -> L_OKV_N_FALL_LOOP, L_OKV_N_ACC
+L_OKV_N_FALL_LOOP:
+    !dig_k
+    !uv_n
+    !pj_n
+    !lim4_n
+    !g4_n
+    jmp L_OK3_TO_VAL
+L_OKV_N_ACC:
+    uv10 = mul uv_n, 10
+    uv_n = add uv10, dig_k
+    !uv10
+    !dig_k
+    pj_n = add pj_n, 1
+    more_kn = ult pj_n, lim4_n
+    br more_kn -> L_OKV_N_LOOP, L_OKV_N_DONE_LOOP
+L_OKV_N_DONE_LOOP:
+    !pj_n
+    !lim4_n
+    jmp L_OKV_N_TAIL
+L_OKV_N_TAIL:
+    ok_nc = eq g4_n, 5
+    br ok_nc -> L_OKV_N_EMIT, L_OKV_N_CHK_RB
+L_OKV_N_CHK_RB:
+    ok_nrb = eq g4_n, 1
+    br ok_nrb -> L_OKV_N_EMIT, L_OKV_N_ERR
+L_OKV_N_ERR:
+    !uv_n
+    !g4_n
+    !klen_fast
+    jmp L_ERR
+L_OKV_N_EMIT:
+    store node_ptr+0, 3 as u64
+    store node_ptr+8, uv_n as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, klen_fast as u64
+    store node_ptr+32, cur_parent as u64
+    !uv_n
+    !klen_fast
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    idx_cur = ptr_add idx_cur, 20
+    go_k = eq g4_n, 5
+    !g4_n
+    br go_k -> L_OBJ_KEY, L_CONT_FINISH_POP
+
+L_OKV_CHK_OBJ:
+    is_kv_obj = eq g3, 0
+    br is_kv_obj -> L_OKV_OBJ, L_OKV_CHK_ARR
+L_OKV_OBJ:
+    !g3
+    !t3
+    bad_kdo = uge cstack_ptr, cstack_lim
+    br bad_kdo -> L_OKV_ERR_K, L_OKV_OBJ_PUSH
+L_OKV_ERR_K:
+    !klen_fast
+    jmp L_ERR
+L_OKV_OBJ_PUSH:
+    par_ko = add cur_parent, 0
+    store node_ptr+0, 6 as u64
+    store node_ptr+8, 0 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, klen_fast as u64
+    store node_ptr+32, par_ko as u64
+    !klen_fast
+    store cstack_ptr+0, node_ptr as ptr
+    meta_ko0 = shl par_ko, 2
+    !par_ko
+    meta_ko = or meta_ko0, 1
+    !meta_ko0
+    store cstack_ptr+8, meta_ko as u64
+    !meta_ko
+    cstack_ptr = ptr_add cstack_ptr, 16
+    cur_parent = add cur_idx, 0
+    cur_meta = 1
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    t4_o32 = load idx_cur+16 as u32
+    t4_o = t4_o32 as u64
+    !t4_o32
+    tag_ko = and t4_o, 15
+    !t4_o
+    is_k_eo = eq tag_ko, 1
+    !tag_ko
+    br is_k_eo -> L_OKV_EMPTY_POP, L_OKV_OBJ_CONT
+L_OKV_EMPTY_POP:
+    idx_cur = ptr_add idx_cur, 20
+    jmp L_CONT_FINISH_POP
+L_OKV_OBJ_CONT:
+    idx_cur = ptr_add idx_cur, 16
+    jmp L_OBJ_KEY
+
+L_OKV_CHK_ARR:
+    is_kv_arr = eq g3, 2
+    br is_kv_arr -> L_OKV_ARR, L_OKV_CHK_T
+L_OKV_ARR:
+    !g3
+    !t3
+    bad_kda = uge cstack_ptr, cstack_lim
+    br bad_kda -> L_OKV_ERR_K, L_OKV_ARR_PUSH
+L_OKV_ARR_PUSH:
+    par_ka = add cur_parent, 0
+    store node_ptr+0, 5 as u64
+    store node_ptr+8, 0 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, klen_fast as u64
+    store node_ptr+32, par_ka as u64
+    !klen_fast
+    store cstack_ptr+0, node_ptr as ptr
+    meta_ka0 = shl par_ka, 2
+    !par_ka
+    meta_ka = or meta_ka0, 1
+    !meta_ka0
+    store cstack_ptr+8, meta_ka as u64
+    !meta_ka
+    cstack_ptr = ptr_add cstack_ptr, 16
+    cur_parent = add cur_idx, 0
+    cur_meta = 0
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    t4_a32 = load idx_cur+16 as u32
+    t4_a = t4_a32 as u64
+    !t4_a32
+    tag_ka = and t4_a, 15
+    !t4_a
+    is_k_ea = eq tag_ka, 3
+    !tag_ka
+    br is_k_ea -> L_OKV_EMPTY_POP, L_OKV_ARR_CONT
+L_OKV_ARR_CONT:
+    idx_cur = ptr_add idx_cur, 16
+    jmp L_ARR_VAL
+
+L_OKV_CHK_T:
+    is_kv_t = eq g3, 9
+    br is_kv_t -> L_OKV_T, L_OKV_CHK_F
+L_OKV_T:
+    !g3
+    p3_t = lshr t3, 4
+    !t3
+    t4_32t = load idx_cur+16 as u32
+    t4_t = t4_32t as u64
+    !t4_32t
+    lim4_t = lshr t4_t, 4
+    g4_b = and t4_t, 15
+    !t4_t
+    need4_kt = add p3_t, 4
+    eq4_kt = eq need4_kt, lim4_t
+    !need4_kt
+    !lim4_t
+    br eq4_kt -> L_OKV_T_CMP, L_OKV_T_FALL
+L_OKV_T_FALL:
+    !p3_t
+    !g4_b
+    jmp L_OK3_TO_VAL
+L_OKV_T_CMP:
+    pt_k = ptr_add data, p3_t
+    !p3_t
+    wt_k = load pt_k+0 as u32
+    !pt_k
+    ok_kt = eq wt_k, 1702195828
+    !wt_k
+    br ok_kt -> L_OKV_T_OK, L_OKV_B_ERR
+L_OKV_T_OK:
+    bval_k = 1
+    jmp L_OKV_B_TAIL
+L_OKV_B_ERR:
+    !g4_b
+    !klen_fast
+    jmp L_ERR
+
+L_OKV_CHK_F:
+    is_kv_f = eq g3, 10
+    !g3
+    br is_kv_f -> L_OKV_F, L_OKV_NOT_STR
+L_OKV_F:
+    p3_f = lshr t3, 4
+    !t3
+    t4_32f = load idx_cur+16 as u32
+    t4_f = t4_32f as u64
+    !t4_32f
+    lim4_f = lshr t4_f, 4
+    g4_b = and t4_f, 15
+    !t4_f
+    need5_kf = add p3_f, 5
+    eq5_kf = eq need5_kf, lim4_f
+    !need5_kf
+    !lim4_f
+    br eq5_kf -> L_OKV_F_CMP, L_OKV_F_FALL
+L_OKV_F_FALL:
+    !p3_f
+    !g4_b
+    jmp L_OK3_TO_VAL
+L_OKV_F_CMP:
+    pf1_k = add p3_f, 1
+    !p3_f
+    pf_k = ptr_add data, pf1_k
+    !pf1_k
+    wf_k = load pf_k+0 as u32
+    !pf_k
+    ok_kf = eq wf_k, 1702063201
+    !wf_k
+    br ok_kf -> L_OKV_F_OK, L_OKV_B_ERR
+L_OKV_F_OK:
+    bval_k = 0
+    jmp L_OKV_B_TAIL
+L_OKV_B_TAIL:
+    ok_bc = eq g4_b, 5
+    br ok_bc -> L_OKV_B_EMIT, L_OKV_B_CHK_RB
+L_OKV_B_CHK_RB:
+    ok_brb = eq g4_b, 1
+    br ok_brb -> L_OKV_B_EMIT, L_OKV_B_ERR2
+L_OKV_B_ERR2:
+    !bval_k
+    jmp L_OKV_B_ERR
+L_OKV_B_EMIT:
+    store node_ptr+0, 2 as u64
+    store node_ptr+8, bval_k as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, klen_fast as u64
+    store node_ptr+32, cur_parent as u64
+    !bval_k
+    !klen_fast
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    idx_cur = ptr_add idx_cur, 20
+    go_kb = eq g4_b, 5
+    !g4_b
+    br go_kb -> L_OBJ_KEY, L_CONT_FINISH_POP
+
+L_OKV_NOT_STR:
+    !t3
+    jmp L_OK3_TO_VAL
+L_OK3_TO_VAL:
+    idx_cur = ptr_add idx_cur, 12
+    pending_klen = add klen_fast, 0
+    !klen_fast
+    jmp L_VAL
+L_OK3_ESC_CHK:
+    !t1
+    is_kesc = eq g1, 7
+    !g1
+    br is_kesc -> L_OBJ_KEY_ESC, L_OK3_BAD0
+L_OK3_BAD0:
+    !t0
+    jmp L_ERR
+L_OBJ_KEY_ESC:
+    pos_k = lshr t0, 4
+    !t0
+    idx_cur = ptr_add idx_cur, 4
+    EXPAND PTR_SCAN_JSON_STR kr, data, n, pos_k
+    !pos_k
+    bad_kr = eq kr, 0
+    br bad_kr -> L_ERR, L_OBJ_KEY_ESC_OK
+L_OBJ_KEY_ESC_OK:
+    pending_klen = and kr, 4294967295
+    esc_a_k = lshr kr, 32
+    store work+1112, esc_a_k as u64
+    !esc_a_k
+    !kr
+    jmp L_ESC_SKIP_K
+L_ESC_SKIP_K:
+    has13 = ult idx_cur, idx_end
+    br has13 -> L_HAVE_13, L_NEED_13
+L_NEED_13:
+    r_need = 4
+    r_tag = 13
+    jmp L_REFILL_CALL
+L_HAVE_13:
+    tok32_13 = load idx_cur+0 as u32
+    etok_k = tok32_13 as u64
+    !tok32_13
+    epos_k = lshr etok_k, 4
+    !etok_k
+    esc_cmp_k = load work+1112 as u64
+    more_ek = ult epos_k, esc_cmp_k
+    !esc_cmp_k
+    !epos_k
+    br more_ek -> L_ESC_SKIP_ADV_K, L_OBJ_COLON
+L_ESC_SKIP_ADV_K:
+    idx_cur = ptr_add idx_cur, 4
+    jmp L_ESC_SKIP_K
+
+L_OBJ_COLON:
+    has6 = ult idx_cur, idx_end
+    br has6 -> L_HAVE_6, L_NEED_6
+L_NEED_6:
+    r_need = 4
+    r_tag = 6
+    jmp L_REFILL_CALL
+L_HAVE_6:
+    tok32_6 = load idx_cur+0 as u32
+    ctok = tok32_6 as u64
+    !tok32_6
+    idx_cur = ptr_add idx_cur, 4
+    ctag = and ctok, 15
+    !ctok
+    ok_col = eq ctag, 4
+    !ctag
+    br ok_col -> L_VAL, L_ERR
+
+// ---- Array open ----
+L_V_ARR:
+    bad_da = uge cstack_ptr, cstack_lim
+    br bad_da -> L_ERR, L_V_ARR_PUSH
+L_V_ARR_PUSH:
+    par_a = add cur_parent, 0
+    store node_ptr+0, 5 as u64
+    store node_ptr+8, 0 as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, pending_klen as u64
+    store node_ptr+32, par_a as u64
+    pending_klen = 0
+    store cstack_ptr+0, node_ptr as ptr
+    meta_a0 = shl par_a, 2
+    !par_a
+    meta_a = or meta_a0, cur_meta
+    !meta_a0
+    store cstack_ptr+8, meta_a as u64
+    !meta_a
+    cstack_ptr = ptr_add cstack_ptr, 16
+    cur_parent = add cur_idx, 0
+    cur_meta = 0
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    tok32_14 = load idx_cur+0 as u32
+    tok_a = tok32_14 as u64
+    !tok32_14
+    tag_a = and tok_a, 15
+    !tok_a
+    is_empty_a = eq tag_a, 3
+    !tag_a
+    br is_empty_a -> L_ARR_EMPTY_POP, L_ARR_VAL
+L_ARR_EMPTY_POP:
+    idx_cur = ptr_add idx_cur, 4
+    cstack_ptr = ptr_add cstack_ptr, -16
+    open_ptr_ea = load cstack_ptr+0 as ptr
+    meta_ea = load cstack_ptr+8 as u64
+    store open_ptr_ea+16, cur_idx as u64
+    !open_ptr_ea
+    cur_meta = and meta_ea, 3
+    cur_parent = lshr meta_ea, 2
+    !meta_ea
+    jmp L_AFTER_VAL
+
+// ---- Fast array element loop (cur_meta == 0, pending_klen == 0 guaranteed!) ----
+L_ARR_VAL:
+    rem_av = sub idx_end, idx_cur
+    has_av = uge rem_av, 8
+    !rem_av
+    br has_av -> L_AV_CAP, L_VAL
+L_AV_CAP:
+    bad_avc = uge cur_idx, cap
+    br bad_avc -> L_ERR, L_AV_READ
+L_AV_READ:
+    av_t0_32 = load idx_cur+0 as u32
+    av_t0 = av_t0_32 as u64
+    !av_t0_32
+    av_g0 = and av_t0, 15
+    is_av_num = eq av_g0, 8
+    br is_av_num -> L_AV_NUM, L_AV_CHK_STR
+L_AV_NUM:
+    !av_g0
+    av_p0 = lshr av_t0, 4
+    !av_t0
+    av_t1_32 = load idx_cur+4 as u32
+    av_t1 = av_t1_32 as u64
+    !av_t1_32
+    av_lim = lshr av_t1, 4
+    !av_t1
+    av_dp0 = ptr_add data, av_p0
+    av_b0 = load av_dp0+0 as u8
+    !av_dp0
+    av_is_z = eq av_b0, 48
+    br av_is_z -> L_AV_N_ZERO, L_AV_N_NZ
+L_AV_N_ZERO:
+    !av_b0
+    av_j = add av_p0, 1
+    !av_p0
+    av_at0 = eq av_j, av_lim
+    !av_j
+    !av_lim
+    br av_at0 -> L_AV_N_Z_OK, L_VAL
+L_AV_N_Z_OK:
+    av_val = 0
+    jmp L_AV_N_DONE_L2
+L_AV_N_NZ:
+    av_b0_64 = av_b0 as u64
+    !av_b0
+    av_dnz = sub av_b0_64, 49
+    !av_b0_64
+    av_is_nz = ule av_dnz, 8
+    br av_is_nz -> L_AV_N_INIT, L_AV_N_BAD0
+L_AV_N_BAD0:
+    !av_dnz
+    !av_p0
+    !av_lim
+    jmp L_VAL
+L_AV_N_INIT:
+    av_val = add av_dnz, 1
+    !av_dnz
+    av_j = add av_p0, 1
+    !av_p0
+    av_at1 = eq av_j, av_lim
+    br av_at1 -> L_AV_N_DONE_L, L_AV_N_STEP
+L_AV_N_STEP:
+    av_dpi = ptr_add data, av_j
+    av_db = load av_dpi+0 as u8
+    !av_dpi
+    av_db64 = av_db as u64
+    !av_db
+    av_dig = sub av_db64, 48
+    !av_db64
+    av_badd = ugt av_dig, 9
+    br av_badd -> L_AV_N_FALL_L, L_AV_N_ACC
+L_AV_N_FALL_L:
+    !av_dig
+    !av_val
+    !av_j
+    !av_lim
+    jmp L_VAL
+L_AV_N_ACC:
+    av_v10 = mul av_val, 10
+    av_val = add av_v10, av_dig
+    !av_v10
+    !av_dig
+    av_j = add av_j, 1
+    av_more = ult av_j, av_lim
+    br av_more -> L_AV_N_STEP, L_AV_N_DONE_L
+L_AV_N_DONE_L:
+    !av_j
+    !av_lim
+    jmp L_AV_N_DONE_L2
+L_AV_N_DONE_L2:
+    av_t1s_32 = load idx_cur+4 as u32
+    av_t1s = av_t1s_32 as u64
+    !av_t1s_32
+    av_g1 = and av_t1s, 15
+    !av_t1s
+    av_is_c = eq av_g1, 5
+    br av_is_c -> L_AV_N_WRITE, L_AV_N_CHK_RB
+L_AV_N_CHK_RB:
+    av_is_rb = eq av_g1, 3
+    br av_is_rb -> L_AV_N_WRITE, L_AV_N_ERR
+L_AV_N_ERR:
+    !av_val
+    !av_g1
+    jmp L_ERR
+L_AV_N_WRITE:
+    store node_ptr+0, 3 as u64
+    store node_ptr+8, av_val as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, 0 as u64
+    store node_ptr+32, cur_parent as u64
+    !av_val
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    idx_cur = ptr_add idx_cur, 8
+    av_go = eq av_g1, 5
+    !av_g1
+    br av_go -> L_ARR_VAL, L_CONT_FINISH_POP
+
+L_AV_CHK_STR:
+    is_av_str = eq av_g0, 6
+    !av_g0
+    br is_av_str -> L_AV_STR, L_AV_FALL_VAL
+L_AV_FALL_VAL:
+    !av_t0
+    jmp L_VAL
+L_AV_STR:
+    rem_avs = sub idx_end, idx_cur
+    has_avs = uge rem_avs, 12
+    !rem_avs
+    br has_avs -> L_AV_STR_LOAD, L_AV_FALL_VAL
+L_AV_STR_LOAD:
+    av_s1_32 = load idx_cur+4 as u32
+    av_s1 = av_s1_32 as u64
+    !av_s1_32
+    av_sg1 = and av_s1, 15
+    is_avs_q2 = eq av_sg1, 6
+    !av_sg1
+    br is_avs_q2 -> L_AV_STR_SEP, L_AV_STR_FALL
+L_AV_STR_FALL:
+    !av_t0
+    !av_s1
+    jmp L_VAL
+L_AV_STR_SEP:
+    av_s2_32 = load idx_cur+8 as u32
+    av_s2 = av_s2_32 as u64
+    !av_s2_32
+    av_sg2 = and av_s2, 15
+    !av_s2
+    is_avs_c = eq av_sg2, 5
+    br is_avs_c -> L_AV_STR_EMIT, L_AV_STR_CHK_RB
+L_AV_STR_CHK_RB:
+    is_avs_rb = eq av_sg2, 3
+    br is_avs_rb -> L_AV_STR_EMIT, L_AV_STR_ERR
+L_AV_STR_ERR:
+    !av_sg2
+    !av_t0
+    !av_s1
+    jmp L_ERR
+L_AV_STR_EMIT:
+    av_sp0 = lshr av_t0, 4
+    av_sp1 = lshr av_s1, 4
+    !av_t0
+    !av_s1
+    av_sdl0 = sub av_sp1, av_sp0
+    !av_sp1
+    !av_sp0
+    av_sdl = sub av_sdl0, 1
+    !av_sdl0
+    store node_ptr+0, 4 as u64
+    store node_ptr+8, av_sdl as u64
+    store node_ptr+16, 0 as u64
+    store node_ptr+24, 0 as u64
+    store node_ptr+32, cur_parent as u64
+    !av_sdl
+    node_ptr = ptr_add node_ptr, 40
+    cur_idx = add cur_idx, 1
+    idx_cur = ptr_add idx_cur, 12
+    av_sgo = eq av_sg2, 5
+    !av_sg2
+    br av_sgo -> L_ARR_VAL, L_CONT_FINISH_POP
+
+// ---- After value: cur_meta check OR container separator/close ----
+L_AFTER_VAL_NOCHK:
+    has_top_t = eq cur_meta, 2
+    br has_top_t -> L_TOP_DONE, L_HAVE_7
+
+L_AFTER_VAL:
+    has_top = eq cur_meta, 2
+    br has_top -> L_TOP_DONE, L_CONT_SEP
+
+L_CONT_SEP:
+    has7 = ult idx_cur, idx_end
+    br has7 -> L_HAVE_7, L_NEED_7
+L_NEED_7:
+    r_need = 4
+    r_tag = 7
+    jmp L_REFILL_CALL
+L_HAVE_7:
+    tok32_7 = load idx_cur+0 as u32
+    stok = tok32_7 as u64
+    !tok32_7
+    idx_cur = ptr_add idx_cur, 4
+    stag = and stok, 15
+    !stok
+    is_comma = eq stag, 5
+    br is_comma -> L_CONT_COMMA, L_CONT_CHK_RB
+L_CONT_COMMA:
+    !stag
+    c_is_obj = eq cur_meta, 1
+    br c_is_obj -> L_OBJ_KEY, L_ARR_VAL
+L_CONT_CHK_RB:
+    is_rb = eq stag, 1
+    br is_rb -> L_CONT_CLOSE_OBJ, L_CONT_CHK_RK
+L_CONT_CLOSE_OBJ:
+    !stag
+    ok_co = eq cur_meta, 1
+    br ok_co -> L_CONT_FINISH_POP, L_ERR
+L_CONT_CHK_RK:
+    is_rk = eq stag, 3
+    !stag
+    br is_rk -> L_CONT_CLOSE_ARR, L_ERR
+L_CONT_CLOSE_ARR:
+    ok_ca = eq cur_meta, 0
+    br ok_ca -> L_CONT_FINISH_POP, L_ERR
+L_CONT_FINISH_POP:
+    cstack_ptr = ptr_add cstack_ptr, -16
+    open_ptr_pop = load cstack_ptr+0 as ptr
+    meta_pop = load cstack_ptr+8 as u64
+    store open_ptr_pop+16, cur_idx as u64
+    !open_ptr_pop
+    m_pop = and meta_pop, 3
+    cur_meta = add m_pop, 0
+    cur_parent = lshr meta_pop, 2
+    !meta_pop
+    has_top_pop = eq m_pop, 2
+    !m_pop
+    br has_top_pop -> L_TOP_DONE, L_CONT_SEP
+
+// ---- Top-level element finished: inline flat dom_sum over arena[0..cur_idx) ----
+L_TOP_DONE:
+    is_single = eq cur_idx, 1
+    br is_single -> L_TOP_SINGLE, L_TOP_WALK
+L_TOP_SINGLE:
+    pay0 = load arena+8 as u64
+    acc = add acc, pay0
+    !pay0
+    jmp L_TOP_RESET
+L_TOP_WALK:
+    jp = ptr_add arena, 40
+    jmp L_TW_LOOP2
+L_TW_LOOP2:
+    jp2 = ptr_add jp, 80
+    has2_s = ule jp2, node_ptr
+    !jp2
+    br has2_s -> L_TW_STEP2, L_TW_LOOP
+L_TW_STEP2:
+    kl0_s = load jp+24 as u64
+    jp0_s = load jp+8 as u64
+    kl1_s = load jp+64 as u64
+    jp1_s = load jp+48 as u64
+    s0_t = add kl0_s, jp0_s
+    !kl0_s
+    !jp0_s
+    s1_t = add kl1_s, jp1_s
+    !kl1_s
+    !jp1_s
+    s01_t = add s0_t, s1_t
+    !s0_t
+    !s1_t
+    acc = add acc, s01_t
+    !s01_t
+    jp = ptr_add jp, 80
+    jmp L_TW_LOOP2
+L_TW_LOOP:
+    more_s = ult jp, node_ptr
+    br more_s -> L_TW_STEP, L_TW_DONE
+L_TW_STEP:
+    kl = load jp+24 as u64
+    jpay = load jp+8 as u64
+    acc = add acc, kl
+    !kl
+    acc = add acc, jpay
+    !jpay
+    jp = ptr_add jp, 40
+    jmp L_TW_LOOP
+L_TW_DONE:
+    !jp
+    jmp L_TOP_RESET
+L_TOP_RESET:
+    node_ptr = ptr_add arena, 0
+    cur_idx = 0
+    cur_parent = 0
+    cur_meta = 2
+    pending_klen = 0
+    has8 = ult idx_cur, idx_end
+    br has8 -> L_HAVE_8, L_NEED_8
+L_NEED_8:
+    r_need = 4
+    r_tag = 8
+    jmp L_REFILL_CALL
+L_HAVE_8:
+    tok32_8 = load idx_cur+0 as u32
+    ttok = tok32_8 as u64
+    !tok32_8
+    idx_cur = ptr_add idx_cur, 4
+    ttag = and ttok, 15
+    !ttok
+    t_comma = eq ttag, 5
+    br t_comma -> L_TOP_NEXT, L_TOP_CHK_END
+L_TOP_NEXT:
+    !ttag
+    jmp L_VAL
+L_TOP_CHK_END:
+    t_end = eq ttag, 3
+    !ttag
+    br t_end -> L_OK_DONE, L_ERR
+
+L_REFILL_CALL:
+    nb_r = call @sla__refill_shift(data, n, work, idx_cur, idx_end, r_need)
+    !r_need
+    bad_r = eq nb_r, 0
+    br bad_r -> L_REFILL_ERR, L_REFILL_SET
+L_REFILL_ERR:
+    !nb_r
+    !r_tag
+    jmp L_ERR
+L_REFILL_SET:
+    idx_cur = ptr_add work, 1152
+    idx_end = ptr_add idx_cur, nb_r
+    !nb_r
+    rt_0 = eq r_tag, 0
+    br rt_0 -> L_REFILL_D0, L_REFILL_C4
+L_REFILL_D0:
+    !r_tag
+    jmp L_HAVE_0
+L_REFILL_C4:
+    rt_4 = eq r_tag, 4
+    br rt_4 -> L_REFILL_D4, L_REFILL_C6
+L_REFILL_D4:
+    !r_tag
+    jmp L_OBJ_KEY
+L_REFILL_C6:
+    rt_6 = eq r_tag, 6
+    br rt_6 -> L_REFILL_D6, L_REFILL_C7
+L_REFILL_D6:
+    !r_tag
+    jmp L_HAVE_6
+L_REFILL_C7:
+    rt_7 = eq r_tag, 7
+    br rt_7 -> L_REFILL_D7, L_REFILL_C8
+L_REFILL_D7:
+    !r_tag
+    jmp L_HAVE_7
+L_REFILL_C8:
+    rt_8 = eq r_tag, 8
+    br rt_8 -> L_REFILL_D8, L_REFILL_C9
+L_REFILL_D8:
+    !r_tag
+    jmp L_HAVE_8
+L_REFILL_C9:
+    rt_9 = eq r_tag, 9
+    !r_tag
+    br rt_9 -> L_HAVE_9, L_HAVE_13
+
+L_OK_DONE:
+    store work+8, acc as u64
+    store work+16, 1 as u64
+    !acc
+    !node_ptr
+    !cur_idx
+    !cur_parent
+    !cur_meta
+    !cstack_ptr
+    !cstack_lim
+    !pending_klen
+    !idx_cur
+    !idx_end
+    !data
+    !n
+    !arena
+    !cap
+    !work
+    return 1
+
+L_ERR:
+    store work+16, 0 as u64
+    !acc
+    !node_ptr
+    !cur_idx
+    !cur_parent
+    !cur_meta
+    !cstack_ptr
+    !cstack_lim
+    !pending_klen
+    !idx_cur
+    !idx_end
+    !data
+    !n
+    !arena
+    !cap
+    !work
+    return 0
+
+@sla__run_two_stage(data: ptr, n: u64, start: u64, arena: ptr, cap: u64, acc_in: u64) -> u64:
+L_ENTRY:
+    work = stack_alloc 132480
+    store work+8, acc_in as u64
+    store work+16, 0 as u64
+    ok = call @sla__parse_two_stage(data, n, start, arena, cap, &work)
+    is_ok = eq ok, 1
+    !ok
+    br is_ok -> L_GOOD, L_BAD
+L_GOOD:
+    out_acc = load work+8 as u64
+    !data
+    !n
+    !start
+    !arena
+    !cap
+    !acc_in
+    return out_acc
+L_BAD:
+    !data
+    !n
+    !start
+    !arena
+    !cap
+    !acc_in
+    return 0
+
 @sla__json_dom_checksum(data: ptr, n: u64, arena: ptr, cap: u64) -> u64:
 L_ENTRY:
+    bad_cap = eq cap, 0
+    br bad_cap -> L_JC_ERR_EARLY, L_JC_SKIP0
+L_JC_ERR_EARLY:
+    !data
+    !n
+    !arena
+    !cap
+    return 0
+L_JC_SKIP0:
     i0 = 0
     EXPAND PTR_SKIP_WS i0, data, n, 0
     i = add i0, 0
@@ -989,6 +2782,7 @@ L_JC_CHK_LBR:
 L_JC_INIT:
     i = add i, 1
     acc = 0
+    seen_top = 0
     jmp L_JC_LOOP
 L_JC_LOOP:
     i1 = 0
@@ -999,13 +2793,55 @@ L_JC_LOOP:
     br oob1 -> L_JC_ERR_ACC, L_JC_CHK_END
 L_JC_ERR_ACC:
     !acc
+    !seen_top
     jmp L_JC_ERR_I
 L_JC_CHK_END:
     EXPAND PTR_BYTE_AT bi, data, i
     is_rbr = eq bi, 93
+    br is_rbr -> L_JC_END_ARRAY, L_JC_CHK_STR
+L_JC_END_ARRAY:
     !bi
-    br is_rbr -> L_JC_DONE, L_JC_VAL
-L_JC_VAL:
+    bad_trail = ne seen_top, 0
+    br bad_trail -> L_JC_ERR_ACC, L_JC_DONE
+L_JC_CHK_STR:
+    is_str = eq bi, 34
+    br is_str -> L_JC_STR_FAST, L_JC_CHK_CONT
+L_JC_STR_FAST:
+    !bi
+    EXPAND PTR_SCAN_JSON_STR sr, data, n, i
+    bad_sr = eq sr, 0
+    br bad_sr -> L_JC_ERR_SR, L_JC_STR_OK
+L_JC_ERR_SR:
+    !sr
+    jmp L_JC_ERR_ACC
+L_JC_STR_OK:
+    dl = and sr, 4294967295
+    acc = add acc, dl
+    !dl
+    next_pos = lshr sr, 32
+    !sr
+    seen_top = 1
+    jmp L_JC_AFTER_SCALAR
+L_JC_CHK_CONT:
+    is_obj = eq bi, 123
+    br is_obj -> L_JC_TWO_STAGE, L_JC_CHK_ARR
+L_JC_CHK_ARR:
+    is_arr = eq bi, 91
+    !bi
+    br is_arr -> L_JC_TWO_STAGE_NO_BI, L_JC_SCALAR_FALLBACK
+L_JC_TWO_STAGE:
+    !bi
+L_JC_TWO_STAGE_NO_BI:
+    res_acc = call @sla__run_two_stage(data, n, i, arena, cap, acc)
+    !acc
+    !seen_top
+    !i
+    !data
+    !n
+    !arena
+    !cap
+    return res_acc
+L_JC_SCALAR_FALLBACK:
     vr = call @sla__parse_value(data, n, i, arena, cap, 0, 0, 0)
     bad_vr = eq vr, 0
     br bad_vr -> L_JC_ERR_VR, L_JC_SUM
@@ -1018,6 +2854,9 @@ L_JC_SUM:
     !s
     next_pos = lshr vr, 32
     !vr
+    seen_top = 1
+    jmp L_JC_AFTER_SCALAR
+L_JC_AFTER_SCALAR:
     i2 = 0
     EXPAND PTR_SKIP_WS i2, data, n, next_pos
     i = add i2, 0
@@ -1038,6 +2877,7 @@ L_JC_CHK_RBR2:
     !bi2
     br is_rbr2 -> L_JC_DONE, L_JC_ERR_ACC
 L_JC_DONE:
+    !seen_top
     !i
     !data
     !n
@@ -1055,12 +2895,12 @@ L_JC_DONE:
 @import "sa_std/io/file/fs.sai"
 @import "sa_std/time/time.sai"
 
-@const PATH = utf8:"/content/sa_all/sci2/experiments/asm_exp/json_bench/corpus/objarr_10m.json"
+@const PATH = utf8:"/content/agy-json3/sci/experiments/asm_exp/json_bench/corpus/objarr_10m.json"
 
 @main() -> i32:
 L_ENTRY:
     hslot = stack_alloc 8
-    st = call @sa_std_fs_read_file(&PATH, 74, 67108864, &hslot)
+    st = call @sa_std_fs_read_file(&PATH, 76, 67108864, &hslot)
     badread = ne st, 0
     br badread -> L_BADREAD, L_GOODREAD
 L_BADREAD:
