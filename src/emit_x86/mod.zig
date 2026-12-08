@@ -760,7 +760,15 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
             const dest = std.mem.trim(u8, part, " \t");
             if (dest.len > 0 and isIdentChar(dest[0])) {
                 _ = try func.reserve(dest, size);
-                if (std.mem.startsWith(u8, rhs, "alloc ")) try func.heap_vars.put(dest, {});
+                const is_ptr_rhs = std.mem.startsWith(u8, rhs, "alloc ") or
+                    std.mem.startsWith(u8, rhs, "ptr_add ") or
+                    (std.mem.startsWith(u8, rhs, "load ") and std.mem.endsWith(u8, rhs, " as ptr")) or
+                    (std.mem.startsWith(u8, rhs, "bitcast ") and std.mem.endsWith(u8, rhs, " as ptr")) or
+                    std.mem.endsWith(u8, rhs, " as ptr") or
+                    (rhs.len > 0 and (rhs[0] == '*' or rhs[0] == '&')) or
+                    (std.mem.startsWith(u8, rhs, "call ") and returnsPtr(std.mem.trim(u8, rhs[5 .. std.mem.indexOfScalar(u8, rhs, '(') orelse rhs.len], " \t@"))) or
+                    func.heap_vars.contains(plainName(std.mem.trimStart(u8, rhs, "^ ")));
+                if (is_ptr_rhs) try func.heap_vars.put(dest, {});
                 if (stack_expr != null and !dynamic) try func.stack_vars.put(dest, {});
                 if (dynamic) {
                     // The slot holds the runtime pointer, not the bytes.
@@ -3692,6 +3700,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_jidx_{d}", .{ func.name, func.json_idx_seq });
             func.json_idx_seq += 1;
             const avx2_loop = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_avx2", .{suffix});
+            const has_bs_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_hasbs", .{suffix});
+            const after_bs_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_afterbs", .{suffix});
             const emit_loop = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_emit", .{suffix});
             const next_64 = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_next64", .{suffix});
             const avx2_exit = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_aexit", .{suffix});
@@ -3790,8 +3800,17 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 \\    vpmovmskb %ymm3, %edx
                 \\    shlq $32, %rdx
                 \\    orq %rdx, %rcx
-                \\    vmovq %rcx, %xmm4
                 \\    movzbl %r13b, %edx
+                \\    movq %rax, %rdi
+                \\    orq %rdx, %rdi
+                \\
+            );
+            try encoder.line(writer, "    jnz {s}", .{has_bs_label});
+            try writer.writeAll("    xorl %edi, %edi\n    movb $0, %r13b\n");
+            try encoder.line(writer, "    jmp {s}", .{after_bs_label});
+            try encoder.label(writer, has_bs_label);
+            try writer.writeAll(
+                \\    vmovq %rcx, %xmm4
                 \\    vmovd %edx, %xmm5
                 \\    notq %rdx
                 \\    andq %rax, %rdx
@@ -3820,6 +3839,10 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 \\    andq %rdx, %rdi
                 \\    vmovq %xmm4, %rcx
                 \\    andq %rdx, %rcx
+                \\
+            );
+            try encoder.label(writer, after_bs_label);
+            try writer.writeAll(
                 \\    vmovq %rcx, %xmm4
                 \\    vpclmulqdq $0, %xmm6, %xmm4, %xmm4
                 \\    vmovq %xmm4, %rax
@@ -3900,20 +3923,51 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 \\
             );
             try encoder.line(writer, "    jz {s}", .{next_64});
+            try writer.writeAll("    popcntq %rax, %rdi\n    leaq (%r10,%rdi,4), %rdi\n");
             try encoder.label(writer, emit_loop);
             try writer.writeAll(
                 \\    tzcntq %rax, %rcx
+                \\    blsrq %rax, %rax
+                \\    andl $63, %ecx
                 \\    addq %rsi, %rcx
                 \\    movzbl (%r8,%rcx), %edx
                 \\    movzbl (%rbx,%rdx), %edx
                 \\    shll $4, %ecx
                 \\    orl %edx, %ecx
                 \\    movl %ecx, (%r10)
-                \\    addq $4, %r10
+                \\    tzcntq %rax, %rcx
                 \\    blsrq %rax, %rax
+                \\    andl $63, %ecx
+                \\    addq %rsi, %rcx
+                \\    movzbl (%r8,%rcx), %edx
+                \\    movzbl (%rbx,%rdx), %edx
+                \\    shll $4, %ecx
+                \\    orl %edx, %ecx
+                \\    movl %ecx, 4(%r10)
+                \\    tzcntq %rax, %rcx
+                \\    blsrq %rax, %rax
+                \\    andl $63, %ecx
+                \\    addq %rsi, %rcx
+                \\    movzbl (%r8,%rcx), %edx
+                \\    movzbl (%rbx,%rdx), %edx
+                \\    shll $4, %ecx
+                \\    orl %edx, %ecx
+                \\    movl %ecx, 8(%r10)
+                \\    tzcntq %rax, %rcx
+                \\    blsrq %rax, %rax
+                \\    andl $63, %ecx
+                \\    addq %rsi, %rcx
+                \\    movzbl (%r8,%rcx), %edx
+                \\    movzbl (%rbx,%rdx), %edx
+                \\    shll $4, %ecx
+                \\    orl %edx, %ecx
+                \\    movl %ecx, 12(%r10)
+                \\    addq $16, %r10
+                \\    testq %rax, %rax
                 \\
             );
             try encoder.line(writer, "    jnz {s}", .{emit_loop});
+            try writer.writeAll("    movq %rdi, %r10\n");
             try encoder.label(writer, next_64);
             try writer.writeAll("    addq $64, %rsi\n    cmpq %r9, %rsi\n");
             try encoder.line(writer, "    ja {s}", .{avx2_exit});
