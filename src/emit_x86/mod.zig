@@ -4562,6 +4562,21 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 try storeRegToVar(writer, func, dest, "rax", false);
                 continue;
             }
+            // SEG105 amendment: mask-arithmetic fallback for ct_select when
+            // the cmov timing gate fails. `mask = -(cond != 0)` is branchless;
+            // `out = (mask & b) | (~mask & a)`.
+            if (std.mem.startsWith(u8, rhs, "ctsel_mask ")) {
+                const args = try splitOperandList(rhs[11..], func.var_offsets.allocator);
+                if (args.items.len != 3) return error.BadOp;
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rax");
+                try writer.writeAll("    testq %rax, %rax\n    setne %al\n    movzbq %al, %rax\n    negq %rax\n    movq %rax, %r11\n");
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[2], " \t")), "rcx");
+                try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[1], " \t")), "rdx");
+                try writer.writeAll("    movq %r11, %rax\n    andq %rax, %rcx\n    notq %rax\n    andq %rax, %rdx\n    orq %rcx, %rdx\n    movq %rdx, %rax # SA_CT_SELECT_MASK\n");
+                invalidateVar(func, dest);
+                try storeRegToVar(writer, func, dest, "rax", false);
+                continue;
+            }
             // Variadic batch: a real SysV register-save ABI needs a host/libc
             // runtime (interp/interpreter_execfunction.zig returns
             // UnsupportedVariadic; no sa_std/rosetta instance exists). Accept
@@ -7403,4 +7418,61 @@ test "SEG105 Phase 3: flags are off by default" {
     try std.testing.expect(std.mem.indexOf(u8, out, "endbr64") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "note.gnu.property") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "SEG105 retpoline thunk") == null);
+}
+
+test "SEG105 Phase 4 wipe probe: fill, read once, wipe, never read again" {
+    // Mirrors tests/seg105_wipe_probe.sa; the gate script asserts the same
+    // shape on the corpus file itself.
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    buf = stack_alloc 16
+        \\    store buf+0, 170 as u8
+        \\    store buf+1, 171 as u8
+        \\    seen = load buf+0 as u8
+        \\    wipe buf, 16
+        \\    ok = eq seen, 170
+        \\    br ok -> L_OK, L_ERR
+        \\L_OK:
+        \\    return 0
+        \\L_ERR:
+        \\    return 1
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "rep stosb # SA_WIPE_STORE") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "SA_WIPE_NONELIDABLE") != null);
+    // No read of buf after the wipe label.
+    const after = std.mem.indexOf(u8, out, "rep stosb # SA_WIPE_STORE").?;
+    const tail = out[after..];
+    try std.testing.expect(std.mem.indexOf(u8, tail, "movzbl -8(%rbp)") == null);
+}
+
+test "SEG105 Phase 4: ctsel_mask fallback is branchless mask arithmetic" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    s = ctsel_mask 1, 10, 20
+        \\    return s
+        \\
+    ;
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "setne %al") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "negq %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "andq %rax, %rcx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "orq %rcx, %rdx") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "SA_CT_SELECT_MASK") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "cmov") == null);
 }

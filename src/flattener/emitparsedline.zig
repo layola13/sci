@@ -518,6 +518,7 @@ fn securityPrimitiveName(raw_line: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, t, "verw")) return "verw";
     if (std.mem.indexOf(u8, t, " = rdtsc") != null) return "rdtsc";
     if (std.mem.indexOf(u8, t, " = ctsel ") != null) return "ctsel";
+    if (std.mem.indexOf(u8, t, " = ctsel_mask ") != null) return "ctsel_mask";
     return null;
 }
 

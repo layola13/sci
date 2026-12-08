@@ -1,0 +1,33 @@
+// SEG105 Phase 4 permanent wipe probe: fill -> read once -> wipe -> never read again.
+// The emitted-shape gate asserts that SA_WIPE_STORE survives in the asm.
+@main() -> i32:
+L_ENTRY:
+    buf = stack_alloc 16
+    store buf+0, 170 as u8
+    store buf+1, 171 as u8
+    store buf+2, 172 as u8
+    store buf+3, 173 as u8
+    store buf+4, 174 as u8
+    store buf+5, 175 as u8
+    store buf+6, 176 as u8
+    store buf+7, 177 as u8
+    store buf+8, 178 as u8
+    store buf+9, 179 as u8
+    store buf+10, 180 as u8
+    store buf+11, 181 as u8
+    store buf+12, 182 as u8
+    store buf+13, 183 as u8
+    store buf+14, 184 as u8
+    store buf+15, 185 as u8
+    seen = load buf+0 as u8
+    wipe buf, 16
+    // buf is deliberately never read after the wipe.
+    ok = eq seen, 170
+    !seen
+    br ok -> L_OK, L_ERR
+L_OK:
+    !ok
+    return 0
+L_ERR:
+    !ok
+    return 1

@@ -48,6 +48,13 @@ L_CT_EQ_END_%out_bool:
     %out = ctsel %cond, %a, %b
 [END_MACRO]
 
+// CT_SELECT_MASK: branchless mask-arithmetic fallback used only when the
+// cmov timing gate fails (amended contract). `mask = -(cond != 0)`;
+// `out = (mask & b) | (~mask & a)`.
+[MACRO] CT_SELECT_MASK %out, %cond, %a, %b
+    %out = ctsel_mask %cond, %a, %b
+[END_MACRO]
+
 // CT_RDTSC: 64-bit time-stamp counter read, for timing smoke checks.
 [MACRO] CT_RDTSC %out_ticks
     %out_ticks = rdtsc
