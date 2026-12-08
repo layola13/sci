@@ -25,6 +25,12 @@ pub const REG_COUNT: usize = 5;
 /// from both sets, so no value can be clobbered by a call or an intrinsic.
 pub const reg_names = [_][]const u8{ "rbx", "r12", "r13", "r14", "r15" };
 
+/// Caller-saved GPRs unused by scalar ALU/mem ops (`%rsi/%rdi/%r8/%r9`): safe
+/// for non-parameter locals whose live ranges never touch or cross a call,
+/// syscall, bulk memop, atomic min/max, or vector/WS intrinsic.
+pub const CALLER_REG_COUNT: usize = 4;
+pub const caller_reg_names = [_][]const u8{ "rsi", "rdi", "r8", "r9" };
+
 /// SysV integer argument registers — never used as scratch in a function
 /// that calls anything (the emitter flushes all scratch regs at calls).
 pub const sysv_arg_regs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };

@@ -115,6 +115,39 @@ pub const Mir = struct {
         return true;
     }
 
+    /// Conservative register interference check: two slots may share a register
+    /// only if they are never co-live and neither is written at an op where
+    /// the other is live or written (safe with dead defs and back-edges).
+    pub fn regSetsDisjoint(self: *const Mir, a: usize, b: usize) bool {
+        if (a == b or self.slot_pinned[a] or self.slot_pinned[b]) return false;
+        if (self.slot_sizes[a] != self.slot_sizes[b]) return false;
+        for (self.ops, 0..) |op, i| {
+            const w = self.words_per_block;
+            const base = i * w;
+            var a_busy = getBit(self.op_live[base..], a);
+            if (!a_busy) {
+                for (op.defs) |d| {
+                    if (d == a) {
+                        a_busy = true;
+                        break;
+                    }
+                }
+            }
+            if (!a_busy) continue;
+            var b_busy = getBit(self.op_live[base..], b);
+            if (!b_busy) {
+                for (op.defs) |d| {
+                    if (d == b) {
+                        b_busy = true;
+                        break;
+                    }
+                }
+            }
+            if (b_busy) return false;
+        }
+        return true;
+    }
+
     pub fn isNeverRead(self: *const Mir, slot: usize) bool {
         return self.intervals[slot].first == std.math.maxInt(usize);
     }

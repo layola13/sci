@@ -972,3 +972,218 @@ L_PJS_ERR_%out_packed:
 L_PJS_END_%out_packed:
 [END_MACRO]
 
+// PTR_JSON_INDEX %out_packed, %data, %start, %end, %out_buf, %out_cap, %state_ptr
+// -- Stage-1 JSON structural indexer. Scans %data[%start..%end) and emits
+// u32 tokens ((abs_pos << 4) | tag) into %out_buf[0..%out_cap), updating
+// *(u64*)%state_ptr (bit0=in_string, bit1=prev_escaped, bit2=prev_scalar, bit3=err).
+// Returns ((next_byte & 0xffffffff) << 32) | (count_written & 0xffffffff).
+// The asm backend intercepts EXPAND PTR_JSON_INDEX with a 64B/iter AVX2 +
+// vpclmulqdq + tzcnt/blsr kernel (0 EVEX, vzeroupper on every YMM exit).
+[MACRO] PTR_JSON_INDEX %out_packed, %data, %start, %end, %out_buf, %out_cap, %state_ptr
+    __pji_pos_%out_packed = add %start, 0
+    __pji_cnt_%out_packed = 0
+    __pji_st_%out_packed = load %state_ptr+0 as u64
+    __pji_in_str_%out_packed = and __pji_st_%out_packed, 1
+    __pji_pesc_%out_packed = lshr __pji_st_%out_packed, 1
+    __pji_pesc_%out_packed = and __pji_pesc_%out_packed, 1
+    __pji_pscal_%out_packed = lshr __pji_st_%out_packed, 2
+    __pji_pscal_%out_packed = and __pji_pscal_%out_packed, 1
+    __pji_err_%out_packed = lshr __pji_st_%out_packed, 3
+    __pji_err_%out_packed = and __pji_err_%out_packed, 1
+    !__pji_st_%out_packed
+    jmp L_PJI_HEAD_%out_packed
+
+L_PJI_HEAD_%out_packed:
+    __pji_more_b_%out_packed = ult __pji_pos_%out_packed, %end
+    br __pji_more_b_%out_packed -> L_PJI_CHK_CAP_%out_packed, L_PJI_DONE_%out_packed
+
+L_PJI_CHK_CAP_%out_packed:
+    __pji_more_c_%out_packed = ult __pji_cnt_%out_packed, %out_cap
+    br __pji_more_c_%out_packed -> L_PJI_STEP_%out_packed, L_PJI_DONE_%out_packed
+
+L_PJI_STEP_%out_packed:
+    __pji_bp_%out_packed = ptr_add %data, __pji_pos_%out_packed
+    __pji_b_%out_packed = load __pji_bp_%out_packed+0 as u8
+    !__pji_bp_%out_packed
+    __pji_b64_%out_packed = __pji_b_%out_packed as u64
+    !__pji_b_%out_packed
+    __pji_is_in_%out_packed = ne __pji_in_str_%out_packed, 0
+    br __pji_is_in_%out_packed -> L_PJI_INSTR_%out_packed, L_PJI_OUTSTR_%out_packed
+
+L_PJI_INSTR_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_was_esc_%out_packed = ne __pji_pesc_%out_packed, 0
+    br __pji_was_esc_%out_packed -> L_PJI_ESC_CHAR_%out_packed, L_PJI_STR_CHK_%out_packed
+
+L_PJI_ESC_CHAR_%out_packed:
+    __pji_pesc_%out_packed = 0
+    __pji_lt20_%out_packed = ult __pji_b64_%out_packed, 32
+    br __pji_lt20_%out_packed -> L_PJI_SET_ERR_%out_packed, L_PJI_NEXT_%out_packed
+
+L_PJI_STR_CHK_%out_packed:
+    __pji_is_bs_%out_packed = eq __pji_b64_%out_packed, 92
+    br __pji_is_bs_%out_packed -> L_PJI_STR_BS_%out_packed, L_PJI_STR_QCHK_%out_packed
+
+L_PJI_STR_BS_%out_packed:
+    __pji_pesc_%out_packed = 1
+    __pji_tag_%out_packed = 7
+    jmp L_PJI_EMIT_%out_packed
+
+L_PJI_STR_QCHK_%out_packed:
+    __pji_is_sq_%out_packed = eq __pji_b64_%out_packed, 34
+    br __pji_is_sq_%out_packed -> L_PJI_STR_Q_%out_packed, L_PJI_STR_CTRL_%out_packed
+
+L_PJI_STR_Q_%out_packed:
+    __pji_in_str_%out_packed = 0
+    __pji_tag_%out_packed = 6
+    jmp L_PJI_EMIT_%out_packed
+
+L_PJI_STR_CTRL_%out_packed:
+    __pji_lt20_2_%out_packed = ult __pji_b64_%out_packed, 32
+    br __pji_lt20_2_%out_packed -> L_PJI_SET_ERR_%out_packed, L_PJI_NEXT_%out_packed
+
+L_PJI_SET_ERR_%out_packed:
+    __pji_err_%out_packed = 1
+    jmp L_PJI_NEXT_%out_packed
+
+L_PJI_OUTSTR_%out_packed:
+    __pji_pesc_%out_packed = 0
+    __pji_o_lb_%out_packed = eq __pji_b64_%out_packed, 123
+    br __pji_o_lb_%out_packed -> L_PJI_TAG0_%out_packed, L_PJI_O1_%out_packed
+L_PJI_TAG0_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 0
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_O1_%out_packed:
+    __pji_o_rb_%out_packed = eq __pji_b64_%out_packed, 125
+    br __pji_o_rb_%out_packed -> L_PJI_TAG1_%out_packed, L_PJI_O2_%out_packed
+L_PJI_TAG1_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 1
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_O2_%out_packed:
+    __pji_o_lk_%out_packed = eq __pji_b64_%out_packed, 91
+    br __pji_o_lk_%out_packed -> L_PJI_TAG2_%out_packed, L_PJI_O3_%out_packed
+L_PJI_TAG2_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 2
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_O3_%out_packed:
+    __pji_o_rk_%out_packed = eq __pji_b64_%out_packed, 93
+    br __pji_o_rk_%out_packed -> L_PJI_TAG3_%out_packed, L_PJI_O4_%out_packed
+L_PJI_TAG3_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 3
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_O4_%out_packed:
+    __pji_o_col_%out_packed = eq __pji_b64_%out_packed, 58
+    br __pji_o_col_%out_packed -> L_PJI_TAG4_%out_packed, L_PJI_O5_%out_packed
+L_PJI_TAG4_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 4
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_O5_%out_packed:
+    __pji_o_com_%out_packed = eq __pji_b64_%out_packed, 44
+    br __pji_o_com_%out_packed -> L_PJI_TAG5_%out_packed, L_PJI_O6_%out_packed
+L_PJI_TAG5_%out_packed:
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 5
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_O6_%out_packed:
+    __pji_o_q_%out_packed = eq __pji_b64_%out_packed, 34
+    br __pji_o_q_%out_packed -> L_PJI_TAG6_%out_packed, L_PJI_WS0_%out_packed
+L_PJI_TAG6_%out_packed:
+    __pji_in_str_%out_packed = 1
+    __pji_pscal_%out_packed = 0
+    __pji_tag_%out_packed = 6
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_WS0_%out_packed:
+    __pji_ws_sp_%out_packed = eq __pji_b64_%out_packed, 32
+    br __pji_ws_sp_%out_packed -> L_PJI_WS_%out_packed, L_PJI_WS1_%out_packed
+L_PJI_WS1_%out_packed:
+    __pji_ws_tb_%out_packed = eq __pji_b64_%out_packed, 9
+    br __pji_ws_tb_%out_packed -> L_PJI_WS_%out_packed, L_PJI_WS2_%out_packed
+L_PJI_WS2_%out_packed:
+    __pji_ws_lf_%out_packed = eq __pji_b64_%out_packed, 10
+    br __pji_ws_lf_%out_packed -> L_PJI_WS_%out_packed, L_PJI_WS3_%out_packed
+L_PJI_WS3_%out_packed:
+    __pji_ws_cr_%out_packed = eq __pji_b64_%out_packed, 13
+    br __pji_ws_cr_%out_packed -> L_PJI_WS_%out_packed, L_PJI_SCAL_%out_packed
+L_PJI_WS_%out_packed:
+    __pji_pscal_%out_packed = 0
+    jmp L_PJI_NEXT_%out_packed
+L_PJI_SCAL_%out_packed:
+    __pji_was_sc_%out_packed = ne __pji_pscal_%out_packed, 0
+    br __pji_was_sc_%out_packed -> L_PJI_NEXT_%out_packed, L_PJI_SCAL_EMIT_%out_packed
+L_PJI_SCAL_EMIT_%out_packed:
+    __pji_pscal_%out_packed = 1
+    __pji_d_minus_%out_packed = eq __pji_b64_%out_packed, 45
+    br __pji_d_minus_%out_packed -> L_PJI_TAG8_%out_packed, L_PJI_SC_DIG_%out_packed
+L_PJI_SC_DIG_%out_packed:
+    __pji_d0_%out_packed = sub __pji_b64_%out_packed, 48
+    __pji_is_d_%out_packed = ule __pji_d0_%out_packed, 9
+    br __pji_is_d_%out_packed -> L_PJI_TAG8_%out_packed, L_PJI_SC_T_%out_packed
+L_PJI_TAG8_%out_packed:
+    __pji_tag_%out_packed = 8
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_SC_T_%out_packed:
+    __pji_is_t_%out_packed = eq __pji_b64_%out_packed, 116
+    br __pji_is_t_%out_packed -> L_PJI_TAG9_%out_packed, L_PJI_SC_F_%out_packed
+L_PJI_TAG9_%out_packed:
+    __pji_tag_%out_packed = 9
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_SC_F_%out_packed:
+    __pji_is_f_%out_packed = eq __pji_b64_%out_packed, 102
+    br __pji_is_f_%out_packed -> L_PJI_TAG10_%out_packed, L_PJI_SC_N_%out_packed
+L_PJI_TAG10_%out_packed:
+    __pji_tag_%out_packed = 10
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_SC_N_%out_packed:
+    __pji_is_n_%out_packed = eq __pji_b64_%out_packed, 110
+    br __pji_is_n_%out_packed -> L_PJI_TAG11_%out_packed, L_PJI_SC_BS_%out_packed
+L_PJI_TAG11_%out_packed:
+    __pji_tag_%out_packed = 11
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_SC_BS_%out_packed:
+    __pji_is_obs_%out_packed = eq __pji_b64_%out_packed, 92
+    br __pji_is_obs_%out_packed -> L_PJI_TAG7_%out_packed, L_PJI_TAG15_%out_packed
+L_PJI_TAG7_%out_packed:
+    __pji_tag_%out_packed = 7
+    jmp L_PJI_EMIT_%out_packed
+L_PJI_TAG15_%out_packed:
+    __pji_tag_%out_packed = 15
+    jmp L_PJI_EMIT_%out_packed
+
+L_PJI_EMIT_%out_packed:
+    __pji_sh_%out_packed = shl __pji_pos_%out_packed, 4
+    __pji_tok_%out_packed = or __pji_sh_%out_packed, __pji_tag_%out_packed
+    __pji_tok32_%out_packed = trunc __pji_tok_%out_packed as u32
+    __pji_boff_%out_packed = mul __pji_cnt_%out_packed, 4
+    __pji_op_%out_packed = ptr_add %out_buf, __pji_boff_%out_packed
+    store __pji_op_%out_packed+0, __pji_tok32_%out_packed as u32
+    !__pji_op_%out_packed
+    !__pji_boff_%out_packed
+    !__pji_tok32_%out_packed
+    !__pji_tok_%out_packed
+    !__pji_sh_%out_packed
+    __pji_cnt_%out_packed = add __pji_cnt_%out_packed, 1
+    jmp L_PJI_NEXT_%out_packed
+
+L_PJI_NEXT_%out_packed:
+    __pji_pos_%out_packed = add __pji_pos_%out_packed, 1
+    jmp L_PJI_HEAD_%out_packed
+
+L_PJI_DONE_%out_packed:
+    __pji_s1_%out_packed = shl __pji_pesc_%out_packed, 1
+    __pji_s2_%out_packed = shl __pji_pscal_%out_packed, 2
+    __pji_s3_%out_packed = shl __pji_err_%out_packed, 3
+    __pji_sa_%out_packed = or __pji_in_str_%out_packed, __pji_s1_%out_packed
+    __pji_sb_%out_packed = or __pji_s2_%out_packed, __pji_s3_%out_packed
+    __pji_snew_%out_packed = or __pji_sa_%out_packed, __pji_sb_%out_packed
+    store %state_ptr+0, __pji_snew_%out_packed as u64
+    __pji_hi_%out_packed = and __pji_pos_%out_packed, 4294967295
+    __pji_hi_s_%out_packed = shl __pji_hi_%out_packed, 32
+    __pji_lo_%out_packed = and __pji_cnt_%out_packed, 4294967295
+    %out_packed = or __pji_hi_s_%out_packed, __pji_lo_%out_packed
+[END_MACRO]
+
