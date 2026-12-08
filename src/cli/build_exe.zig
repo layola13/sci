@@ -558,6 +558,8 @@ pub fn executeBuildAsm(
     lib_mode: bool,
     asm_driver: ?build_asm_link.AsmDriver,
     asm_opt: emit_options.AsmOptMode,
+    asm_retpoline: emit_options.AsmSecurityFlag,
+    asm_cet: emit_options.AsmSecurityFlag,
     stderr: anytype,
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
@@ -605,6 +607,8 @@ pub fn executeBuildAsm(
         // `roundtrip` (default) and `basic` both run the buffered emitter
         // passes; only `basic` installs the streaming peephole writer.
         .emitter_roundtrip = asm_opt != .off,
+        .retpoline = asm_retpoline.enabled(),
+        .cet_endbr64 = asm_cet.enabled(),
     }) catch |err| {
         try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
         return 1;

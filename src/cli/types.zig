@@ -7,6 +7,7 @@ const fn_size_guard = @import("../fn_size_guard.zig");
 const std = @import("std");
 const DceMode = @import("../emit_options.zig").DceMode;
 const AsmOptMode = @import("../emit_options.zig").AsmOptMode;
+const AsmSecurityFlag = @import("../emit_options.zig").AsmSecurityFlag;
 const trap = @import("../common/trap.zig");
 const test_meta = @import("../test_meta.zig");
 const driver = @import("../driver/zigcc.zig");
@@ -122,6 +123,10 @@ pub const CompileOptions = struct {
     /// two stack round-trip rules; `basic` keeps the full seg-57 set and
     /// `off` is the byte-identical baseline.
     asm_opt: AsmOptMode = .roundtrip,
+    /// SEG105 Phase 3. Both off by default; illegal values are rejected by
+    /// the option parser before any emission happens.
+    asm_retpoline: AsmSecurityFlag = .off,
+    asm_cet_endbr64: AsmSecurityFlag = .off,
 };
 
 pub const WasmTarget = struct {

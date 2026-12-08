@@ -40,6 +40,12 @@ pub const Options = struct {
     /// the old roundtrip test tier leave this false; only the CLI default
     /// and `basic` set it.
     mir_basic_passes: bool = false,
+    /// SEG105 Phase 3: lower `call *%r10` through a retpoline thunk. Off by
+    /// default; illegal CLI spellings are rejected before reaching here.
+    retpoline: bool = false,
+    /// SEG105 Phase 3: emit `endbr64` at indirectly reachable function entries
+    /// plus the IBT `.note.gnu.property`. Off by default.
+    cet_endbr64: bool = false,
 };
 
 const vtable: std.Io.Writer.VTable = .{ .drain = Filter.drain };

@@ -46,6 +46,31 @@ pub const AsmOptMode = enum {
     }
 };
 
+/// SEG105 Phase 3: on/off compile parameter for the asm security flags.
+/// Both flags default off; unknown spellings are rejected loudly by the CLI
+/// parser (never silently treated as off).
+pub const AsmSecurityFlag = enum {
+    off,
+    on,
+
+    pub fn parse(text: []const u8) ?AsmSecurityFlag {
+        if (std.mem.eql(u8, text, "off")) return .off;
+        if (std.mem.eql(u8, text, "on")) return .on;
+        return null;
+    }
+
+    pub fn name(self: AsmSecurityFlag) []const u8 {
+        return switch (self) {
+            .off => "off",
+            .on => "on",
+        };
+    }
+
+    pub fn enabled(self: AsmSecurityFlag) bool {
+        return self == .on;
+    }
+};
+
 pub const EmitOptions = struct {
     debug: bool = false,
     wasm_compat: bool = false,

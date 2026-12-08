@@ -201,3 +201,128 @@ CT_EQ body (between `L_CT_EQ_BODY_eq:` and `L_CT_EQ_END_eq:`): `xorq` and
 the loop-control `je/jne` compares the public index against the public length
 and lives at the HEAD label; the single data-dependent test is the final
 `cmpq $0, %rax; sete %al` after the loop. No byte-dependent branch exists.
+
+### Main-session amendment (AMEND-105.md, 2026-12-08 late)
+
+`AMEND-105.md` was delivered into the tree after Phase 2 was built; the amended
+sala contract (main `d345d04`, `03_sa_asm/12_security_hardening`) supersedes the
+original prompt where they conflict. Key deltas affecting this segment:
+
+- Claims are **x86-64 asm backend only** until a disassembly gate passes; the
+  LLVM route must use volatile stores + compiler barrier or reject loudly.
+  Implemented: loud located rejection (`UnsupportedSecurityPrimitive`); no
+  LLVM claim is made.
+- Secure wipe must carry **formal may-escape/volatile semantics via an IR
+  marker**, with a conformance test for marked stores in *every* optimisation
+  pass. Implemented so far: dedicated `wipe` op + `# SA_WIPE_NONELIDABLE` /
+  `# SA_WIPE_STORE` markers + a test covering all pass tiers. **Residual gap:**
+  no separate IR-level marker node exists (this backend consumes SA source
+  text), and per-pass conformance is currently a single all-off/all-on pair —
+  to be tightened in Phase 4.
+- Wipe coverage must include all language-controlled exits and register/spill/
+  vector scrubbing at hardened exits (ABI boundary: compiler-allocated slots).
+  **Residual gap:** only explicit `wipe` sites are covered; automatic exit
+  coverage is not implemented in this segment and is stated as a gap.
+- `verw` is whitelisted only inside its pinned wrapper shape. **Residual gap:**
+  the current op is also spellable standalone; Phase 4 will assert the pinned
+  wrapper shape only.
+- Gate must run a **flag matrix** (all-off, each flag on in turn; retpoline and
+  CET never combined), pin the disassembler by name and version, and require an
+  independent verification record for gate-assertion changes. To implement in
+  Phase 4.
+- Constant-time acceptance must be a **dudect-style Welch t-test** (1e6 samples
+  per class after warm-up, `|t| <= 4.5`), **bare-metal verdicts only**, with a
+  mask-arithmetic fallback if cmov fails. To implement in Phase 4; this
+  container is not bare metal, so any measured verdict will be reported as
+  non-authoritative with the raw numbers.
+- A same-window tax above **15 percent** bars a flag from default profiles.
+  Both flags stay off by default; Phase 3 reports the measured tax.
+- CET needs `.note.gnu.property` on the product and every linked object;
+  SHSTK is a separate honest-status item. To implement in Phase 3.
+- `Secret<T>`, no-implicit-clone, wipe-before-grow, drop hook are language-level
+  phase-two work: **not built here**, only the SA-side interface is recorded
+  (see `sa_std/crypto/ct.sa` for the primitives those features will consume).
+
+---
+
+## Phase 3 — Emitter flags
+
+### Built
+
+- `src/emit_options.zig`: `AsmSecurityFlag` (`off|on`, `parse`, `name`,
+  `enabled`) in the same style as `AsmOptMode`.
+- `src/cli/types.zig`: `CompileOptions.asm_retpoline` and
+  `CompileOptions.asm_cet_endbr64`, both default `.off`.
+- `src/cli/options.zig:consumeAsmSecurityOption`: `--asm-retpoline=off|on`,
+  `--asm-cet=off|on` and space-separated forms; unknown/missing values return
+  `InvalidAsmRetpolineValue` / `InvalidAsmCetValue` / `Missing…` (mapped in
+  `src/cli/errors.zig` to `SA-CLI-025..028`). Help lines added in
+  `src/cli/help.zig`.
+- `src/cli/build_exe.zig` + `src/cli/dispatch.zig`: flags threaded into
+  `emitSourceWithOpts`.
+- `src/emit_x86/peephole.zig:Options`: `retpoline`, `cet_endbr64` fields
+  (default false).
+- `src/emit_x86/mod.zig`:
+  - `emitIndirectCall` lowers `call *%r10` through a **correct NOSPEC_CALL**
+    thunk (Intel 337131-003 §4): `jmp skip; push: pushq %r10; jmp thunk;
+    skip: call push; thunk: call setup; capture: pause; lfence; jmp capture;
+    setup: leaq 8(%rsp),%rsp; ret`. The real return address stays on top for
+    the callee's `ret`; a first attempt using `movq %r10,(%rsp); ret` broke the
+    call/return contract (benchmark rc=139) and was replaced before claiming.
+  - CET: `endbr64 # SEG105 CET IBT entry` at every vtable target collected
+    from `@const … = vtable {…}` and at every `@export`ed function;
+    `.note.gnu.property` with `GNU_PROPERTY_X86_FEATURE_1_AND` = IBT only.
+    **SHSTK is deliberately not asserted** — separate honest-status item.
+  - Three new unit tests: retpoline removes `call *`/`jmp *`, CET placement +
+    note, defaults off.
+
+### Evidence
+
+Illegal values (loud rejection, rc=1):
+
+```
+sa build-asm --asm-retpoline=yes ... → error: InvalidAsmRetpolineValue
+sa build-asm --asm-cet maybe ...     → error: InvalidAsmCetValue
+```
+
+Defaults off: `demos/rosetta/07_trait_vtable/main.sa` emits 1 bare `call *%r10`,
+no endbr64, no property note.
+
+Retpoline on (same file): 0 bare `call *`/`jmp *`, 1 thunk. Corpus re-run
+(121 sampled `tests/**/*.sa`, 120 emitted): **0 files with bare indirect
+branches** (base sample had 20 `call *%r10` sites). `tests/rust_core_unit.sa`
+with CET on: endbr64 at all five vtable targets (`demo_trait_object_call`,
+`demo_waker_clone`, `demo_waker_wake`, `demo_waker_wake_by_ref`,
+`demo_waker_drop`); `readelf -n` on the assembled object reports
+`Properties: x86 feature: IBT`. All 120 CET-emitted corpus files carry the
+property note.
+
+`zig build asm-backend-test --summary all` → `58/58 tests passed`, 0 failed.
+
+### Microbenchmark (`tests/seg105_indirect_bench.sa`)
+
+10,000,000 indirect calls through a vtable-loaded function pointer. Built as
+`off` (flags absent), `retpoline` (`--asm-retpoline=on`), `cet`
+(`--asm-cet=on`), assembled with `as`/`ld`; all three return rc=0 (correctness
+check counter == 10,000,000). Same-window interleaved timing: 15 rounds,
+forward/reverse order alternated each round, wall-clock per run via
+`time.perf_counter_ns`, medians below.
+
+| Variant | Median | Min | Max | Tax vs off |
+|---|---|---|---|---|
+| off | 100.630 ms | 77.902 | 184.277 | 0.00% |
+| retpoline | 500.825 ms | 395.894 | 614.180 | +397.69% |
+| cet | 102.690 ms | 72.799 | 183.780 | +2.05% |
+
+Raw samples were recorded by the interleaved runner; the spread (≈78–184 ms
+for `off`) shows this container is noisy. **No performance claim beyond these
+numbers.** Per the amendment's 15% rule, retpoline is far above the bar and
+must not be a default profile; CET is within the bar but the original contract
+also keeps both flags off by default — both remain off. The tax applies to
+this indirect-call-only microbench, not to whole-program throughput.
+
+Residual gaps: the CET property note is emitted per object; linking a product
+from several objects must preserve it (verified on one object with
+`readelf -n`, not across a multi-object product link here). SHSTK status is
+"not implemented / not claimed". `retpoline and CET never combined` is a gate
+policy (Phase 4), not an emitter-level mutual exclusion.

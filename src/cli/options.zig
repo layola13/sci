@@ -2,12 +2,14 @@ const std = @import("std");
 const CompileOptions = @import("types.zig").CompileOptions;
 const DceMode = @import("../emit_options.zig").DceMode;
 const AsmOptMode = @import("../emit_options.zig").AsmOptMode;
+const AsmSecurityFlag = @import("../emit_options.zig").AsmSecurityFlag;
 
 pub fn consumeCompileOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
     if (try consumeJobsOption(arg, args, index, options)) return true;
     if (try consumeFnSizeOption(arg, args, index, options)) return true;
     if (try consumeDceOption(arg, args, index, options)) return true;
     if (try consumeAsmOptOption(arg, args, index, options)) return true;
+    if (try consumeAsmSecurityOption(arg, args, index, options)) return true;
     if (try consumePackageOption(arg, args, index, options)) return true;
     if (consumeProfileOption(arg, options)) return true;
     if (consumeMemReportOption(arg, options)) return true;
@@ -141,6 +143,35 @@ pub fn consumeAsmOptOption(arg: []const u8, args: []const []const u8, index: *us
 
 fn parseAsmOptValue(text: []const u8) !AsmOptMode {
     return AsmOptMode.parse(text) orelse error.InvalidAsmOptMode;
+}
+
+/// SEG105 Phase 3: `--asm-retpoline=off|on` / `--asm-cet=off|on` and their
+/// space-separated forms. A missing or unknown value is an error, never a
+/// silent fallback to off. Both flags are off unless explicitly enabled.
+pub fn consumeAsmSecurityOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
+    const specs = [_]struct {
+        prefix: []const u8,
+        bare: []const u8,
+        missing: anyerror,
+        invalid: anyerror,
+        field: *AsmSecurityFlag,
+    }{
+        .{ .prefix = "--asm-retpoline=", .bare = "--asm-retpoline", .missing = error.MissingAsmRetpolineValue, .invalid = error.InvalidAsmRetpolineValue, .field = &options.asm_retpoline },
+        .{ .prefix = "--asm-cet=", .bare = "--asm-cet", .missing = error.MissingAsmCetValue, .invalid = error.InvalidAsmCetValue, .field = &options.asm_cet_endbr64 },
+    };
+    for (specs) |spec| {
+        if (std.mem.startsWith(u8, arg, spec.prefix)) {
+            spec.field.* = AsmSecurityFlag.parse(arg[spec.prefix.len..]) orelse return spec.invalid;
+            return true;
+        }
+        if (std.mem.eql(u8, arg, spec.bare)) {
+            if (index.* + 1 >= args.len) return spec.missing;
+            spec.field.* = AsmSecurityFlag.parse(args[index.* + 1]) orelse return spec.invalid;
+            index.* += 1;
+            return true;
+        }
+    }
+    return false;
 }
 
 pub fn consumePermissionSetOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {

@@ -12,6 +12,11 @@ pub const Buffer = encoder.Buffer;
 /// entry; the legacy wrappers always pass `.{}` (all passes off).
 threadlocal var opt_config: peephole.Options = .{};
 
+/// SEG105 Phase 3: indirect-reachable function names collected from the
+/// source's `vtable { ... }` declarations and `@export`s. Reset on every
+/// `emitSourceWithOpts` entry, like `opt_config`.
+threadlocal var cet_targets: ?*const std.StringHashMap(void) = null;
+
 /// SEG91 step 2 master switch. Step 1's byte-identical assignment is
 /// preserved in commit a65c67f5; setting this to false re-enables it here.
 pub var use_precise_slot_assignment: bool = true;
@@ -51,6 +56,8 @@ const Func = struct {
     mmv_seq: usize = 0,
     /// SEG105: distinct label stem per non-elidable secure-wipe loop.
     wipe_seq: usize = 0,
+    /// SEG105 Phase 3: distinct label stem per retpoline thunk site.
+    retpoline_seq: usize = 0,
     /// SEG-78: distinct label stem per lowered PTR_SCAN_U8 call site.
     scan_seq: usize = 0,
     /// SEG-79: distinct label stem per lowered PTR_SKIP_WS call site.
@@ -2694,7 +2701,48 @@ fn emitIndirectCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text
     // Resolve the target last: stack-arg evaluation may use %r10 itself.
     try evalOperand(writer, func, parseOperand(callee), "r10");
     func.r11_var = null;
-    try writer.writeAll("    call *%r10\n");
+    if (opt_config.retpoline) {
+        // Classic retpoline: `call setup` pushes the address of the capture
+        // loop as the fake return address; `setup` replaces it with the real
+        // target in %r10 and `ret`s there. Speculation follows the capture
+        // loop instead of the attacker-controlled target. No `call *`/`jmp *`
+        // remains in the emitted stream.
+        // Correct NOSPEC_CALL form: the call site pushes the real return
+        // address with a direct `call`, then pushes the target, then enters
+        // the thunk. The thunk's `call` fills the RSB with the capture loop;
+        // `lea 8(%rsp),%rsp` drops that fake return address so `ret` consumes
+        // the pushed target while leaving the real return address on top for
+        // the target function's own `ret`. Architecture section 4 of Intel's
+        // retpoline white paper (337131-003).
+        const suffix = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_rtp_{d}", .{ func.name, func.retpoline_seq });
+        func.retpoline_seq += 1;
+        const push_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_push", .{suffix});
+        const thunk_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_thunk", .{suffix});
+        const skip_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_skip", .{suffix});
+        const capture = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_capture", .{suffix});
+        const setup = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_setup", .{suffix});
+        try writer.writeAll("    # SEG105 retpoline thunk\n");
+        try encoder.line(writer, "    jmp {s}", .{skip_label});
+        try encoder.label(writer, push_label);
+        try writer.writeAll("    pushq %r10\n");
+        try encoder.line(writer, "    jmp {s}", .{thunk_label});
+        try encoder.label(writer, skip_label);
+        try encoder.line(writer, "    call {s}", .{push_label});
+        // The thunk body sits after the call site's continuation; jump over
+        // it so the fall-through path resumes at the original call site.
+        const after_label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_after", .{suffix});
+        try encoder.line(writer, "    jmp {s}", .{after_label});
+        try encoder.label(writer, thunk_label);
+        try encoder.line(writer, "    call {s}", .{setup});
+        try encoder.label(writer, capture);
+        try writer.writeAll("    pause\n    lfence\n");
+        try encoder.line(writer, "    jmp {s}", .{capture});
+        try encoder.label(writer, setup);
+        try writer.writeAll("    leaq 8(%rsp), %rsp\n    ret\n");
+        try encoder.label(writer, after_label);
+    } else {
+        try writer.writeAll("    call *%r10\n");
+    }
     if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});
     if (dest) |name| {
         invalidateVar(func, name);
@@ -3115,6 +3163,13 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
     func.const_vals.clearRetainingCapacity();
     func.r11_var = null;
     try encoder.label(writer, func.name);
+    if (opt_config.cet_endbr64) {
+        if (cet_targets) |targets| {
+            if (targets.contains(func.name) or func.exported) {
+                try writer.writeAll("    endbr64 # SEG105 CET IBT entry\n");
+            }
+        }
+    }
     try writer.writeAll("    pushq %rbp\n    movq %rsp, %rbp\n");
     // Callee side of the SysV 7+ argument rule: on entry the stack args are
     // at 16(%rbp), 24(%rbp), ... (8(%rbp) holds the return address).
@@ -5194,7 +5249,10 @@ pub fn emitSourceWithOpts(
     emit_start: bool,
     opts: peephole.Options,
 ) !void {
+    cet_targets = null;
     opt_config = .{
+        .retpoline = opts.retpoline,
+        .cet_endbr64 = opts.cet_endbr64,
         .enabled = opts.enabled,
         // SEG94 step (a): the CB 57 passes run on the MIR-backed default
         // path too. `.enabled` only selects the streaming text filter
@@ -5330,6 +5388,23 @@ fn emitSourceInner(allocator: std.mem.Allocator, source: []const u8, writer: *st
     const final_source = if (defs.count() == 0) expanded_source else try expandDefs(allocator, expanded_source, &defs);
     ra_emission_allowed = emit_start;
     const funcs = try parseFuncs(allocator, final_source);
+    // SEG105 Phase 3: the Phase-1 indirect inventory says vtable targets and
+    // exported functions are the indirectly reachable set. Collect vtable
+    // entries from @const declarations; @export is handled by Func.exported.
+    var indirect_targets = std.StringHashMap(void).init(allocator);
+    {
+        var clines = std.mem.splitScalar(u8, final_source, '\n');
+        while (clines.next()) |raw| {
+            const l = stripComment(raw);
+            if (!isConstDecl(l)) continue;
+            const eq = std.mem.indexOfScalar(u8, l, '=') orelse continue;
+            const value = std.mem.trim(u8, l[eq + 1 ..], " \t");
+            if (!std.mem.startsWith(u8, value, "vtable")) continue;
+            const targets = try vtableTargets(allocator, value);
+            for (targets.items) |t| try indirect_targets.put(t, {});
+        }
+    }
+    if (opt_config.cet_endbr64) cet_targets = &indirect_targets;
     var local_fwd = std.StringHashMap([]const u8).init(allocator);
     defer local_fwd.deinit();
     const fwd_map: ?*std.StringHashMap([]const u8) = if (forwarding) |map| map else if (opt_config.dead_jmp) &local_fwd else null;
@@ -5480,6 +5555,23 @@ fn emitSourceInner(allocator: std.mem.Allocator, source: []const u8, writer: *st
         \\    ret
         \\
     );
+    if (opt_config.cet_endbr64) {
+        // GNU_PROPERTY_X86_FEATURE_1_AND with IBT only. SHSTK is NOT asserted:
+        // it is a separate honest-status item (AMEND-105.md).
+        try writer.writeAll(
+            \\    .section .note.gnu.property,"a",@note
+            \\    .align 8
+            \\    .long 4
+            \\    .long 16
+            \\    .long 5
+            \\    .asciz "GNU"
+            \\    .long 0xc0000002
+            \\    .long 4
+            \\    .long 0x00000001
+            \\    .long 0
+            \\
+        );
+    }
 }
 
 test "emits a minimal integer program" {
@@ -7233,4 +7325,82 @@ test "SEG105: CT_EQ body is xor-accumulate with no secret-dependent branch" {
     }
     // The single secret-dependent test is the final `eq diff, 0`.
     try std.testing.expect(std.mem.indexOf(u8, out[e..], "sete %al") != null);
+}
+
+test "SEG105 Phase 3: retpoline removes every bare indirect branch" {
+    const src =
+        \\@const VT = vtable { call = @target }
+        \\@target(&x: ptr) -> i32:
+        \\L_ENTRY:
+        \\    v = load x+0 as i32
+        \\    return v
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    slot = stack_alloc 8
+        \\    store slot+0, 7 as i32
+        \\    vt = &VT
+        \\    fp = load vt+0 as ptr
+        \\    r = call_indirect fp(&slot)
+        \\    return r
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try emitSourceWithOpts(allocator, src, &aw.writer, true, .{ .retpoline = true });
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "call *") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "jmp *") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "# SEG105 retpoline thunk") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq 8(%rsp), %rsp") != null);
+}
+
+test "SEG105 Phase 3: CET endbr64 at indirect targets plus IBT note" {
+    const src =
+        \\@const VT = vtable { call = @target }
+        \\@target(&x: ptr) -> i32:
+        \\L_ENTRY:
+        \\    v = load x+0 as i32
+        \\    return v
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    return 0
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try emitSourceWithOpts(allocator, src, &aw.writer, true, .{ .cet_endbr64 = true });
+    const out = aw.writer.buffered();
+    const t = std.mem.indexOf(u8, out, "target:\n    endbr64 # SEG105 CET IBT entry") orelse return error.TestUnexpectedResult;
+    _ = t;
+    try std.testing.expect(std.mem.indexOf(u8, out, ".note.gnu.property") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "0xc0000002") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "0x00000001") != null);
+    // main is not a vtable target and not @export: no endbr64 there.
+    const m = std.mem.indexOf(u8, out, "main:\n") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.indexOf(u8, out[m..], "endbr64") == null);
+}
+
+test "SEG105 Phase 3: flags are off by default" {
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    return 0
+        \\
+    ;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    try emitSource(allocator, src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "endbr64") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "note.gnu.property") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "SEG105 retpoline thunk") == null);
 }

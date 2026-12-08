@@ -178,6 +178,26 @@ pub fn cliErrorInfo(err: anyerror) CliErrorInfo {
             .message = "invalid asm optimization mode",
             .hint = "use --asm-opt off, --asm-opt roundtrip, or --asm-opt basic (no silent fallback)",
         },
+        error.MissingAsmRetpolineValue => .{
+            .code = "SA-CLI-025",
+            .message = "missing value after --asm-retpoline",
+            .hint = "use --asm-retpoline off or --asm-retpoline on (no silent fallback)",
+        },
+        error.InvalidAsmRetpolineValue => .{
+            .code = "SA-CLI-026",
+            .message = "invalid --asm-retpoline value",
+            .hint = "use --asm-retpoline off or --asm-retpoline on",
+        },
+        error.MissingAsmCetValue => .{
+            .code = "SA-CLI-027",
+            .message = "missing value after --asm-cet",
+            .hint = "use --asm-cet off or --asm-cet on (no silent fallback)",
+        },
+        error.InvalidAsmCetValue => .{
+            .code = "SA-CLI-028",
+            .message = "invalid --asm-cet value",
+            .hint = "use --asm-cet off or --asm-cet on",
+        },
         error.SabFragmentNotAProgram => .{
             .code = "SA-CLI-022",
             .message = "input is a SAB fragment (.safrag), not a program",
