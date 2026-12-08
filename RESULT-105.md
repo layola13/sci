@@ -455,3 +455,34 @@ python3 tools/seg105_ct_timing.py
 - SHSTK: not implemented, not claimed. IBT only.
 - No bare-metal timing verdict is claimed; the container measurements are
   reported above in full.
+
+---
+
+## Final cold-cache verification (standing rule)
+
+All six cache surfaces were cleared before the final trust pass:
+`.sla-cache` (absent), `~/.cache/sa/frontend` (removed), `.zig-cache` + `zig-out`
+(removed, rebuilt cold), per-test `.sa_cache` (none found), demo `.sa_cache`
+(none found), with `SLA_NO_FRESHNESS_CACHE=1` exported for the Rust freshness
+surface.
+
+Cold-cache results:
+
+```
+zig build asm-backend-test --summary all     → 60/60 tests passed, 0 failed
+zig build install --prefix /tmp/c105_install -Dllvm=false → rc=0
+SLA_NO_FRESHNESS_CACHE=1 SA_BIN=/tmp/c105_install/bin/sa \
+  python3 tools/seg105_shape_gate.py          → PASS: all emitted-shape assertions held
+python3 tools/seg105_ct_timing.py             → rc=0, |t| <= 4.5 for all four classes
+sa build-asm tests/seg105_security_primitives.sa → as/ld/run rc=0
+```
+
+Third timing run (cold cache): ct_eq equal mean 548.92 cyc, diff 541.83 cyc,
+Welch t=0.0168; cmov fixed 226.14 / secret 56.31, t=1.0068; mask fixed 263.96
+/ secret 54.31, t=1.0049. The spread across the three runs (133–549 cyc means)
+is itself the honest evidence that this host is noisy and that no bare-metal
+constant-time verdict may be drawn here.
+
+Final state: four phases committed on `asmharden-105` (`407a3cd1`, `046a21bd`,
+`0745c78b`, `25302079` plus this results update); working tree clean; nothing
+pushed (landing is the main session's job).
