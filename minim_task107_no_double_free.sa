@@ -1,0 +1,44 @@
+// Task 107 reverse red line (Task 104 Arc shape): an alias freed by
+// sa_mem_free must still suppress a later `!x` on the same path. The
+// sa_mem_free-driven clear is deliberately NOT logged/undone, so it stays
+// effective across labels. A double free aborts the process (SIGABRT).
+//
+// main calls arc_like 1,000,000 times. Expected free count: 1,000,000
+// (one free per call, from sa_mem_free; the trailing !x is a no-op).
+
+@extern sa_mem_free(p: ptr) -> void
+
+@arc_like(flag: i64) -> i32:
+L_ENTRY:
+    x = alloc 8
+    store x+0, flag as i64
+    v = load x+0 as i64
+    y = ptr_add x, 0
+    call @sa_mem_free(y)
+    !y
+    !x
+    r = trunc v as i32
+    return r
+
+@main() -> i32:
+L_ENTRY:
+    slot = stack_alloc 8
+    store slot+0, 0 as u64
+    jmp L_HEAD
+L_HEAD:
+    i = load slot+0 as u64
+    done = uge i, 1000000
+    br done -> L_FIN, L_BODY
+L_BODY:
+    rr = call @arc_like(7)
+    !rr
+    i2 = add i, 1
+    store slot+0, i2 as u64
+    !i2
+    !i
+    !done
+    jmp L_HEAD
+L_FIN:
+    !i
+    !done
+    return 0

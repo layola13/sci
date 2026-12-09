@@ -142,6 +142,10 @@ typedef struct {
 
 typedef struct { const char *name; LLVMBasicBlockRef block; long inst_index; unsigned char is_header; long back_edge_max; unsigned char needs_rewind; LLVMValueRef sp_save_slot; LLVMBasicBlockRef rewind_block; } LabelEntry;
 typedef struct { LLVMValueRef slot; LLVMValueRef value; LLVMValueRef fallible_slot; SaType ty; unsigned char fallible; unsigned char initialized; unsigned int indirect_sig_index; unsigned char is_malloc; unsigned int prov_root; } RegValue;
+/* Task 107: one undo-log entry for a flow-insensitive malloc-group clear
+ * triggered by SA_OP_RELEASE (see clear_malloc_group_ex). */
+typedef struct { unsigned int slot; unsigned char is_malloc; unsigned int prov_root; } MallocClearUndo;
+typedef struct { MallocClearUndo *entries; size_t count; size_t cap; } MallocUndoLog;
 /* prov_root (task 104): slot of the allocation this register's pointer
  * derives from (UINT_MAX = none). Registers holding the same heap pointer
  * (aliases via assign / pointer add / bitcast) share one root, so freeing
@@ -198,6 +202,11 @@ typedef struct {
     LLVMMetadataRef di_f32_type;
     LLVMMetadataRef di_f64_type;
     LLVMMetadataRef di_ptr_type;
+    /* Task 107: per-function undo log for SA_OP_RELEASE-driven malloc-group
+     * clears. Preallocated to reg_count entries at emit_function_body entry;
+     * undone at each SA_OP_LABEL so a release in an early-return block does
+     * not suppress the free on a later path to the same allocation. */
+    MallocUndoLog release_undo;
     char body_error[256];
     const char *target_triple;
 } EmitCtx;
@@ -216,6 +225,7 @@ void sa_llvmc_free(void *ptr) { free(ptr); }
 
 static void dispose_emit_ctx(EmitCtx *e) {
     if (e == NULL) return;
+    free(e->release_undo.entries);
     if (e->dib != NULL) LLVMDisposeDIBuilder(e->dib);
     if (e->builder != NULL) LLVMDisposeBuilder(e->builder);
     if (e->module != NULL) LLVMDisposeModule(e->module);
@@ -1239,19 +1249,57 @@ static int reg_store(EmitCtx *e, RegValue *regs, size_t reg_count, unsigned int 
  * a later `!alias` emits a second free on the same address (double free:
  * Arc drop calls sa_mem_free(tmp_22) and the scope end then releases `a`,
  * where tmp_22 aliases a). prov_root is reset as well so the freed pointer
- * cannot re-seed a new alias chain. */
-static void clear_malloc_group(RegValue *regs, size_t reg_count, unsigned int slot) {
+ * cannot re-seed a new alias chain.
+ *
+ * Task 107: when `log` is non-NULL (the SA_OP_RELEASE path) each register's
+ * pre-clear state is recorded so the clear can be undone at the next label.
+ * Blocks are emitted in linear instruction order, so a release in an early
+ * return block would otherwise clear the flag globally and suppress the
+ * free on every later path reaching the same allocation (leak). The
+ * sa_mem_free path passes log == NULL and keeps the Task 104 behaviour. */
+static void undo_record_clear(MallocUndoLog *log, const RegValue *regs, unsigned int slot) {
+    if (log == NULL || log->entries == NULL || log->count >= log->cap) return;
+    for (size_t k = 0; k < log->count; k++) {
+        if (log->entries[k].slot == slot) return; /* first clear of this slot in the segment wins */
+    }
+    log->entries[log->count].slot = slot;
+    log->entries[log->count].is_malloc = regs[slot].is_malloc;
+    log->entries[log->count].prov_root = regs[slot].prov_root;
+    log->count++;
+}
+
+static void clear_malloc_group_ex(RegValue *regs, size_t reg_count, unsigned int slot, MallocUndoLog *log) {
     if (slot >= reg_count) return;
     unsigned int root = regs[slot].prov_root;
+    undo_record_clear(log, regs, slot);
     regs[slot].is_malloc = 0;
     regs[slot].prov_root = UINT_MAX;
     if (root == UINT_MAX) return;
     for (size_t i = 0; i < reg_count; i++) {
         if (regs[i].prov_root == root) {
+            undo_record_clear(log, regs, i);
             regs[i].is_malloc = 0;
             regs[i].prov_root = UINT_MAX;
         }
     }
+}
+
+static void clear_malloc_group(RegValue *regs, size_t reg_count, unsigned int slot) {
+    clear_malloc_group_ex(regs, reg_count, slot, NULL);
+}
+
+/* Task 107: restore all malloc-group flags cleared by SA_OP_RELEASE since
+ * the previous label, then reset the log for the next segment. */
+static void undo_release_clears(EmitCtx *e, RegValue *regs, size_t reg_count) {
+    MallocUndoLog *log = &e->release_undo;
+    for (size_t k = 0; k < log->count; k++) {
+        unsigned int slot = log->entries[k].slot;
+        if (slot < reg_count) {
+            regs[slot].is_malloc = log->entries[k].is_malloc;
+            regs[slot].prov_root = log->entries[k].prov_root;
+        }
+    }
+    log->count = 0;
 }
 
 static int fallible_value_ptr(EmitCtx *e, RegValue *reg, LLVMValueRef *out, SaType *out_ty) {
@@ -1722,6 +1770,13 @@ static int emit_function_body(EmitCtx *e, const SaFunction *f) {
     RegValue *regs = (RegValue *)calloc(reg_count, sizeof(RegValue));
     LabelEntry *labels = (LabelEntry *)calloc(f->instruction_count + 1, sizeof(LabelEntry));
     if (regs == NULL || labels == NULL) { free(regs); free(labels); return fail_body(e, f, NULL, 0, "alloc frame failed"); }
+    /* Task 107: per-function undo log for release-driven clears. The buffer
+     * is reused across functions; at most reg_count distinct slots can be
+     * pending between two labels (see undo_record_clear). */
+    free(e->release_undo.entries);
+    e->release_undo.entries = (MallocClearUndo *)calloc(reg_count, sizeof(MallocClearUndo));
+    e->release_undo.cap = reg_count;
+    e->release_undo.count = 0;
     size_t label_count = 0;
     for (size_t i = 0; i < reg_count; i++) { regs[i].indirect_sig_index = UINT_MAX; regs[i].prov_root = UINT_MAX; }
 
@@ -1839,6 +1894,11 @@ static int emit_function_body(EmitCtx *e, const SaFunction *f) {
         debug_set_location(e, debug_scope, f, i);
         switch (in->op) {
             case SA_OP_LABEL: {
+                /* Task 107: a release emitted in a previous (linear-order)
+                 * block must not suppress this path's release of the same
+                 * allocation. Restore the flags cleared since the last
+                 * label before emitting anything in this block. */
+                undo_release_clears(e, regs, reg_count);
                 LabelEntry *le = label_entry(labels, label_count, in->label);
                 if (le == NULL) { free(regs); free(labels); return 1; }
                 LLVMBasicBlockRef bb = le->block;
@@ -2419,10 +2479,14 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                             if (operand_value(e, &in->operand0, regs, reg_count, &v0, &t0)) { free(regs); free(labels); return 1; }
                             v0 = coerce(e, v0, t0, SA_T_PTR);
                             LLVMBuildCall2(e->builder, LLVMGlobalGetValueType(e->free_fn), e->free_fn, &v0, 1, "");
-                            /* Task 104: the pointer is now freed; clear the whole
-                             * provenance group so a later `!alias` cannot free it
-                             * again. */
-                            clear_malloc_group(regs, reg_count, in->operand0.reg);
+                            /* Task 104 + 107: clear the provenance group so a
+                             * later `!alias` in this same segment cannot free
+                             * it again. Unlike the sa_mem_free path, this
+                             * clear is logged and undone at the next label:
+                             * blocks are emitted in linear order, so an early
+                             * return's release would otherwise make every
+                             * later path's release a silent no-op (leak). */
+                            clear_malloc_group_ex(regs, reg_count, in->operand0.reg, &e->release_undo);
                         }
                     }
                 }

@@ -1,0 +1,57 @@
+// Task 107 minimal reproducer: a heap allocation released on two paths.
+// `release_once` allocates x, makes it live (store+load), then an
+// early-return branch frees it and a later normal path frees it again.
+// The LLVM backend emits basic blocks in linear instruction order;
+// clear_malloc_group (Task 104) clears x's is_malloc flow-insensitively, so
+// the early block's release suppresses the normal block's release on every
+// later call (leak). The store/load keeps LLVM from DCE-ing the malloc/free
+// pair at -O0.
+//
+// main calls release_once 1,000,000 times: exactly one call takes the early
+// path and 999,999 take the normal path. Expected free count: 1,000,000.
+// Pre-fix: 1 free. Post-fix: 1,000,000 frees. A double free on any path
+// aborts the process (SIGABRT) -- the reverse red line.
+
+@release_once(flag: i64) -> i32:
+L_ENTRY:
+    x = alloc 8
+    store x+0, flag as i64
+    cond = ne flag, 0
+    br cond -> L_EARLY, L_NORMAL
+L_EARLY:
+    v1 = load x+0 as i64
+    !x
+    r1 = trunc v1 as i32
+    return r1
+L_NORMAL:
+    v2 = load x+0 as i64
+    !x
+    r2 = trunc v2 as i32
+    return r2
+
+@main() -> i32:
+L_ENTRY:
+    // one early-path call (flag = 1)
+    a = call @release_once(1)
+    !a
+    // 999,999 normal-path calls (flag = 0)
+    slot = stack_alloc 8
+    store slot+0, 0 as u64
+    jmp L_HEAD
+L_HEAD:
+    i = load slot+0 as u64
+    done = uge i, 999999
+    br done -> L_FIN, L_BODY
+L_BODY:
+    r = call @release_once(0)
+    !r
+    i2 = add i, 1
+    store slot+0, i2 as u64
+    !i2
+    !i
+    !done
+    jmp L_HEAD
+L_FIN:
+    !i
+    !done
+    return 0
