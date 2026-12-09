@@ -51,6 +51,14 @@ pub fn targetSaStdSyncPath(b: *std.Build, target: std.Build.ResolvedTarget) []co
     return b.fmt("artifacts/sa_std/{s}-{s}{s}/{s}", .{ @tagName(target.result.cpu.arch), @tagName(target.result.os.tag), abi_suffix, archive_name });
 }
 
+/// Destination of the in-tree asm-route std archive copy: the archive the
+/// asm driver links by default (see src/cli/build_asm_link.zig). It is
+/// generated from this tree (scripts/prep_asm_std_archive.py), never
+/// committed — same gitignored-artifact status as libsa_std.a.
+pub fn targetSaStdAsmArchivePath() []const u8 {
+    return "artifacts/sa_std/libsa_std_asm.a";
+}
+
 pub fn targetSaStdRoot(os_tag: std.Target.Os.Tag) []const u8 {
     return switch (os_tag) {
         .windows => "src/runtime/sa_std_windows.zig",

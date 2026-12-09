@@ -134,3 +134,8 @@ cxu.code-workspace
 seg91-scratch/
 seg94-scratch/
 seg96-scratch/
+
+# asm-route std archive staging dir (scripts/prep_asm_std_archive.py
+# --out); generated on every , never committed. The baked
+# copy artifacts/sa_std/libsa_std_asm.a is already covered by *.a.
+/artifacts/sa_std_asm/

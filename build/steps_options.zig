@@ -5,6 +5,7 @@ const shortHeadCommit = @import("version.zig").shortHeadCommit;
 const composeVersion = @import("version.zig").composeVersion;
 const pathFromRoot = @import("paths.zig").pathFromRoot;
 const targetSaStdArchivePath = @import("paths.zig").targetSaStdArchivePath;
+const targetSaStdAsmArchivePath = @import("paths.zig").targetSaStdAsmArchivePath;
 const targetSaStdRoot = @import("paths.zig").targetSaStdRoot;
 const defaultLlvmIncludeDir = @import("llvm.zig").defaultLlvmIncludeDir;
 const defaultLlvmLibDir = @import("llvm.zig").defaultLlvmLibDir;
@@ -103,6 +104,7 @@ pub fn buildOptions(ctx: *BuildCtx) void {
     ctx.sa_std_root = sa_std_root;
     validateLlvmConfig(b, target.result.os.tag, enable_llvm, llvm_include_dir, llvm_lib_dir, llvm_lib_name);
     build_options.addOption([]const u8, "sa_std_archive_path", pathFromRoot(b, sa_std_archive_rel));
+    build_options.addOption([]const u8, "sa_std_asm_archive_path", pathFromRoot(b, targetSaStdAsmArchivePath()));
     build_options.addOption(bool, "llvm_enabled", enable_llvm);
     build_options.addOption([]const u8, "repo_root", repo_root);
     build_options.addOption([]const u8, "version", version);

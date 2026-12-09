@@ -1,5 +1,6 @@
 const std = @import("std");
 const sio = @import("sio");
+const build_options = @import("build_options");
 const driver = @import("../driver/zigcc.zig");
 
 /// TASK 52 — the asm route's final stage (assemble + link) driver selection.
@@ -414,6 +415,36 @@ const runtime_stub =
     \\    xorl %eax, %eax
     \\    ret
     \\
+    \\// 964 (DEF-ASM-MULTIPART): the asm std archive's C runtime
+    \\// (experiments/asm_exp/sa_rtrest.c, sa_chan_select) calls
+    \\// sa_chan_recv/sa_chan_send. They were only in link_model.py's
+    \\// full RUNTIME_STUB, so pulling sa_rtrest.o for multipart left
+    \\// them undefined. Single-slot value register, verbatim from
+    \\// link_model.py: send stores the value, recv reads it back and
+    \\// reports not-closed; make/close stay in the full stub only.
+    \\.section .data
+    \\.align 8
+    \\__sa_chan_value: .quad 0
+    \\.text
+    \\.global sa_chan_send
+    \\sa_chan_send:
+    \\    # rdi=handle, rsi=value
+    \\    movq %rsi, __sa_chan_value(%rip)
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global sa_chan_recv
+    \\sa_chan_recv:
+    \\    # rdi=handle, rsi=out_value, rdx=out_closed
+    \\    movq __sa_chan_value(%rip), %rax
+    \\    cmpq $0, %rsi
+    \\    je 1f
+    \\    movq %rax, (%rsi)
+    \\1:  cmpq $0, %rdx
+    \\    je 2f
+    \\    movq $0, (%rdx)
+    \\2:  xorl %eax, %eax
+    \\    ret
+    \\
     \\.section .note.GNU-stack,"",@progbits
     \\
 ;
@@ -459,6 +490,23 @@ fn envOr(allocator: std.mem.Allocator, key: []const u8, fallback: []const u8) []
         allocator.free(p);
     } else |_| {}
     return allocator.dupe(u8, fallback) catch fallback;
+}
+
+/// The asm route's std archive (libsa_std_asm.a): SA_ASM_STD_ARCHIVE
+/// wins; otherwise the archive `zig build` installs next to libsa_std.a
+/// (build option sa_std_asm_archive_path), when that file exists. When
+/// neither is present the link proceeds exactly as before (no archive),
+/// so programs that only need the embedded runtime stub are unaffected.
+/// Callers own the returned slice when non-empty.
+fn asmStdArchive(allocator: std.mem.Allocator) []const u8 {
+    if (sio.getEnvVarOwned(allocator, "SA_ASM_STD_ARCHIVE")) |p| {
+        if (p.len > 0) return p;
+        allocator.free(p);
+    } else |_| {}
+    const baked = build_options.sa_std_asm_archive_path;
+    if (baked.len == 0) return "";
+    sio.cwd().access(baked, .{}) catch return "";
+    return allocator.dupe(u8, baked) catch "";
 }
 
 fn libgccPath(allocator: std.mem.Allocator) ?[]const u8 {
@@ -591,7 +639,7 @@ fn linkSystem(
     try argv.append(entry_o);
     try argv.append(runtime_o);
     try argv.append(asm_o);
-    const archive = envOr(allocator, "SA_ASM_STD_ARCHIVE", "");
+    const archive = asmStdArchive(allocator);
     if (archive.len > 0) try argv.append(archive);
     try argv.append("-lc");
     if (libgccPath(allocator)) |libgcc| try argv.append(libgcc);
@@ -616,7 +664,7 @@ fn linkZigcc(
 ) !bool {
     var extra = std.array_list.Managed([]const u8).init(allocator);
     defer extra.deinit();
-    const archive = envOr(allocator, "SA_ASM_STD_ARCHIVE", "");
+    const archive = asmStdArchive(allocator);
     if (archive.len > 0) try extra.append(archive);
 
     // One zig cc invocation assembles all three .s inputs and links them.
@@ -663,7 +711,7 @@ fn linkLld(
     try inputs.append(asm_o);
     try inputs.append(entry_o);
     try inputs.append(runtime_o);
-    const archive = envOr(allocator, "SA_ASM_STD_ARCHIVE", "");
+    const archive = asmStdArchive(allocator);
     if (archive.len > 0) try inputs.append(archive);
 
     var argv = try driver.argvForLldExe(allocator, inputs.items, out_path);
@@ -757,4 +805,12 @@ test "zigcc stub inputs carry a trailing .s; system names stay unchanged" {
     try std.testing.expectEqualStrings("./entry_stub.s.prog.exe.s", zig_entry);
     const zig_runtime = try zigccStubPath(a, "prog.exe", "sa_std_runtime.s");
     try std.testing.expectEqualStrings("./sa_std_runtime.s.prog.exe.s", zig_runtime);
+}
+
+test "embedded runtime stub provides sa_chan_recv/send for the multipart archive" {
+    // 964: sa_rtrest.o (sa_chan_select) needs both; without them the
+    // archive link fails after multipart itself resolves.
+    try std.testing.expect(std.mem.indexOf(u8, runtime_stub, ".global sa_chan_recv") != null);
+    try std.testing.expect(std.mem.indexOf(u8, runtime_stub, ".global sa_chan_send") != null);
+    try std.testing.expect(std.mem.indexOf(u8, runtime_stub, "__sa_chan_value") != null);
 }

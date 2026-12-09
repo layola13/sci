@@ -12,6 +12,7 @@ const steps_std = @import("build/steps_std.zig");
 const steps_windows = @import("build/steps_windows.zig");
 const steps_net = @import("build/steps_net.zig");
 const steps_aggregate = @import("build/steps_aggregate.zig");
+const steps_asmstd = @import("build/steps_asmstd.zig");
 const steps_demos = @import("build/steps_demos.zig");
 const steps_bench = @import("build/steps_bench.zig");
 const steps_fnsize = @import("build/steps_fnsize.zig");
@@ -27,6 +28,7 @@ pub fn build(b: *std.Build) void {
     steps_sastd.buildSaStd(&ctx);
     steps_smoke.buildSmokeTests(&ctx);
     steps_cli.buildCli(&ctx);
+    steps_asmstd.buildAsmStdArchive(&ctx);
     steps_matrix.buildMatrixTests(&ctx);
     steps_cli_smoke.buildCliSmokeTests(&ctx);
     steps_std.buildStdTests(&ctx);
