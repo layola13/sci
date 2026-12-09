@@ -50,6 +50,11 @@ pub const VerifyBodyCtx = struct {
     gas_steps: u64,
     has_unbounded_loop: bool,
     last_seen_label: ?u32,
+    /// ROUTE-B (S4 trap 1014): index of the `.func_decl` (or equivalent)
+    /// that started the function currently being verified. Used only by
+    /// trailingLoopExitUnreachable to bound its analysis to the current
+    /// function; 0 until the first declaration is seen.
+    current_function_start: usize,
     deferred_exit_leak: ?trap.TrapReport,
     allocator: std.mem.Allocator,
     instructions: []const inst.Instruction,

@@ -125,6 +125,7 @@ pub fn verifyBody(
         .gas_steps = 0,
         .has_unbounded_loop = false,
         .last_seen_label = null,
+        .current_function_start = 0,
         // TRAP-PRECEDENCE: an exit leak is the LAST event of its function
         // in execution order (its return). A trap raised anywhere the
         // program reaches before that return must win over it, even when
@@ -202,7 +203,17 @@ pub fn verifyBody(
     }
 
     if (vb.body_seen and !vb.terminated) {
-        return trapReport(.fallthrough_forbidden, instructions[instructions.len - 1], vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "function body ended without a terminator", "end the last block with jmp, br, br_null, or return");
+        // ROUTE-B (S4 trap 1014): a trailing `while true` with no `break`
+        // lowers to an empty, provably unreachable exit-label block; the
+        // checker accepts the source, so the verifier must accept the
+        // same shape instead of trapping here. Any other shape still
+        // traps; the function is then treated as terminated so the
+        // exit-leak check below runs as it would for a return-ended
+        // function.
+        if (!trailingLoopExitUnreachable(&vb, instructions.len - 1)) {
+            return trapReport(.fallthrough_forbidden, instructions[instructions.len - 1], vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "function body ended without a terminator", "end the last block with jmp, br, br_null, or return");
+        }
+        vb.terminated = true;
     }
 
     const current_is_bodyless_extern = vb.current_sig != null and vb.current_sig.?.kind == .external and !vb.body_seen;
@@ -245,13 +256,208 @@ pub fn verifyBody(
     } };
 }
 
+// ROUTE-B (S4 trap 1014, Muse DM 42568): the SLA frontend lowers a
+// trailing `while true` with no `break` to a loop whose exit label is the
+// function's last block and is empty:
+//
+//   L_WHILE_HEAD: tmp = 1; br tmp -> BODY, COND_FALSE
+//   ...
+//   L_WHILE_COND_FALSE: !tmp; jmp L_WHILE_EXIT
+//   L_WHILE_EXIT:            <- end of function, no terminator
+//
+// The checker accepts the source because the loop provably never exits
+// normally; the verifier must accept the same shape instead of trapping
+// FallthroughForbidden. Suppression is deliberately narrow: the trailing
+// block must be empty (a lone label) AND provably unreachable, proven by
+// a constant-aware reachability fixpoint over the function's blocks. A
+// `br` on a register assigned a nonzero integer literal in its own block
+// never takes its false edge; a `br` on literal zero never takes its
+// true edge; anything unknown keeps both edges live. Any doubt — an
+// unresolvable label, a non-empty trailing block, a non-literal
+// condition — returns false and the trap stands. This runs only on the
+// fallthrough-error path, never on the hot path.
+const TrailingBlock = struct {
+    label: ?u32,
+    start: usize,
+    end: usize,
+};
+
+const TrailingCond = enum { zero, nonzero };
+
+fn trailingLoopExitUnreachable(vb: *VerifyBodyCtx, fn_end: usize) bool {
+    const instructions = vb.instructions;
+    if (vb.current_function_start >= instructions.len) return false;
+    if (!isDecl(instructions[vb.current_function_start].kind)) return false;
+    const start = vb.current_function_start + 1;
+    if (fn_end < start or fn_end >= instructions.len) return false;
+    // The trailing block must be a lone label: an empty block.
+    if (instructions[fn_end].kind != .label) return false;
+    const exit_label = instructions[fn_end].operands[1].label;
+
+    // Split the function into blocks. A block starts at the function
+    // entry and at every label.
+    var blocks = std.array_list.Managed(TrailingBlock).init(vb.allocator);
+    defer blocks.deinit();
+    var cur: TrailingBlock = .{ .label = null, .start = start, .end = start };
+    var i: usize = start;
+    while (i <= fn_end) : (i += 1) {
+        const item = instructions[i];
+        if (item.kind == .label) {
+            if (i != start) {
+                cur.end = i - 1;
+                blocks.append(cur) catch return false;
+                cur = .{ .label = item.operands[1].label, .start = i, .end = i };
+            } else {
+                cur.label = item.operands[1].label;
+            }
+        }
+        cur.end = i;
+    }
+    blocks.append(cur) catch return false;
+    if (blocks.items.len < 2) return false;
+    const last = blocks.items[blocks.items.len - 1];
+    if (last.start != last.end) return false; // trailing block not empty
+    if (last.label == null or last.label.? != exit_label) return false;
+
+    // label -> block index.
+    var by_label = std.AutoHashMap(u32, usize).init(vb.allocator);
+    defer by_label.deinit();
+    for (blocks.items, 0..) |b, idx| {
+        if (b.label) |lab| {
+            by_label.put(lab, idx) catch return false;
+        }
+    }
+
+    // Constant-aware reachability fixpoint. `reachable[0]` is the entry
+    // block; a round that marks no new block ends the fixpoint. The cap
+    // (blocks + 1 rounds) is defensive: reachability over N blocks
+    // converges within N rounds, and exceeding it returns false so the
+    // trap stands.
+    var reachable = vb.allocator.alloc(bool, blocks.items.len) catch return false;
+    defer vb.allocator.free(reachable);
+    @memset(reachable, false);
+    reachable[0] = true;
+    var rounds: usize = 0;
+    while (true) {
+        var changed = false;
+        rounds += 1;
+        if (rounds > blocks.items.len + 1) return false;
+        for (blocks.items, 0..) |_, idx| {
+            if (!reachable[idx]) continue;
+            if (!markTrailingSuccessors(instructions, blocks.items, idx, &by_label, reachable, &changed)) return false;
+        }
+        if (!changed) break;
+    }
+    return !reachable[blocks.items.len - 1];
+}
+
+// The `br` condition's known value at the block's terminator, from
+// integer-literal assignments in the same block only. Cross-block
+// constants are not tracked: the `while true` pattern materializes its
+// literal in the loop-head block, so same-block tracking is enough, and
+// anything else stays unknown (both edges live).
+fn trailingBrCond(instructions: []const inst.Instruction, b: TrailingBlock) ?TrailingCond {
+    const term = instructions[b.end];
+    if (term.kind != .br) return null;
+    if (term.operands[0] != .reg) return null;
+    const cond = term.operands[0].reg;
+    var val: ?TrailingCond = null;
+    var i: usize = b.start;
+    while (i < b.end) : (i += 1) {
+        const item = instructions[i];
+        if (item.kind == .label) continue;
+        // Any write to the condition register other than a literal
+        // assignment clears the known value; clearing is always safe
+        // (it only keeps an edge live).
+        if (item.operands[0] == .reg and item.operands[0].reg == cond) {
+            if (item.kind == .assign) {
+                val = switch (item.operands[1]) {
+                    .imm_i64 => |v| if (v == 0) TrailingCond.zero else TrailingCond.nonzero,
+                    .imm_int => |v| if (v == 0) TrailingCond.zero else TrailingCond.nonzero,
+                    .imm_u64 => |v| if (v == 0) TrailingCond.zero else TrailingCond.nonzero,
+                    else => null,
+                };
+            } else {
+                val = null;
+            }
+        }
+    }
+    return val;
+}
+
+fn markTrailingReachable(by_label: *const std.AutoHashMap(u32, usize), label: u32, reachable: []bool, changed: *bool) bool {
+    const t = by_label.get(label) orelse return false;
+    if (!reachable[t]) {
+        reachable[t] = true;
+        changed.* = true;
+    }
+    return true;
+}
+
+fn markTrailingSuccessors(
+    instructions: []const inst.Instruction,
+    blocks: []const TrailingBlock,
+    idx: usize,
+    by_label: *const std.AutoHashMap(u32, usize),
+    reachable: []bool,
+    changed: *bool,
+) bool {
+    const b = blocks[idx];
+    const term = instructions[b.end];
+    switch (term.kind) {
+        .jmp => {
+            if (term.operands[1] != .label) return false;
+            return markTrailingReachable(by_label, term.operands[1].label, reachable, changed);
+        },
+        .br => {
+            if (term.operands[1] != .label or term.operands[3] != .label) return false;
+            const cond = trailingBrCond(instructions, b);
+            if (cond == null or cond.? == .nonzero) {
+                if (!markTrailingReachable(by_label, term.operands[1].label, reachable, changed)) return false;
+            }
+            if (cond == null or cond.? == .zero) {
+                if (!markTrailingReachable(by_label, term.operands[3].label, reachable, changed)) return false;
+            }
+            return true;
+        },
+        .br_null => {
+            // Null-ness of a pointer is never a known constant here;
+            // both targets stay live.
+            if (term.operands[1] != .label or term.operands[3] != .label) return false;
+            if (!markTrailingReachable(by_label, term.operands[1].label, reachable, changed)) return false;
+            return markTrailingReachable(by_label, term.operands[3].label, reachable, changed);
+        },
+        .return_, .panic, .panic_msg => return true,
+        else => {
+            // An unterminated block falls through to the next block in
+            // layout order, matching the verifier's own model. Only
+            // the trailing block may legitimately be unterminated.
+            if (idx + 1 < blocks.len) {
+                if (!reachable[idx + 1]) {
+                    reachable[idx + 1] = true;
+                    changed.* = true;
+                }
+            }
+            return true;
+        },
+    }
+}
+
 fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usize) !?VerifyBodyResult {
     var item = raw_item;
     const classified = vb.classified_lines[inst_idx];
 
     if (isDecl(item.kind)) {
         if (vb.body_seen and !vb.terminated and vb.current_function_text != null) {
-            return trapReport(.fallthrough_forbidden, item, vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "basic blocks must end with jmp, br, br_null, or return", "insert an explicit terminator before the next declaration");
+            // ROUTE-B (S4 trap 1014): see trailingLoopExitUnreachable.
+            // `inst_idx -| 1` is the just-finished function's last
+            // instruction; saturating subtraction guards inst_idx == 0,
+            // where body_seen cannot be set and the helper returns
+            // false on its range check anyway.
+            if (!trailingLoopExitUnreachable(vb, inst_idx -| 1)) {
+                return trapReport(.fallthrough_forbidden, item, vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "basic blocks must end with jmp, br, br_null, or return", "insert an explicit terminator before the next declaration");
+            }
+            vb.terminated = true;
         }
 
         // HOST-VERIFIER-SCOPE: check the just-finished function's
@@ -278,6 +484,7 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, raw_item: inst.Instruction, inst_idx: usiz
 
         vb.current_function_text = item.raw_text;
         vb.current_is_ffi_wrapper = item.kind == .ffi_wrapper_decl;
+        vb.current_function_start = inst_idx;
         vb.last_seen_label = null;
         vb.terminated = false;
         vb.fatal_terminated = false;
