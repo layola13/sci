@@ -1,0 +1,52 @@
+@import "sa_std/io/print.sai"
+@import "sa_std/http/request/multipart.sai"
+
+// minim-964: the smallest program that needs sa_std_multipart_parse.
+// One fixed single-part body, parse it, require exactly one part.
+// LLVM route links (libsa_std.a); asm route failed to link before the
+// 964 fix (undefined sa_std_multipart_parse, no archive in the link set).
+// Fail blocks mirror demos/rosetta/964_multipart_checksum/main.sa: each
+// consumes its own checked register, so the verifier sees agreeing states.
+
+@const BODY = utf8:"--X\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n--X--\r\n"
+@const CT = utf8:"multipart/form-data; boundary=Y"
+@const RESULT_OK = utf8:"ok\n"
+@const RESULT_ERR = utf8:"error\n"
+
+#def BODY_LEN = 59
+#def CT_LEN = 31
+
+@main() -> i32:
+L_ENTRY:
+    h = stack_alloc 8
+    store h+0, 0 as u64
+    ho = ptr_add h, 0
+    st = call @sa_std_multipart_parse(&BODY, BODY_LEN, &CT, CT_LEN, &ho)
+    !ho
+    bad = ne st, 0
+    !st
+    br bad -> L_FAIL_bad, L_1
+
+L_1:
+    !bad
+    hv = load h+0 as u64
+    cnt = call @sa_std_multipart_count(hv)
+    !hv
+    okc = eq cnt, 1
+    !cnt
+    br okc -> L_OK, L_FAIL_okc
+
+L_OK:
+    !okc
+    call @sa_print_bytes(&RESULT_OK, 3)
+    return 0
+
+L_FAIL_bad:
+    !bad
+    call @sa_print_bytes(&RESULT_ERR, 6)
+    return 1
+
+L_FAIL_okc:
+    !okc
+    call @sa_print_bytes(&RESULT_ERR, 6)
+    return 2

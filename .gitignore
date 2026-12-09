@@ -139,3 +139,6 @@ seg96-scratch/
 # --out); generated on every , never committed. The baked
 # copy artifacts/sa_std/libsa_std_asm.a is already covered by *.a.
 /artifacts/sa_std_asm/
+
+# 964 multipart verify matrix outputs (build logs, .run files, exes)
+/experiments/asm_exp/964-multipart-verify/out/
