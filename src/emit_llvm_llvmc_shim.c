@@ -142,6 +142,13 @@ typedef struct {
 
 typedef struct { const char *name; LLVMBasicBlockRef block; long inst_index; unsigned char is_header; long back_edge_max; unsigned char needs_rewind; LLVMValueRef sp_save_slot; LLVMBasicBlockRef rewind_block; } LabelEntry;
 typedef struct { LLVMValueRef slot; LLVMValueRef value; LLVMValueRef fallible_slot; SaType ty; unsigned char fallible; unsigned char initialized; unsigned int indirect_sig_index; unsigned char is_malloc; unsigned int prov_root; } RegValue;
+/* N3 (eval fix C): undo log for path-local release clearing. A free
+ * emitted by SA_OP_RELEASE records the cleared group here; reaching
+ * the next label restores it, so a release on an early-return path
+ * no longer suppresses the free on sibling paths (append_i64's
+ * `!digs` shape). Frees via explicit sa_mem_free CALLs stay
+ * permanent (Task 104 Arc semantics unchanged). */
+typedef struct { unsigned int reg; unsigned char is_malloc; unsigned int prov_root; } MallocUndo;
 /* prov_root (task 104): slot of the allocation this register's pointer
  * derives from (UINT_MAX = none). Registers holding the same heap pointer
  * (aliases via assign / pointer add / bitcast) share one root, so freeing
@@ -200,6 +207,9 @@ typedef struct {
     LLVMMetadataRef di_ptr_type;
     char body_error[256];
     const char *target_triple;
+    MallocUndo *malloc_undo;
+    size_t malloc_undo_count;
+    size_t malloc_undo_cap;
 } EmitCtx;
 
 static int set_error(char **out_error, const char *message) {
@@ -1240,18 +1250,87 @@ static int reg_store(EmitCtx *e, RegValue *regs, size_t reg_count, unsigned int 
  * Arc drop calls sa_mem_free(tmp_22) and the scope end then releases `a`,
  * where tmp_22 aliases a). prov_root is reset as well so the freed pointer
  * cannot re-seed a new alias chain. */
-static void clear_malloc_group(RegValue *regs, size_t reg_count, unsigned int slot) {
+static void malloc_undo_push(EmitCtx *e, RegValue *regs, unsigned int reg) {
+    if (e->malloc_undo_count == e->malloc_undo_cap) {
+        size_t ncap = e->malloc_undo_cap != 0 ? e->malloc_undo_cap * 2 : 64;
+        MallocUndo *np = (MallocUndo *)realloc(e->malloc_undo, ncap * sizeof(MallocUndo));
+        if (np == NULL) return; /* OOM: fall back to permanent clearing (leak, never crash) */
+        e->malloc_undo = np;
+        e->malloc_undo_cap = ncap;
+    }
+    e->malloc_undo[e->malloc_undo_count].reg = reg;
+    e->malloc_undo[e->malloc_undo_count].is_malloc = regs[reg].is_malloc;
+    e->malloc_undo[e->malloc_undo_count].prov_root = regs[reg].prov_root;
+    e->malloc_undo_count++;
+}
+
+static void malloc_undo_restore(EmitCtx *e, RegValue *regs, size_t reg_count) {
+    while (e->malloc_undo_count > 0) {
+        e->malloc_undo_count--;
+        unsigned int r = e->malloc_undo[e->malloc_undo_count].reg;
+        if (r < reg_count) {
+            regs[r].is_malloc = e->malloc_undo[e->malloc_undo_count].is_malloc;
+            regs[r].prov_root = e->malloc_undo[e->malloc_undo_count].prov_root;
+        }
+    }
+}
+
+/* Eval fix C + B: SA_OP_RELEASE-triggered clearing is path-local
+ * (permanent=0, undone at the next label); explicit sa_mem_free /
+ * sa_free CALL clearing stays permanent (permanent=1). */
+static void clear_malloc_group(RegValue *regs, size_t reg_count, unsigned int slot, EmitCtx *e, int permanent) {
     if (slot >= reg_count) return;
     unsigned int root = regs[slot].prov_root;
+    if (!permanent && (regs[slot].is_malloc || regs[slot].prov_root != UINT_MAX)) malloc_undo_push(e, regs, slot);
     regs[slot].is_malloc = 0;
     regs[slot].prov_root = UINT_MAX;
     if (root == UINT_MAX) return;
     for (size_t i = 0; i < reg_count; i++) {
         if (regs[i].prov_root == root) {
+            if (!permanent && (regs[i].is_malloc || regs[i].prov_root != UINT_MAX)) malloc_undo_push(e, regs, i);
             regs[i].is_malloc = 0;
             regs[i].prov_root = UINT_MAX;
         }
     }
+}
+
+static int callee_returns_owned_shell(EmitCtx *e, const SaFunction *callee, int depth);
+
+/* Does `reg` in f trace (through assigns / owned-shell calls) to an
+ * SA_OP_ALLOC? Conservative: unknown shapes return 0. */
+static int reg_traces_to_alloc(EmitCtx *e, const SaFunction *f, unsigned int reg, int depth) {
+    if (depth > 32) return 0;
+    for (size_t i = 0; i < f->instruction_count; i++) {
+        const SaInstruction *in = &f->instructions[i];
+        if (in->op == SA_OP_ALLOC && in->dst == reg) return 1;
+        if (in->op == SA_OP_ASSIGN && in->dst == reg && in->operand0.kind == SA_OPER_REG) {
+            if (reg_traces_to_alloc(e, f, in->operand0.reg, depth + 1)) return 1;
+        }
+        if (in->op == SA_OP_CALL && in->has_dst && in->dst == reg && in->callee != NULL) {
+            const SaFunction *inner = function_by_name(e, in->callee);
+            if (inner != NULL && inner != f && callee_returns_owned_shell(e, inner, depth + 1)) return 1;
+        }
+    }
+    return 0;
+}
+
+/* Eval fix B: the callee returns a heap shell it allocated (every
+ * RET operand traces to an alloc). Callers' `!dst` releases then
+ * emit a real free instead of the provenance-gated no-op that
+ * leaked tuple/struct shells once per call. */
+static int callee_returns_owned_shell(EmitCtx *e, const SaFunction *callee, int depth) {
+    if (callee == NULL || callee->ret_ty != SA_T_PTR || callee->return_fallible) return 0;
+    if (depth > 8) return 0;
+    int saw_ret = 0;
+    for (size_t i = 0; i < callee->instruction_count; i++) {
+        const SaInstruction *in = &callee->instructions[i];
+        if (in->op == SA_OP_RET) {
+            saw_ret = 1;
+            if (in->operand0.kind != SA_OPER_REG) return 0;
+            if (!reg_traces_to_alloc(e, callee, in->operand0.reg, depth)) return 0;
+        }
+    }
+    return saw_ret;
 }
 
 static int fallible_value_ptr(EmitCtx *e, RegValue *reg, LLVMValueRef *out, SaType *out_ty) {
@@ -1719,6 +1798,7 @@ static int emit_function_body(EmitCtx *e, const SaFunction *f) {
     LLVMMetadataRef debug_scope = debug_subprogram(e, fn, f);
     size_t reg_count = function_reg_count(f);
     if (reg_count < 1) reg_count = 1;
+    e->malloc_undo_count = 0;
     RegValue *regs = (RegValue *)calloc(reg_count, sizeof(RegValue));
     LabelEntry *labels = (LabelEntry *)calloc(f->instruction_count + 1, sizeof(LabelEntry));
     if (regs == NULL || labels == NULL) { free(regs); free(labels); return fail_body(e, f, NULL, 0, "alloc frame failed"); }
@@ -1839,6 +1919,8 @@ static int emit_function_body(EmitCtx *e, const SaFunction *f) {
         debug_set_location(e, debug_scope, f, i);
         switch (in->op) {
             case SA_OP_LABEL: {
+                /* N3: label boundary ends path-local release effects. */
+                malloc_undo_restore(e, regs, reg_count);
                 LabelEntry *le = label_entry(labels, label_count, in->label);
                 if (le == NULL) { free(regs); free(labels); return 1; }
                 LLVMBasicBlockRef bb = le->block;
@@ -1862,7 +1944,24 @@ static int emit_function_body(EmitCtx *e, const SaFunction *f) {
                 if (operand_value(e, &in->operand0, regs, reg_count, &v0, &t0)) { free(regs); free(labels); return 1; }
                 v0 = coerce(e, v0, t0, SA_T_I64);
                 v0 = coerce_to_size(e, v0, "alloc_size");
-if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobalGetValueType(e->malloc_fn), e->malloc_fn, &v0, 1, "malloced"), SA_T_PTR, 0, UINT_MAX)) { free(regs); free(labels); return 1; }
+LLVMValueRef allocv = LLVMBuildCall2(e->builder, LLVMGlobalGetValueType(e->malloc_fn), e->malloc_fn, &v0, 1, "malloced");
+                /* SCI-05: a failed malloc(0) must never reach reg_store
+                 * as a usable pointer -- storing through NULL would be
+                 * an absolute-address write. Trap via panic_msg. */
+                {
+                    LLVMValueRef alloc_null = LLVMBuildICmp(e->builder, LLVMIntEQ, allocv, LLVMConstPointerNull(e->ptr_ty), "alloc_null");
+                    LLVMBasicBlockRef alloc_ok_bb = LLVMAppendBasicBlockInContext(e->ctx, fn, "alloc_ok");
+                    LLVMBasicBlockRef alloc_trap_bb = LLVMAppendBasicBlockInContext(e->ctx, fn, "alloc_trap");
+                    LLVMBuildCondBr(e->builder, alloc_null, alloc_trap_bb, alloc_ok_bb);
+                    LLVMPositionBuilderAtEnd(e->builder, alloc_trap_bb);
+                    LLVMValueRef alloc_panic_fn = LLVMGetNamedFunction(e->module, "panic_msg");
+                    if (alloc_panic_fn == NULL) { free(regs); free(labels); return 1; }
+                    LLVMValueRef alloc_panic_args[3] = { LLVMConstInt(e->i32_ty, 1707, 0), LLVMConstNull(e->ptr_ty), LLVMConstInt(e->i64_ty, 0, 0) };
+                    LLVMBuildCall2(e->builder, LLVMGlobalGetValueType(alloc_panic_fn), alloc_panic_fn, alloc_panic_args, 3, "");
+                    LLVMBuildUnreachable(e->builder);
+                    LLVMPositionBuilderAtEnd(e->builder, alloc_ok_bb);
+                }
+                if (reg_store(e, regs, reg_count, in->dst, allocv, SA_T_PTR, 0, UINT_MAX)) { free(regs); free(labels); return 1; }
                 regs[in->dst].is_malloc = 1;
                 regs[in->dst].prov_root = in->dst;
                 break;
@@ -2216,6 +2315,13 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                     if (reg_store(e, regs, reg_count, in->dst, resultv, in->ty, in->return_fallible, UINT_MAX)) { free(args); free(regs); free(labels); return 1; }
                     regs[in->dst].is_malloc = (in->ty == SA_T_PTR) ? in->is_malloc : 0;
                     if (in->ty == SA_T_PTR && in->is_malloc) regs[in->dst].prov_root = in->dst;
+                    /* Eval fix B: seed owned-shell call results so the
+                     * caller's release actually frees (see
+                     * callee_returns_owned_shell). */
+                    if (!regs[in->dst].is_malloc && in->ty == SA_T_PTR && callee_returns_owned_shell(e, callee_sig, 0)) {
+                        regs[in->dst].is_malloc = 1;
+                        regs[in->dst].prov_root = in->dst;
+                    }
                 }
                 /* Task 104: a call to a free function consumes its argument's
                  * allocation. Clear the whole provenance group so a later
@@ -2223,7 +2329,7 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                  * sa_mem_free(tmp_22) then !a, where tmp_22 aliases a). */
                 if (in->callee != NULL && (strcmp(in->callee, "sa_mem_free") == 0 || strcmp(in->callee, "sa_free") == 0)) {
                     for (size_t a = 0; a < in->arg_count; a++) {
-                        if (in->args[a].kind == SA_OPER_REG && in->args[a].reg < reg_count) clear_malloc_group(regs, reg_count, in->args[a].reg);
+                        if (in->args[a].kind == SA_OPER_REG && in->args[a].reg < reg_count) clear_malloc_group(regs, reg_count, in->args[a].reg, e, 1);
                     }
                 }
                 free(args);
@@ -2422,7 +2528,7 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
                             /* Task 104: the pointer is now freed; clear the whole
                              * provenance group so a later `!alias` cannot free it
                              * again. */
-                            clear_malloc_group(regs, reg_count, in->operand0.reg);
+                            clear_malloc_group(regs, reg_count, in->operand0.reg, e, 0);
                         }
                     }
                 }
@@ -2442,6 +2548,10 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
     }
     free(regs);
     free(labels);
+    free(e->malloc_undo);
+    e->malloc_undo = NULL;
+    e->malloc_undo_cap = 0;
+    e->malloc_undo_count = 0;
     return 0;
 }
 

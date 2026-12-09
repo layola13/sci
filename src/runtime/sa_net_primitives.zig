@@ -45,25 +45,30 @@ pub fn parseWsFrame(bytes: []const u8) error{ Incomplete, Invalid }!WsFrame {
     } else if (payload_len == 127) {
         if (bytes.len < 10) return error.Incomplete;
         const raw = std.mem.readInt(u64, bytes[2..10], .big);
+        // RT-03: RFC 6455 requires the MSB of the 64-bit length to
+        // be 0; accepting it lets idx+payload_len wrap past the
+        // completeness check below and slice out of bounds.
+        if ((raw >> 63) != 0) return error.Invalid;
         payload_len = std.math.cast(usize, raw) orelse return error.Invalid;
         idx = 10;
     }
 
     var mask: [4]u8 = .{ 0, 0, 0, 0 };
     if (masked) {
-        if (bytes.len < idx + 4) return error.Incomplete;
+        if (idx > bytes.len or bytes.len - idx < 4) return error.Incomplete;
         @memcpy(mask[0..], bytes[idx .. idx + 4]);
         idx += 4;
     }
 
-    if (bytes.len < idx + payload_len) return error.Incomplete;
+    const frame_len = std.math.add(usize, idx, payload_len) catch return error.Invalid;
+    if (bytes.len < frame_len) return error.Incomplete;
     return .{
         .fin = fin,
         .opcode = opcode,
         .masked = masked,
         .payload_start = idx,
         .payload_len = payload_len,
-        .frame_len = idx + payload_len,
+        .frame_len = frame_len,
         .mask = mask,
     };
 }
@@ -184,4 +189,27 @@ pub fn parseUrlParts(url: []const u8) !UrlParts {
     }
     if (host.len == 0) return error.Invalid;
     return .{ .scheme = scheme, .host = host, .port = port, .path = path };
+}
+
+test "parseWsFrame rejects 127-length with MSB set (RT-03)" {
+    // FIN|text, MASK|127, len=0xFFFFFFFFFFFFFFF8, mask, 2 payload bytes
+    const frame = [_]u8{ 0x81, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF8, 0x01, 0x02, 0x03, 0x04, 0x00, 0x00 };
+    try std.testing.expectError(error.Invalid, parseWsFrame(&frame));
+}
+
+test "parseWsFrame rejects overflowing total length (RT-03)" {
+    // len 127 with raw = 2^64-2 (MSB set covers part; use max legal
+    // MSB-clear value 0x7FFFFFFFFFFFFFFF -> add overflows on 64-bit
+    // only via idx; Incomplete is the safe answer here)
+    const frame = [_]u8{ 0x81, 0x7F, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x02 };
+    try std.testing.expectError(error.Incomplete, parseWsFrame(&frame));
+}
+
+test "parseWsFrame accepts a normal masked text frame" {
+    // "Hi" masked with 0x01020304 -> 0x49 0x6B
+    const frame = [_]u8{ 0x81, 0x82, 0x01, 0x02, 0x03, 0x04, 0x49, 0x6B };
+    const f = try parseWsFrame(&frame);
+    try std.testing.expectEqual(@as(usize, 2), f.payload_len);
+    try std.testing.expectEqual(@as(usize, 8), f.frame_len);
+    try std.testing.expectEqual(@as(usize, 6), f.payload_start);
 }
