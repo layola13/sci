@@ -1,0 +1,82 @@
+// DEF-1012-BORROW-REBIND — SA-text regression corpus (fail-before / pass-after).
+//
+// Frozen shape lowered verbatim from the gosla S4 minim (35 lines, sha256
+// c03aca2451c33fe7cb820c9fb6cf6f08cdb7411c7bb0fd87a9cf1f0c3f10e48b):
+//   /media/vdb/xiaohuoche/s4-1012-dingceng/probe/minim_1012_rebind_reassign.gsa
+// S4 provenance: __go_json_v2_s4_m_interface
+//   let use_opts = opts; ...; use_opts = &co; ...; return ...(use_opts).
+//
+// Necessary element: a borrow-typed local bound from a borrowed param and
+// then REASSIGNED once. The two `store use_opts+0, opts as ptr` lines below
+// are that rebind; `store` reads (does not consume) the borrow param, so the
+// original param register stays live (state Composite, actual_mask 19 =
+// Active|Locked_Read|BorrowView) at function exit.
+//
+// Baseline (f28c8085925551b474cb017a68cb4c44988c2252) trap:
+//   error[MemoryLeak]: live registers remain at function exit
+//   in function @sla__mini_m(&opts: ptr) -> i64:
+//   register: opts | state: Composite | actual_mask 19 | trap_code 1012
+// After the fix the borrow param is retired from exit-leak candidates and
+// the function verifies clean; the call site and owned alloc still behave.
+@import "sa_std/io/print.sai"
+@import "sa_std/fmt.sai"
+
+[MACRO] SLA_ARRAY_FILL_U8 %array_ptr, %value, %length
+    call @sa_mem_set(&%array_ptr, %value, %length)
+[END_MACRO]
+@const SLA_FNPTR_VT_mini_m = vtable { call = @sla__mini_m }
+@const SLA_FNPTR_VT_main = vtable { call = @main }
+@sla__mini_m(&opts: ptr) -> i64:
+L_ENTRY:
+    use_opts = stack_alloc 8
+    store use_opts+0, opts as ptr
+    store use_opts+0, opts as ptr
+    tmp_0 = 0
+    return tmp_0
+
+@main() -> i64:
+L_ENTRY:
+    o = alloc 8
+    tmp_1 = 0
+    store o+0, tmp_1 as i64
+    !tmp_1
+    o__agg_home = stack_alloc 8
+    store o__agg_home+0, o as ptr
+    tmp_2 = ptr_add o, 0
+    tmp_3 = call @sla__mini_m(&tmp_2)
+    !tmp_2
+    r = add tmp_3, 0
+    !tmp_3
+    tmp_4 = 0
+    tmp_5 = ne r, tmp_4
+    !tmp_4
+    br tmp_5 -> L_THEN_0, L_ELSE_1
+
+L_THEN_0:
+    !tmp_5
+    @const SLA_STR_0 = utf8:"MINIM-1012 FAIL"
+    call @sa_print_bytes(&SLA_STR_0, 15)
+    @const SLA_STR_1 = utf8:"\n"
+    call @sa_print_bytes(&SLA_STR_1, 1)
+    tmp_6 = 1
+    tmp_7 = add o, 0
+    call @sa_mem_free(^tmp_7)
+    !o
+    !r
+    return tmp_6
+
+L_ELSE_1:
+    !tmp_5
+    jmp L_MERGE_2
+
+L_MERGE_2:
+    @const SLA_STR_2 = utf8:"MINIM-1012 OK"
+    call @sa_print_bytes(&SLA_STR_2, 13)
+    @const SLA_STR_3 = utf8:"\n"
+    call @sa_print_bytes(&SLA_STR_3, 1)
+    tmp_9 = 0
+    tmp_10 = add o, 0
+    call @sa_mem_free(^tmp_10)
+    !o
+    !r
+    return tmp_9

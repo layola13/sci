@@ -378,6 +378,22 @@ pub fn checkExitLeaks(
             // is still scanned: the exit scan on the view is the
             // backstop that catches move-while-borrowed.
             if (origin != null and origin.? < flags.len and (flags[origin.?] & regFlagEphemeralScalar) != 0) continue;
+            // DEF-1012-BORROW-REBIND: a borrow parameter is a borrow view
+            // whose origin is itself — verify_body.zig seeds `origins[reg]
+            // = reg` and `locks[reg] = 1` for every cap=.borrow param. It
+            // borrows caller-owned data and holds no ownership of its own,
+            // so a live borrow param at function exit is not a MemoryLeak.
+            //
+            // The trigger shape (`let use_opts = opts; use_opts = opts;`)
+            // lowers to `store local+0, opts as ptr` twice. armAssign
+            // consumes the source borrow when it aliases, but `store` only
+            // reads it, so the original param register stays live (state
+            // Composite, actual_mask 19 = Active|Locked_Read|BorrowView)
+            // at exit and used to trap 1012. Retire just that self-origin
+            // borrow view here; owned registers (alloc / move params / `&x`
+            // views of owned values) keep their exit obligations and still
+            // trap. This is the accounting fix, not a corpus/gen-side dodge.
+            if (origin != null and origin.? == @as(u32, @intCast(idx))) continue;
         }
         if ((flags[idx] & regFlagBranchCondition) != 0) continue;
         if (isStackAllocated(flags, origins, state, @intCast(idx))) continue;

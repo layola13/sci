@@ -496,6 +496,79 @@ test "owned alloc live at exit still traps memory leak" {
     }
 }
 
+// DEF-1012-BORROW-REBIND: SA-text minim of the frozen gosla S4 shape
+// (minim_1012_rebind_reassign.gsa, sha256 c03aca24…):
+//   fn mini_m(opts: &MiniOpts) -> i64 {
+//       let use_opts = opts; use_opts = opts; return 0;
+//   }
+// A borrow-typed local bound from a borrowed param is reassigned once.
+// The two `store use_opts+0, opts as ptr` lines are that rebind: `store`
+// reads the borrow param without consuming it, so `opts` stays live
+// (Composite / actual_mask 19) at function exit. A borrow holds no
+// ownership, so the exit scan must not trap MemoryLeak.
+// This test FAILS on the pre-fix verifier (trap 1012 on register `opts`).
+test "DEF-1012 reborrow of a borrow param into a local is not a memory leak" {
+    const source =
+        \\@sla__mini_m(&opts: ptr) -> i64:
+        \\L_ENTRY:
+        \\    use_opts = stack_alloc 8
+        \\    store use_opts+0, opts as ptr
+        \\    store use_opts+0, opts as ptr
+        \\    tmp_0 = 0
+        \\    return tmp_0
+        \\
+        \\@main() -> i64:
+        \\L_ENTRY:
+        \\    return 0
+    ;
+    var flat = try @import("../flattener.zig").flatten(std.testing.allocator, source);
+    defer flat.deinit(std.testing.allocator);
+
+    const verified = try verify(std.testing.allocator, flat.instructions, flat.const_decls);
+    switch (verified) {
+        .ok => |ok| {
+            var owned = ok;
+            owned.deinit(std.testing.allocator);
+        },
+        .trap => |report| {
+            std.debug.print("unexpected trap: {s} register={s}\n", .{ @tagName(report.trap), std.mem.sliceTo(&report.register_buf, 0) });
+            return error.TestUnexpectedResult;
+        },
+    }
+}
+
+// Negative control in the SAME round: the DEF-1012 exemption covers only
+// the self-origin borrow param. A genuinely owned register left live in
+// the very same function must still trap 1012 — the red line is that the
+// fix must not weaken real leak detection.
+test "DEF-1012 negative: owned alloc live at exit still traps with rebound borrow param" {
+    const source =
+        \\@sla__mini_m(&opts: ptr) -> i64:
+        \\L_ENTRY:
+        \\    use_opts = stack_alloc 8
+        \\    store use_opts+0, opts as ptr
+        \\    store use_opts+0, opts as ptr
+        \\    leak_0 = alloc 8
+        \\    tmp_0 = 0
+        \\    return tmp_0
+        \\
+        \\@main() -> i64:
+        \\L_ENTRY:
+        \\    return 0
+    ;
+    var flat = try @import("../flattener.zig").flatten(std.testing.allocator, source);
+    defer flat.deinit(std.testing.allocator);
+
+    const verified = try verify(std.testing.allocator, flat.instructions, flat.const_decls);
+    switch (verified) {
+        .trap => |report| {
+            try std.testing.expectEqual(trap.Trap.memory_leak, report.trap);
+            try std.testing.expectEqualStrings("leak_0", std.mem.sliceTo(&report.register_buf, 0));
+        },
+        .ok => return error.TestUnexpectedResult,
+    }
+}
+
 // Regression (LINE-DB-VERIFIER-EXITLIVE): a borrow view of @const data
 // left live at function exit is not a leak — the db concurrent-bench
 // shape (worker_vt = &QUERY_WORKER_VT in @ffi_wrapper spawn_query_worker)

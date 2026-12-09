@@ -94,6 +94,19 @@ test "double mutable borrow demo is rejected with structured trap output" {
     try assertBuildExeTrap("demos/support/mut_borrow_conflict.sa", "mut_borrow_conflict.out", "BorrowConflict", 1008, "borrow rules reject this access");
 }
 
+// DEF-1012-BORROW-REBIND: the SA-text minim of the frozen gosla S4 shape
+// (borrow param bound to a local then reassigned once) must verify clean.
+// Pre-fix this fails with trap 1012 on register `opts` (Composite, mask 19).
+test "DEF-1012 reborrow of a borrow param into a local verifies clean" {
+    try assertCheckOkWithArgs("demos/support/borrow_rebind_reassign.sa", &.{});
+}
+
+// Negative control in the same round: an owned register left live at exit
+// must still trap 1012 — the DEF-1012 exemption is borrow-param-only.
+test "DEF-1012 negative: owned alloc live at exit still traps" {
+    try assertBuildExeTrap("demos/support/memory_leak.sa", "def1012_memory_leak.out", "MemoryLeak", 1012, "live registers remain at function exit");
+}
+
 test "default immutable mode rejects a write without an exclusive borrow" {
     try assertCheckTrapWithArgs("demos/support/default_immutable_write.sa", &.{"--default-immutable"}, "ConstMutation", 1023, "immutable registers cannot be written, moved, or exclusively borrowed");
 }
