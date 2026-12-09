@@ -80,8 +80,8 @@ sa_mem_copy_nonoverlapping:
     jz 1f
     pushq %rdi
     movq %rdi, %rcx
-0:  movb (%rsi), %dl
-    movb %dl, (%rcx)
+0:  movb (%rsi), %r8b
+    movb %r8b, (%rcx)
     incq %rsi
     incq %rcx
     decq %rdx
@@ -99,6 +99,220 @@ sa_mem_set:
     jmp 1b
 2:  ret
 sa_mem_free:
+    ret
+
+# ---- sa_std_fs_read_file + sa_fs_read_buffer_* (DEF-ASM-STUB-TRIO (2)) ----
+# Verbatim copy of the embedded stub in src/cli/build_asm_link.zig
+# (65eded2c: path copied by path_len into a NUL buffer, 64 MiB static
+# buffer / mmap above that, never silently truncated). Keep the two
+# copies in sync; the embedded one is authoritative.
+.lcomm bench_file_buf, 67108864
+.lcomm bench_file_meta, 16
+.lcomm bench_path_buf, 4096
+.lcomm bench_ts, 16
+.global sa_std_fs_read_file
+sa_std_fs_read_file:
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    pushq %rbx
+    pushq %rbp
+    movq %rcx, %r12
+    movq %rdx, %r13
+    cmpq $4096, %rsi
+    jae 9f
+    leaq bench_path_buf(%rip), %r10
+    xorl %ecx, %ecx
+5:
+    cmpq %rsi, %rcx
+    jae 6f
+    movb (%rdi,%rcx), %al
+    movb %al, (%r10,%rcx)
+    incq %rcx
+    jmp 5b
+6:
+    movb $0, (%r10,%rcx)
+    movq %r10, %rdi
+    movq $2, %rax
+    xorl %esi, %esi
+    syscall
+    testq %rax, %rax
+    js 9f
+    movq %rax, %r14
+    subq $152, %rsp
+    movq %rax, %rdi
+    movq %rsp, %rsi
+    movq $5, %rax
+    syscall
+    testq %rax, %rax
+    js 8f
+    movq 48(%rsp), %r15
+    cmpq $67108864, %r15
+    ja 2f
+    movq %r14, %rdi
+    leaq bench_file_buf(%rip), %rsi
+    movq $67108864, %rdx
+    xorl %eax, %eax
+    syscall
+    movq %rax, %rbp
+    leaq bench_file_buf(%rip), %rbx
+    jmp 3f
+2:
+    cmpq %r13, %r15
+    ja 8f
+    xorl %edi, %edi
+    movq %r15, %rsi
+    movq $3, %rdx
+    movq $34, %r10
+    movq $-1, %r8
+    xorl %r9d, %r9d
+    movq $9, %rax
+    syscall
+    testq %rax, %rax
+    js 8f
+    movq %rax, %rbx
+    xorl %ebp, %ebp
+4:
+    cmpq %r15, %rbp
+    jae 3f
+    movq %r14, %rdi
+    leaq (%rbx,%rbp), %rsi
+    movq %r15, %rdx
+    subq %rbp, %rdx
+    xorl %eax, %eax
+    syscall
+    testq %rax, %rax
+    jle 8f
+    addq %rax, %rbp
+    jmp 4b
+3:
+    leaq bench_file_meta(%rip), %r9
+    movq %rbx, 0(%r9)
+    movq %rbp, 8(%r9)
+    movq %r9, (%r12)
+    addq $152, %rsp
+    popq %rbp
+    popq %rbx
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    xorl %eax, %eax
+    ret
+8:
+    addq $152, %rsp
+9:
+    popq %rbp
+    popq %rbx
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    movq $-1, %rax
+    ret
+.global sa_fs_read_buffer_data
+sa_fs_read_buffer_data:
+    movq (%rdi), %rax
+    ret
+.global sa_fs_read_buffer_len
+sa_fs_read_buffer_len:
+    movq 8(%rdi), %rax
+    ret
+.global sa_fs_read_buffer_free
+sa_fs_read_buffer_free:
+    xorl %eax, %eax
+    ret
+
+# ---- sa_env_current_exe/current_dir (DEF-ASM-STUB-TRIO (3)) ----
+# Zig side (src/runtime/sa_std/env.zig): sa_env_current_exe/current_dir
+# return an owned env-buffer handle (nonzero); sa_env_buffer_data/len read
+# it back, sa_env_buffer_free releases it. The asm route has no resource
+# registry, so handles are fixed ids over static buffers: 1 = exe path
+# (readlink /proc/self/exe), 2 = cwd (getcwd). Unknown handle -> 0/NULL.
+.section .rodata
+.Lsa_env_exe_path: .asciz "/proc/self/exe"
+.section .bss
+.align 8
+__sa_env_exe_buf: .zero 4096
+__sa_env_dir_buf: .zero 4096
+.section .data
+.align 8
+__sa_env_exe_len: .quad 0
+__sa_env_dir_len: .quad 0
+.text
+.global sa_env_current_exe
+sa_env_current_exe:
+    leaq .Lsa_env_exe_path(%rip), %rdi
+    leaq __sa_env_exe_buf(%rip), %rsi
+    movq $4095, %rdx
+    movq $89, %rax
+    syscall
+    testq %rax, %rax
+    jle .Lsa_env_exe_fail
+    movq %rax, __sa_env_exe_len(%rip)
+    leaq __sa_env_exe_buf(%rip), %rsi
+    movb $0, (%rsi,%rax)
+    movq $1, %rax
+    ret
+.Lsa_env_exe_fail:
+    xorl %eax, %eax
+    ret
+.global sa_env_current_dir
+sa_env_current_dir:
+    leaq __sa_env_dir_buf(%rip), %rdi
+    movq $4096, %rsi
+    movq $79, %rax
+    syscall
+    testq %rax, %rax
+    jle .Lsa_env_dir_fail
+    leaq __sa_env_dir_buf(%rip), %rsi
+    xorl %ecx, %ecx
+.Lsa_env_dir_scan:
+    cmpb $0, (%rsi,%rcx)
+    je .Lsa_env_dir_done
+    incq %rcx
+    cmpq $4096, %rcx
+    jae .Lsa_env_dir_fail
+    jmp .Lsa_env_dir_scan
+.Lsa_env_dir_done:
+    movq %rcx, __sa_env_dir_len(%rip)
+    movq $2, %rax
+    ret
+.Lsa_env_dir_fail:
+    xorl %eax, %eax
+    ret
+.global sa_env_buffer_data
+sa_env_buffer_data:
+    cmpq $1, %rdi
+    je .Lsa_env_data_exe
+    cmpq $2, %rdi
+    je .Lsa_env_data_dir
+    xorl %eax, %eax
+    ret
+.Lsa_env_data_exe:
+    leaq __sa_env_exe_buf(%rip), %rax
+    ret
+.Lsa_env_data_dir:
+    leaq __sa_env_dir_buf(%rip), %rax
+    ret
+.global sa_env_buffer_len
+sa_env_buffer_len:
+    cmpq $1, %rdi
+    je .Lsa_env_len_exe
+    cmpq $2, %rdi
+    je .Lsa_env_len_dir
+    xorl %eax, %eax
+    ret
+.Lsa_env_len_exe:
+    movq __sa_env_exe_len(%rip), %rax
+    ret
+.Lsa_env_len_dir:
+    movq __sa_env_dir_len(%rip), %rax
+    ret
+.global sa_env_buffer_free
+sa_env_buffer_free:
+    xorl %eax, %eax
     ret
 
 # ---- 真实 sa_mem_realloc（队列 41c） ----

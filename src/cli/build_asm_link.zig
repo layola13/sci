@@ -61,8 +61,8 @@ const runtime_stub =
     \\    jz 1f
     \\    pushq %rdi
     \\    movq %rdi, %rcx
-    \\0:  movb (%rsi), %dl
-    \\    movb %dl, (%rcx)
+    \\0:  movb (%rsi), %r8b
+    \\    movb %r8b, (%rcx)
     \\    incq %rsi
     \\    incq %rcx
     \\    decq %rdx
@@ -214,6 +214,98 @@ const runtime_stub =
     \\sa_fs_read_buffer_free:
     \\    xorl %eax, %eax
     \\    ret
+    \\// ---- sa_env_current_exe/current_dir (DEF-ASM-STUB-TRIO (3)) ----
+    \\# ---- sa_env_current_exe/current_dir (DEF-ASM-STUB-TRIO (3)) ----
+    \\# Zig side (src/runtime/sa_std/env.zig): sa_env_current_exe/current_dir
+    \\# return an owned env-buffer handle (nonzero); sa_env_buffer_data/len read
+    \\# it back, sa_env_buffer_free releases it. The asm route has no resource
+    \\# registry, so handles are fixed ids over static buffers: 1 = exe path
+    \\# (readlink /proc/self/exe), 2 = cwd (getcwd). Unknown handle -> 0/NULL.
+    \\.section .rodata
+    \\.Lsa_env_exe_path: .asciz "/proc/self/exe"
+    \\.section .bss
+    \\.align 8
+    \\__sa_env_exe_buf: .zero 4096
+    \\__sa_env_dir_buf: .zero 4096
+    \\.section .data
+    \\.align 8
+    \\__sa_env_exe_len: .quad 0
+    \\__sa_env_dir_len: .quad 0
+    \\.text
+    \\.global sa_env_current_exe
+    \\sa_env_current_exe:
+    \\    leaq .Lsa_env_exe_path(%rip), %rdi
+    \\    leaq __sa_env_exe_buf(%rip), %rsi
+    \\    movq $4095, %rdx
+    \\    movq $89, %rax
+    \\    syscall
+    \\    testq %rax, %rax
+    \\    jle .Lsa_env_exe_fail
+    \\    movq %rax, __sa_env_exe_len(%rip)
+    \\    leaq __sa_env_exe_buf(%rip), %rsi
+    \\    movb $0, (%rsi,%rax)
+    \\    movq $1, %rax
+    \\    ret
+    \\.Lsa_env_exe_fail:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global sa_env_current_dir
+    \\sa_env_current_dir:
+    \\    leaq __sa_env_dir_buf(%rip), %rdi
+    \\    movq $4096, %rsi
+    \\    movq $79, %rax
+    \\    syscall
+    \\    testq %rax, %rax
+    \\    jle .Lsa_env_dir_fail
+    \\    leaq __sa_env_dir_buf(%rip), %rsi
+    \\    xorl %ecx, %ecx
+    \\.Lsa_env_dir_scan:
+    \\    cmpb $0, (%rsi,%rcx)
+    \\    je .Lsa_env_dir_done
+    \\    incq %rcx
+    \\    cmpq $4096, %rcx
+    \\    jae .Lsa_env_dir_fail
+    \\    jmp .Lsa_env_dir_scan
+    \\.Lsa_env_dir_done:
+    \\    movq %rcx, __sa_env_dir_len(%rip)
+    \\    movq $2, %rax
+    \\    ret
+    \\.Lsa_env_dir_fail:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.global sa_env_buffer_data
+    \\sa_env_buffer_data:
+    \\    cmpq $1, %rdi
+    \\    je .Lsa_env_data_exe
+    \\    cmpq $2, %rdi
+    \\    je .Lsa_env_data_dir
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.Lsa_env_data_exe:
+    \\    leaq __sa_env_exe_buf(%rip), %rax
+    \\    ret
+    \\.Lsa_env_data_dir:
+    \\    leaq __sa_env_dir_buf(%rip), %rax
+    \\    ret
+    \\.global sa_env_buffer_len
+    \\sa_env_buffer_len:
+    \\    cmpq $1, %rdi
+    \\    je .Lsa_env_len_exe
+    \\    cmpq $2, %rdi
+    \\    je .Lsa_env_len_dir
+    \\    xorl %eax, %eax
+    \\    ret
+    \\.Lsa_env_len_exe:
+    \\    movq __sa_env_exe_len(%rip), %rax
+    \\    ret
+    \\.Lsa_env_len_dir:
+    \\    movq __sa_env_dir_len(%rip), %rax
+    \\    ret
+    \\.global sa_env_buffer_free
+    \\sa_env_buffer_free:
+    \\    xorl %eax, %eax
+    \\    ret
+    \\
     \\.global sa_time_instant_ns
     \\sa_time_instant_ns:
     \\    movq $228, %rax

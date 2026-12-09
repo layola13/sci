@@ -23,7 +23,7 @@ def main():
     template = template.replace('@import "sa_std/encoding/json_dom_sa.sa"\n', "")
     for name in NAMES:
         path = "corpus/" + name + ".json"
-        driver = template.replace("__PATH__", path).replace("__PLEN__", str(len(path))).replace("__ITERS__", "10")
+        driver = template.replace("__PATH__", path).replace("__PLEN__", str(len(path.encode("utf-8")))).replace("__ITERS__", "10")
         out = parser + "\n// ---- bench driver ----\n" + driver
         with open(os.path.join(HERE, "bench_dom_" + name + ".sa"), "w", encoding="utf-8") as f:
             f.write(out)
