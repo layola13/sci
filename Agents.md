@@ -111,3 +111,28 @@ Answer:
 
 Next:
 - Add an `llvm-dis` availability probe to the bc2sa cli_smoke tests; add sret handling to the LLVM-C shim for >8-byte fallible externals on Windows; rerun the LLVM-enabled and default test gates.
+
+## 构建环境事故复盘（2026-12-09，slaredis/sci 工具链）
+
+### 发生了什么
+
+1. **调试时创建的符号链接成了隐式构建依赖。** 为排查 WSL 下 `sa_std/vec_packed.sla` 导入失败，在 `~/slaredis-lane-b/src/sa_std` 和仓库根创建了指向 `~/sci-pin/sa_std` 的符号链接。此后构建一直经该链接解析导入。之后为"清理杂散文件"删掉链接，构建立即报 `Import Error: FileNotFound: sa_std/vec_packed.sla`，且嵌套导入（collections/vec/...）经祖先路径回溯时行为与直觉不符（实际只尝试了 `src/sa_std/...` 一条路径）。根源：插件 `resolveSaStdImportFromBase` 的祖先根回溯（`sa_std`、`sci/sa_std`）依赖工作区布局（同级 `sci/` 兄弟目录或 `~/sci` 链接），布局被符号链接改写后 realpath 跳转使回溯落空。
+2. **陈旧缓存毒化构建。** sci 的增量缓存（`.sla-cache/` 与源码旁的 `*.sa.bc`）键不包含插件/后端版本。插件或源码变更后只清 `.sla-cache` 不清 `*.sa.bc`，会复用旧字节码并报出与内容无关的导入错误（如 divmod100 修改时连续失败、生成 .sa 逐字节一致的假象）。`build_lane.sh` 已修为两者都清。
+3. **WSL `/tmp` 跨调用清空、后台任务被杀。** zig 下载、构建日志放在 `/tmp` 后跨 wsl.exe 调用丢失；`nohup &` 后台构建随会话结束被杀。用 `setsid` + 家目录持久路径或前台长超时才稳。
+4. **PowerShell→bash 引号吃变量。** 在 pwsh 双引号串里写 bash `for f in ...; do ... $f ...` 时 `$f` 被 PowerShell 插值吞掉，bash 收到残缺脚本（cp 静默失败、参数错位）。所有循环/环境变量一律写脚本文件再在 WSL 执行，禁止内联拼 bash 长串。
+
+### 恢复方法（已验证有效）
+
+- 以 Windows 仓（`E:\projects\sla\slaredis-lane-b`）为基线整树恢复 WSL 工作副本，逐个重放补丁脚本（patchH/patchK 等均带锚点断言），每步构建验证。
+- 构建前同时清 `.sla-cache` 与 `src/*.sa.bc`；插件/sci 变更后额外确认链接到的 std 是当前版本。
+- 用"从干净副本重建"（portcheck 法）做终验，而不是在脏树上反复试。
+
+### 防再犯规则
+
+1. 不在源码树内创建符号链接/缓存目录；确需创建（如指向 sci 的 sa_std）时，必须在构建脚本中显式创建并注释，否则视为一次性调试残留、用后即删（删前先验证删后构建仍绿）。
+2. 删除任何未跟踪文件/目录前，先跑一次构建确认其不是隐式依赖（或用 strace 看实际打开路径）；删除后立即构建复验。
+3. 每次构建脚本固定清：`.sla-cache/`、`src/*.sa.bc`、残留 `*.o`（按需）；插件或 sci 版本变更后视为冷构建。
+4. WSL 侧一切持久物放 `~/` 家目录或 `/mnt/e/...`，禁用 `/tmp` 存档；长任务用前台长超时或 `setsid`+日志文件到家目录。
+5. 禁止在 PowerShell 双引号中内嵌含 `$` 的 bash 代码；一律写脚本文件（.sh/.py）后执行。
+6. Python 脚本读写文件显式 `encoding="utf-8"`（Windows Python 默认 GBK 会炸）。
+7. 宣称"构建已修复"前，必须从与声明一致的干净树冷构建 + 全量验收（137 检查 + AOF 套件），不能只看增量日志尾行。
