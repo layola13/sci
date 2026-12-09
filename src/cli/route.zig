@@ -15,21 +15,23 @@ const commandName = @import("help.zig").commandName;
 const stageTimingEnabled = @import("compile.zig").stageTimingEnabled;
 const elapsedNs = @import("compile.zig").elapsedNs;
 
-/// Host-to-frontend cache-bypass spelling (DM 33086): the host build
-/// cache is disabled with `--no-incremental`, the frontend freshness
-/// gate (face B) with `--no-cache` (contract §1.2). A host invocation
-/// that asks for a fresh build must reach the frontend as `--no-cache`:
-/// forwarding `--no-incremental` literally would stop the frontend
-/// option parser at an unknown token (the plugin's
-/// parseSlaCliOptionsFrom breaks out of its scan at the first
-/// unrecognized token, so the source file would never be seen).
+/// Host-to-frontend cache bypass (DEF-BUILDEXE-NOINCREMENTAL): the
+/// host build cache is disabled with `--no-incremental` and the
+/// frontend freshness gate (face B) with the `SLA_NO_FRESHNESS_CACHE=1`
+/// environment variable -- the only bypass the installed sla plugin
+/// 0.1.8 implements (its freshness gate reads that variable; it has
+/// no `--no-cache` option anywhere, so DM 33086's translation of the
+/// host spelling to a `--no-cache` flag broke the frontend instead:
+/// the plugin's parseSlaCliOptionsFrom breaks out of its scan at the
+/// first unrecognized token, so a `--no-cache` placed before the
+/// source hid the source and the plugin fell back to workspace-member
+/// resolution, and a `--no-cache` in the build-exe passthrough was
+/// handed back to a host build verb that rejects it with
+/// error.UnexpectedArgument). The host therefore never injects a flag
+/// into frontend argv: it forwards the user's argv unchanged and sets
+/// the environment variable for the duration of the frontend dispatch.
 /// Values of flags that take a separate value are skipped, so a value
 /// that happens to read `--no-incremental` never triggers a bypass.
-/// Note the host build verbs reject `--no-cache` themselves (dispatch
-/// returns error.UnexpectedArgument), so on those paths the trigger in
-/// practice is `--no-incremental`; `--no-cache` is accepted here so
-/// the same helper stays correct if the host ever accepts that
-/// spelling, and so terminal forwarding can pass it through unchanged.
 fn frontendCacheBypassRequested(argv: []const []const u8) bool {
     var i: usize = 0;
     while (i < argv.len) : (i += 1) {
@@ -53,33 +55,39 @@ fn takesSeparateValue(arg: []const u8) bool {
         std.mem.eql(u8, arg, "--sab-out");
 }
 
-/// Append `args` to `fwd`, translating the host cache-bypass spelling
-/// `--no-incremental` to the frontend spelling `--no-cache` (DM 33086).
-/// `--no-cache` passes through unchanged; repeated spellings collapse
-/// to a single `--no-cache`. Values of flags that take a separate
-/// value pass through untouched.
-fn appendTranslatedFrontendArgs(fwd: *std.array_list.Managed([]const u8), args: []const []const u8) !void {
-    var saw_no_cache = false;
-    var i: usize = 0;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (std.mem.eql(u8, arg, "--no-cache")) {
-            if (!saw_no_cache) try fwd.append("--no-cache");
-            saw_no_cache = true;
-            continue;
-        }
-        if (std.mem.eql(u8, arg, "--no-incremental")) {
-            if (!saw_no_cache) try fwd.append("--no-cache");
-            saw_no_cache = true;
-            continue;
-        }
-        if (takesSeparateValue(arg)) {
-            try fwd.append(arg);
-            i += 1;
-            if (i < args.len) try fwd.append(args[i]);
-            continue;
-        }
-        try fwd.append(arg);
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
+
+/// Set `SLA_NO_FRESHNESS_CACHE=1` for the duration of a frontend
+/// dispatch, returning the previous value (null when unset) for the
+/// caller to restore. The plugin dispatch runs in-process, so the
+/// plugin reads this from the host process environment.
+fn setFrontendFreshnessBypass(allocator: std.mem.Allocator) !?[]u8 {
+    const old = sio.getEnvVarOwned(allocator, "SLA_NO_FRESHNESS_CACHE") catch |err| switch (err) {
+        error.EnvironmentVariableNotFound => null,
+        else => return err,
+    };
+    const name_z = try allocator.dupeSentinel(u8, "SLA_NO_FRESHNESS_CACHE", 0);
+    defer allocator.free(name_z);
+    const value_z = try allocator.dupeSentinel(u8, "1", 0);
+    defer allocator.free(value_z);
+    if (setenv(name_z, value_z, 1) != 0) {
+        if (old) |value| allocator.free(value);
+        return error.SetEnvFailed;
+    }
+    return old;
+}
+
+fn restoreFrontendFreshnessBypass(allocator: std.mem.Allocator, old: ?[]u8) void {
+    const name_z = allocator.dupeSentinel(u8, "SLA_NO_FRESHNESS_CACHE", 0) catch return;
+    defer allocator.free(name_z);
+    if (old) |value| {
+        const value_z = allocator.dupeSentinel(u8, value, 0) catch return;
+        defer allocator.free(value_z);
+        _ = setenv(name_z, value_z, 1);
+        allocator.free(value);
+    } else {
+        _ = unsetenv(name_z);
     }
 }
 
@@ -92,24 +100,19 @@ test "route: frontendCacheBypassRequested sees host and frontend spellings" {
     try std.testing.expect(!frontendCacheBypassRequested(&.{ "sa", "check", "app.sla" }));
 }
 
-test "route: appendTranslatedFrontendArgs maps host spelling to frontend spelling" {
+test "route: frontend freshness bypass sets and restores the env var" {
     const allocator = std.testing.allocator;
-    var fwd = std.array_list.Managed([]const u8).init(allocator);
-    defer fwd.deinit();
-    try appendTranslatedFrontendArgs(&fwd, &.{ "check", "--no-incremental", "app.sla" });
-    try std.testing.expectEqualSlices([]const u8, &.{ "check", "--no-cache", "app.sla" }, fwd.items);
-    fwd.clearRetainingCapacity();
-    try appendTranslatedFrontendArgs(&fwd, &.{ "test", "--no-cache", "app.sla" });
-    try std.testing.expectEqualSlices([]const u8, &.{ "test", "--no-cache", "app.sla" }, fwd.items);
-    fwd.clearRetainingCapacity();
-    try appendTranslatedFrontendArgs(&fwd, &.{ "build-exe", "--no-incremental", "--no-cache", "app.sla" });
-    try std.testing.expectEqualSlices([]const u8, &.{ "build-exe", "--no-cache", "app.sla" }, fwd.items);
-    fwd.clearRetainingCapacity();
-    try appendTranslatedFrontendArgs(&fwd, &.{ "check", "--out", "--no-incremental", "app.sla" });
-    try std.testing.expectEqualSlices([]const u8, &.{ "check", "--out", "--no-incremental", "app.sla" }, fwd.items);
-    fwd.clearRetainingCapacity();
-    try appendTranslatedFrontendArgs(&fwd, &.{ "check", "app.sla" });
-    try std.testing.expectEqualSlices([]const u8, &.{ "check", "app.sla" }, fwd.items);
+    const ambient = sio.getEnvVarOwned(allocator, "SLA_NO_FRESHNESS_CACHE") catch |err| switch (err) {
+        error.EnvironmentVariableNotFound => null,
+        else => return err,
+    };
+    defer if (ambient) |value| allocator.free(value);
+
+    const old = try setFrontendFreshnessBypass(allocator);
+    defer restoreFrontendFreshnessBypass(allocator, old);
+    const during = try sio.getEnvVarOwned(allocator, "SLA_NO_FRESHNESS_CACHE");
+    defer allocator.free(during);
+    try std.testing.expectEqualStrings("1", during);
 }
 
 /// Project-verb routing (toolchain phase 1, form A): a lifecycle verb
@@ -262,10 +265,13 @@ pub fn routeProjectVerb(
         try fwd.append(argv[0]);
         try fwd.append(frontend.name);
         try fwd.append("build");
-        // DM 33086: a host --no-incremental must reach the frontend
-        // build as --no-cache, or the freshness gate serves a stale
-        // broker entry and `sa run` runs on poisoned input.
-        if (frontendCacheBypassRequested(argv)) try fwd.append("--no-cache");
+        // DEF-BUILDEXE-NOINCREMENTAL: a host --no-incremental bypasses
+        // the frontend freshness gate via the environment (the plugin
+        // has no --no-cache flag); the source goes first so the
+        // frontend option parser sees it.
+        var bypass_old: ?[]u8 = null;
+        if (frontendCacheBypassRequested(argv)) bypass_old = try setFrontendFreshnessBypass(allocator);
+        defer restoreFrontendFreshnessBypass(allocator, bypass_old);
         try fwd.append(source_path);
         try fwd.append("--out");
         try fwd.append(sa_path);
@@ -296,10 +302,16 @@ pub fn routeProjectVerb(
     try fwd.append(argv[0]);
     try fwd.append(frontend.name);
     try fwd.append(frontend_cmd);
-    // DM 33086: the whole command is forwarded, but the host spelling
-    // --no-incremental must still arrive as the frontend spelling
-    // --no-cache (the frontend parser stops at unknown tokens).
-    try appendTranslatedFrontendArgs(&fwd, argv[2..]);
+    // DEF-BUILDEXE-NOINCREMENTAL: forward the whole command unchanged
+    // (the plugin's option parser breaks at the first unrecognized
+    // token, so any injected flag before the source would hide it;
+    // and the plugin passes its passthrough back to a host build verb,
+    // which rejects --no-cache). A host --no-incremental reaches the
+    // frontend freshness gate via the environment instead.
+    try fwd.appendSlice(argv[2..]);
+    var bypass_old: ?[]u8 = null;
+    if (frontendCacheBypassRequested(argv)) bypass_old = try setFrontendFreshnessBypass(allocator);
+    defer restoreFrontendFreshnessBypass(allocator, bypass_old);
     if (try plugin_runtime.dispatchCommand(fwd.items, stdout, stderr, json_mode)) |code| {
         return .{ .handled = code };
     }
@@ -374,13 +386,17 @@ pub fn routeLanguageFrontend(
     const json_mode = hasJsonFlag(argv);
     if (terminal) {
         // Forward the whole command: sa check app.sla -> frontend check.
-        // DM 33086: translate the host spelling --no-incremental to the
-        // frontend spelling --no-cache on the way through.
+        // The argv goes through unchanged (see the project-verb
+        // forwarding note); a host --no-incremental reaches the
+        // frontend freshness gate via the environment instead.
         var fwd = std.array_list.Managed([]const u8).init(allocator);
         defer fwd.deinit();
         try fwd.append(argv[0]);
         try fwd.append(frontend);
-        try appendTranslatedFrontendArgs(&fwd, argv[1..]);
+        try fwd.appendSlice(argv[1..]);
+        var bypass_old: ?[]u8 = null;
+        if (frontendCacheBypassRequested(argv)) bypass_old = try setFrontendFreshnessBypass(allocator);
+        defer restoreFrontendFreshnessBypass(allocator, bypass_old);
         if (try plugin_runtime.dispatchCommand(fwd.items, stdout, stderr, json_mode)) |code| {
             return .{ .handled = code };
         }
@@ -403,12 +419,15 @@ pub fn routeLanguageFrontend(
     try fwd.append(argv[0]);
     try fwd.append(frontend);
     try fwd.append("build");
-    // DM 33086: a host --no-incremental must reach the frontend build
-    // as --no-cache, placed before the source so the frontend option
-    // parser consumes it into options.no_cache. Without it the
-    // freshness gate serves a stale broker entry and the host builds
-    // an executable from poisoned input.
-    if (frontendCacheBypassRequested(argv)) try fwd.append("--no-cache");
+    // DEF-BUILDEXE-NOINCREMENTAL: a host --no-incremental bypasses the
+    // frontend freshness gate via the environment; no flag is injected
+    // before the source (the frontend option parser would stop at the
+    // unknown token and never see the source). Without the bypass the
+    // freshness gate could serve a stale broker entry and the host
+    // would build an executable from poisoned input.
+    var bypass_old: ?[]u8 = null;
+    if (frontendCacheBypassRequested(argv)) bypass_old = try setFrontendFreshnessBypass(allocator);
+    defer restoreFrontendFreshnessBypass(allocator, bypass_old);
     try fwd.append(source_path);
     try fwd.append("--out");
     try fwd.append(sa_path);

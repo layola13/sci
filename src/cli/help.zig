@@ -560,9 +560,7 @@ pub fn printUsage(writer: anytype) !void {
     try writer.writeAll("  directly with no LLVM involved.\n");
     try writer.writeAll("  Builds are cached by default. Pass --no-incremental to skip the cache\n");
     try writer.writeAll("  for one run, run `sa cache clean` to drop expired entries, or set\n");
-    try writer.writeAll("  SLA_NO_FRESHNESS_CACHE=1 to force a fresh frontend compile. SLA\n");
-    try writer.writeAll("  compiles take `sa sla <command> --no-cache` for the same one-run\n");
-    try writer.writeAll("  bypass (see `sa sla --help`).\n");
+    try writer.writeAll("  SLA_NO_FRESHNESS_CACHE=1 to force a fresh frontend compile.\n");
     try writer.writeAll("\nProject lifecycle:\n");
     try writer.writeAll("  Inside a project directory, the verbs build, build-exe, build-wasm,\n");
     try writer.writeAll("  build-js, build-c, test, check, and run act on the project. When the\n");
