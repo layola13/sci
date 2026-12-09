@@ -127,6 +127,28 @@ pub fn buildCliSmokeTests(ctx: *BuildCtx) void {
     const cli_host_basic_step = b.step("cli-host-basic", "Run host-portable CLI compatibility smoke tests");
     cli_host_basic_step.dependOn(&run_cli_host_basic.step);
 
+    // 964: unit tests for the asm link driver (src/cli/build_asm_link.zig:
+    // driver parsing, argv builders, embedded runtime stub contents).
+    // Direct `zig test` on that file cannot resolve its named imports
+    // (sio, build_options); this target supplies them, following the
+    // other CLI test targets in this file.
+    const cli_asm_link_module = b.createModule(.{
+        .root_source_file = b.path("src/cli_asm_link_tests_root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    cli_asm_link_module.addImport("sio", sio_module);
+    cli_asm_link_module.addOptions("build_options", build_options);
+    const cli_asm_link = b.addTest(.{
+        .root_module = cli_asm_link_module,
+    });
+    const run_cli_asm_link = b.addRunArtifact(cli_asm_link);
+    run_cli_asm_link.setCwd(repo_root_lazy);
+    test_step.dependOn(&run_cli_asm_link.step);
+    const cli_asm_link_step = b.step("cli-asm-link", "Run asm link driver unit tests (src/cli/build_asm_link.zig)");
+    cli_asm_link_step.dependOn(&run_cli_asm_link.step);
+
     const workspace_smoke_module = b.createModule(.{
         .root_source_file = b.path("tests/cli_smoke.zig"),
         .target = target,
