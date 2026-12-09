@@ -192,7 +192,13 @@ fn readOnlyMirrorDigest(root_real: []const u8) ?[32]u8 {
     const marker = std.fs.path.join(allocator, &.{ root_real, ".sa-tree-digest" }) catch return null;
     defer allocator.free(marker);
     const stat = sio.cwd().statFile(marker) catch return null;
-    if (!stat.permissions.readOnly()) return null;
+    // windows_tinsel: on Windows, std.Io.File.Permissions enum has no
+    // readOnly() helper; bit 0x1 is FILE_ATTRIBUTE_READONLY.
+    const read_only = if (builtin.os.tag == .windows)
+        (@intFromEnum(stat.permissions) & 0x1) != 0
+    else
+        stat.permissions.readOnly();
+    if (!read_only) return null;
     const bytes = sio.cwd().readFileAlloc(allocator, marker, 4096) catch return null;
     defer allocator.free(bytes);
     const line = std.mem.trimEnd(u8, bytes, "\r\n");
