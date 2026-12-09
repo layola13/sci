@@ -1,0 +1,117 @@
+// Minim (2) for DEF-ASM-STUB-TRIO (muse 43021; CLAIMS clii DEF-ASM-STUB-TRIO).
+// @const UTF-8 path must be read by length, never as a NUL-terminated C string.
+// Corpus: minim2_测试.bin (8 bytes: 4D 49 4E 49 4D 32 21 0A), run with cwd = this dir.
+// Reads it via @sa_std_fs_read_file(&PATH, 17, ...), checks len == 8 and
+// bytes == 4D 49 4E 49 4D 32 21 0A, prints the 8 bytes read, exit 0 = pass, 1 = fail.
+// Expected outcome: PASS under the embedded stub (build_asm_link.zig already
+// copies path_len into a NUL buffer, 65eded2c); FAIL at link time under
+// link_model.py RUNTIME_STUB, which has no sa_std_fs_read_file at all.
+// That split is the location: the defect lives in the link_model.py stub.
+@import "sa_std/io/print/print.sai"
+@import "sa_std/io/file/fs.sai"
+
+@const PATH = utf8:"minim2_测试.bin"
+
+@main() -> i32:
+L_ENTRY:
+    hslot = stack_alloc 8
+    st = call @sa_std_fs_read_file(&PATH, 17, 67108864, &hslot)
+    bad = ne st, 0
+    br bad -> L_FAIL, L_READ
+L_READ:
+    handle = load hslot+0 as u64
+    dptr = call @sa_fs_read_buffer_data(handle)
+    dlen = call @sa_fs_read_buffer_len(handle)
+    p = ptr_add dptr, 0
+    badlen = ne dlen, 8
+    br badlen -> L_FAIL, L_C0
+L_C0:
+    b0 = load p+0 as u8
+    c0 = ne b0, 77
+    br c0 -> L_FAIL, L_C1
+L_C1:
+    b1 = load p+1 as u8
+    c1 = ne b1, 73
+    br c1 -> L_FAIL, L_C2
+L_C2:
+    b2 = load p+2 as u8
+    c2 = ne b2, 78
+    br c2 -> L_FAIL, L_C3
+L_C3:
+    b3 = load p+3 as u8
+    c3 = ne b3, 73
+    br c3 -> L_FAIL, L_C4
+L_C4:
+    b4 = load p+4 as u8
+    c4 = ne b4, 77
+    br c4 -> L_FAIL, L_C5
+L_C5:
+    b5 = load p+5 as u8
+    c5 = ne b5, 50
+    br c5 -> L_FAIL, L_C6
+L_C6:
+    b6 = load p+6 as u8
+    c6 = ne b6, 33
+    br c6 -> L_FAIL, L_C7
+L_C7:
+    b7 = load p+7 as u8
+    c7 = ne b7, 10
+    br c7 -> L_FAIL, L_PASS
+L_PASS:
+    obuf = stack_alloc 8
+    store obuf+0, b0 as u8
+    store obuf+1, b1 as u8
+    store obuf+2, b2 as u8
+    store obuf+3, b3 as u8
+    store obuf+4, b4 as u8
+    store obuf+5, b5 as u8
+    store obuf+6, b6 as u8
+    store obuf+7, b7 as u8
+    call @sa_print_bytes(&obuf, 8)
+    !handle
+    !dptr
+    !p
+    !dlen
+    !b0
+    !b1
+    !b2
+    !b3
+    !b4
+    !b5
+    !b6
+    !b7
+    !c0
+    !c1
+    !c2
+    !c3
+    !c4
+    !c5
+    !c6
+    !c7
+    !st
+    return 0
+L_FAIL:
+    obuf2 = stack_alloc 8
+    store obuf2+0, st as u64
+    call @sa_print_bytes(&obuf2, 8)
+    !handle
+    !dptr
+    !p
+    !dlen
+    !b0
+    !b1
+    !b2
+    !b3
+    !b4
+    !b5
+    !b6
+    !b7
+    !c0
+    !c1
+    !c2
+    !c3
+    !c4
+    !c5
+    !c6
+    !c7
+    return 1

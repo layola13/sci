@@ -1,0 +1,681 @@
+// Minim (1) for DEF-ASM-STUB-TRIO (muse 43021; CLAIMS clii DEF-ASM-STUB-TRIO).
+// sa_mem_copy must copy exactly count bytes, no more.
+// Buffers are 256 bytes so a buggy over-copy stays in bounds and is
+// observable instead of crashing: src = 41 42 43, then 0x44 filler,
+// src[64] = 0x01 (the byte value that stops the buggy loop);
+// dst = 256 x 0xEE sentinel. copy 3 -> expect dst[0..2] = 41 42 43 and
+// dst[3..] = EE. Prints the first 16 dst bytes, exit 0 = pass, 1 = fail.
+// Fail-before: asm stub loop uses %dl as temp byte reg while %rdx is the
+// counter (build_asm_link.zig:57-73, link_model.py:76-90); the counter is
+// polluted by data bytes, the copy runs to src[64] (65 bytes) and
+// clobbers the sentinel.
+@import "sa_std/io/print/print.sai"
+
+@main() -> i32:
+L_ENTRY:
+    src = stack_alloc 256
+    dst = stack_alloc 256
+    store src+0, 65 as u8
+    store src+1, 66 as u8
+    store src+2, 67 as u8
+    store src+3, 68 as u8
+    store src+4, 68 as u8
+    store src+5, 68 as u8
+    store src+6, 68 as u8
+    store src+7, 68 as u8
+    store src+8, 68 as u8
+    store src+9, 68 as u8
+    store src+10, 68 as u8
+    store src+11, 68 as u8
+    store src+12, 68 as u8
+    store src+13, 68 as u8
+    store src+14, 68 as u8
+    store src+15, 68 as u8
+    store src+16, 68 as u8
+    store src+17, 68 as u8
+    store src+18, 68 as u8
+    store src+19, 68 as u8
+    store src+20, 68 as u8
+    store src+21, 68 as u8
+    store src+22, 68 as u8
+    store src+23, 68 as u8
+    store src+24, 68 as u8
+    store src+25, 68 as u8
+    store src+26, 68 as u8
+    store src+27, 68 as u8
+    store src+28, 68 as u8
+    store src+29, 68 as u8
+    store src+30, 68 as u8
+    store src+31, 68 as u8
+    store src+32, 68 as u8
+    store src+33, 68 as u8
+    store src+34, 68 as u8
+    store src+35, 68 as u8
+    store src+36, 68 as u8
+    store src+37, 68 as u8
+    store src+38, 68 as u8
+    store src+39, 68 as u8
+    store src+40, 68 as u8
+    store src+41, 68 as u8
+    store src+42, 68 as u8
+    store src+43, 68 as u8
+    store src+44, 68 as u8
+    store src+45, 68 as u8
+    store src+46, 68 as u8
+    store src+47, 68 as u8
+    store src+48, 68 as u8
+    store src+49, 68 as u8
+    store src+50, 68 as u8
+    store src+51, 68 as u8
+    store src+52, 68 as u8
+    store src+53, 68 as u8
+    store src+54, 68 as u8
+    store src+55, 68 as u8
+    store src+56, 68 as u8
+    store src+57, 68 as u8
+    store src+58, 68 as u8
+    store src+59, 68 as u8
+    store src+60, 68 as u8
+    store src+61, 68 as u8
+    store src+62, 68 as u8
+    store src+63, 68 as u8
+    store src+64, 1 as u8
+    store src+65, 85 as u8
+    store src+66, 85 as u8
+    store src+67, 85 as u8
+    store src+68, 85 as u8
+    store src+69, 85 as u8
+    store src+70, 85 as u8
+    store src+71, 85 as u8
+    store src+72, 85 as u8
+    store src+73, 85 as u8
+    store src+74, 85 as u8
+    store src+75, 85 as u8
+    store src+76, 85 as u8
+    store src+77, 85 as u8
+    store src+78, 85 as u8
+    store src+79, 85 as u8
+    store src+80, 85 as u8
+    store src+81, 85 as u8
+    store src+82, 85 as u8
+    store src+83, 85 as u8
+    store src+84, 85 as u8
+    store src+85, 85 as u8
+    store src+86, 85 as u8
+    store src+87, 85 as u8
+    store src+88, 85 as u8
+    store src+89, 85 as u8
+    store src+90, 85 as u8
+    store src+91, 85 as u8
+    store src+92, 85 as u8
+    store src+93, 85 as u8
+    store src+94, 85 as u8
+    store src+95, 85 as u8
+    store src+96, 85 as u8
+    store src+97, 85 as u8
+    store src+98, 85 as u8
+    store src+99, 85 as u8
+    store src+100, 85 as u8
+    store src+101, 85 as u8
+    store src+102, 85 as u8
+    store src+103, 85 as u8
+    store src+104, 85 as u8
+    store src+105, 85 as u8
+    store src+106, 85 as u8
+    store src+107, 85 as u8
+    store src+108, 85 as u8
+    store src+109, 85 as u8
+    store src+110, 85 as u8
+    store src+111, 85 as u8
+    store src+112, 85 as u8
+    store src+113, 85 as u8
+    store src+114, 85 as u8
+    store src+115, 85 as u8
+    store src+116, 85 as u8
+    store src+117, 85 as u8
+    store src+118, 85 as u8
+    store src+119, 85 as u8
+    store src+120, 85 as u8
+    store src+121, 85 as u8
+    store src+122, 85 as u8
+    store src+123, 85 as u8
+    store src+124, 85 as u8
+    store src+125, 85 as u8
+    store src+126, 85 as u8
+    store src+127, 85 as u8
+    store src+128, 85 as u8
+    store src+129, 85 as u8
+    store src+130, 85 as u8
+    store src+131, 85 as u8
+    store src+132, 85 as u8
+    store src+133, 85 as u8
+    store src+134, 85 as u8
+    store src+135, 85 as u8
+    store src+136, 85 as u8
+    store src+137, 85 as u8
+    store src+138, 85 as u8
+    store src+139, 85 as u8
+    store src+140, 85 as u8
+    store src+141, 85 as u8
+    store src+142, 85 as u8
+    store src+143, 85 as u8
+    store src+144, 85 as u8
+    store src+145, 85 as u8
+    store src+146, 85 as u8
+    store src+147, 85 as u8
+    store src+148, 85 as u8
+    store src+149, 85 as u8
+    store src+150, 85 as u8
+    store src+151, 85 as u8
+    store src+152, 85 as u8
+    store src+153, 85 as u8
+    store src+154, 85 as u8
+    store src+155, 85 as u8
+    store src+156, 85 as u8
+    store src+157, 85 as u8
+    store src+158, 85 as u8
+    store src+159, 85 as u8
+    store src+160, 85 as u8
+    store src+161, 85 as u8
+    store src+162, 85 as u8
+    store src+163, 85 as u8
+    store src+164, 85 as u8
+    store src+165, 85 as u8
+    store src+166, 85 as u8
+    store src+167, 85 as u8
+    store src+168, 85 as u8
+    store src+169, 85 as u8
+    store src+170, 85 as u8
+    store src+171, 85 as u8
+    store src+172, 85 as u8
+    store src+173, 85 as u8
+    store src+174, 85 as u8
+    store src+175, 85 as u8
+    store src+176, 85 as u8
+    store src+177, 85 as u8
+    store src+178, 85 as u8
+    store src+179, 85 as u8
+    store src+180, 85 as u8
+    store src+181, 85 as u8
+    store src+182, 85 as u8
+    store src+183, 85 as u8
+    store src+184, 85 as u8
+    store src+185, 85 as u8
+    store src+186, 85 as u8
+    store src+187, 85 as u8
+    store src+188, 85 as u8
+    store src+189, 85 as u8
+    store src+190, 85 as u8
+    store src+191, 85 as u8
+    store src+192, 85 as u8
+    store src+193, 85 as u8
+    store src+194, 85 as u8
+    store src+195, 85 as u8
+    store src+196, 85 as u8
+    store src+197, 85 as u8
+    store src+198, 85 as u8
+    store src+199, 85 as u8
+    store src+200, 85 as u8
+    store src+201, 85 as u8
+    store src+202, 85 as u8
+    store src+203, 85 as u8
+    store src+204, 85 as u8
+    store src+205, 85 as u8
+    store src+206, 85 as u8
+    store src+207, 85 as u8
+    store src+208, 85 as u8
+    store src+209, 85 as u8
+    store src+210, 85 as u8
+    store src+211, 85 as u8
+    store src+212, 85 as u8
+    store src+213, 85 as u8
+    store src+214, 85 as u8
+    store src+215, 85 as u8
+    store src+216, 85 as u8
+    store src+217, 85 as u8
+    store src+218, 85 as u8
+    store src+219, 85 as u8
+    store src+220, 85 as u8
+    store src+221, 85 as u8
+    store src+222, 85 as u8
+    store src+223, 85 as u8
+    store src+224, 85 as u8
+    store src+225, 85 as u8
+    store src+226, 85 as u8
+    store src+227, 85 as u8
+    store src+228, 85 as u8
+    store src+229, 85 as u8
+    store src+230, 85 as u8
+    store src+231, 85 as u8
+    store src+232, 85 as u8
+    store src+233, 85 as u8
+    store src+234, 85 as u8
+    store src+235, 85 as u8
+    store src+236, 85 as u8
+    store src+237, 85 as u8
+    store src+238, 85 as u8
+    store src+239, 85 as u8
+    store src+240, 85 as u8
+    store src+241, 85 as u8
+    store src+242, 85 as u8
+    store src+243, 85 as u8
+    store src+244, 85 as u8
+    store src+245, 85 as u8
+    store src+246, 85 as u8
+    store src+247, 85 as u8
+    store src+248, 85 as u8
+    store src+249, 85 as u8
+    store src+250, 85 as u8
+    store src+251, 85 as u8
+    store src+252, 85 as u8
+    store src+253, 85 as u8
+    store src+254, 85 as u8
+    store src+255, 85 as u8
+    store dst+0, 238 as u8
+    store dst+1, 238 as u8
+    store dst+2, 238 as u8
+    store dst+3, 238 as u8
+    store dst+4, 238 as u8
+    store dst+5, 238 as u8
+    store dst+6, 238 as u8
+    store dst+7, 238 as u8
+    store dst+8, 238 as u8
+    store dst+9, 238 as u8
+    store dst+10, 238 as u8
+    store dst+11, 238 as u8
+    store dst+12, 238 as u8
+    store dst+13, 238 as u8
+    store dst+14, 238 as u8
+    store dst+15, 238 as u8
+    store dst+16, 238 as u8
+    store dst+17, 238 as u8
+    store dst+18, 238 as u8
+    store dst+19, 238 as u8
+    store dst+20, 238 as u8
+    store dst+21, 238 as u8
+    store dst+22, 238 as u8
+    store dst+23, 238 as u8
+    store dst+24, 238 as u8
+    store dst+25, 238 as u8
+    store dst+26, 238 as u8
+    store dst+27, 238 as u8
+    store dst+28, 238 as u8
+    store dst+29, 238 as u8
+    store dst+30, 238 as u8
+    store dst+31, 238 as u8
+    store dst+32, 238 as u8
+    store dst+33, 238 as u8
+    store dst+34, 238 as u8
+    store dst+35, 238 as u8
+    store dst+36, 238 as u8
+    store dst+37, 238 as u8
+    store dst+38, 238 as u8
+    store dst+39, 238 as u8
+    store dst+40, 238 as u8
+    store dst+41, 238 as u8
+    store dst+42, 238 as u8
+    store dst+43, 238 as u8
+    store dst+44, 238 as u8
+    store dst+45, 238 as u8
+    store dst+46, 238 as u8
+    store dst+47, 238 as u8
+    store dst+48, 238 as u8
+    store dst+49, 238 as u8
+    store dst+50, 238 as u8
+    store dst+51, 238 as u8
+    store dst+52, 238 as u8
+    store dst+53, 238 as u8
+    store dst+54, 238 as u8
+    store dst+55, 238 as u8
+    store dst+56, 238 as u8
+    store dst+57, 238 as u8
+    store dst+58, 238 as u8
+    store dst+59, 238 as u8
+    store dst+60, 238 as u8
+    store dst+61, 238 as u8
+    store dst+62, 238 as u8
+    store dst+63, 238 as u8
+    store dst+64, 238 as u8
+    store dst+65, 238 as u8
+    store dst+66, 238 as u8
+    store dst+67, 238 as u8
+    store dst+68, 238 as u8
+    store dst+69, 238 as u8
+    store dst+70, 238 as u8
+    store dst+71, 238 as u8
+    store dst+72, 238 as u8
+    store dst+73, 238 as u8
+    store dst+74, 238 as u8
+    store dst+75, 238 as u8
+    store dst+76, 238 as u8
+    store dst+77, 238 as u8
+    store dst+78, 238 as u8
+    store dst+79, 238 as u8
+    store dst+80, 238 as u8
+    store dst+81, 238 as u8
+    store dst+82, 238 as u8
+    store dst+83, 238 as u8
+    store dst+84, 238 as u8
+    store dst+85, 238 as u8
+    store dst+86, 238 as u8
+    store dst+87, 238 as u8
+    store dst+88, 238 as u8
+    store dst+89, 238 as u8
+    store dst+90, 238 as u8
+    store dst+91, 238 as u8
+    store dst+92, 238 as u8
+    store dst+93, 238 as u8
+    store dst+94, 238 as u8
+    store dst+95, 238 as u8
+    store dst+96, 238 as u8
+    store dst+97, 238 as u8
+    store dst+98, 238 as u8
+    store dst+99, 238 as u8
+    store dst+100, 238 as u8
+    store dst+101, 238 as u8
+    store dst+102, 238 as u8
+    store dst+103, 238 as u8
+    store dst+104, 238 as u8
+    store dst+105, 238 as u8
+    store dst+106, 238 as u8
+    store dst+107, 238 as u8
+    store dst+108, 238 as u8
+    store dst+109, 238 as u8
+    store dst+110, 238 as u8
+    store dst+111, 238 as u8
+    store dst+112, 238 as u8
+    store dst+113, 238 as u8
+    store dst+114, 238 as u8
+    store dst+115, 238 as u8
+    store dst+116, 238 as u8
+    store dst+117, 238 as u8
+    store dst+118, 238 as u8
+    store dst+119, 238 as u8
+    store dst+120, 238 as u8
+    store dst+121, 238 as u8
+    store dst+122, 238 as u8
+    store dst+123, 238 as u8
+    store dst+124, 238 as u8
+    store dst+125, 238 as u8
+    store dst+126, 238 as u8
+    store dst+127, 238 as u8
+    store dst+128, 238 as u8
+    store dst+129, 238 as u8
+    store dst+130, 238 as u8
+    store dst+131, 238 as u8
+    store dst+132, 238 as u8
+    store dst+133, 238 as u8
+    store dst+134, 238 as u8
+    store dst+135, 238 as u8
+    store dst+136, 238 as u8
+    store dst+137, 238 as u8
+    store dst+138, 238 as u8
+    store dst+139, 238 as u8
+    store dst+140, 238 as u8
+    store dst+141, 238 as u8
+    store dst+142, 238 as u8
+    store dst+143, 238 as u8
+    store dst+144, 238 as u8
+    store dst+145, 238 as u8
+    store dst+146, 238 as u8
+    store dst+147, 238 as u8
+    store dst+148, 238 as u8
+    store dst+149, 238 as u8
+    store dst+150, 238 as u8
+    store dst+151, 238 as u8
+    store dst+152, 238 as u8
+    store dst+153, 238 as u8
+    store dst+154, 238 as u8
+    store dst+155, 238 as u8
+    store dst+156, 238 as u8
+    store dst+157, 238 as u8
+    store dst+158, 238 as u8
+    store dst+159, 238 as u8
+    store dst+160, 238 as u8
+    store dst+161, 238 as u8
+    store dst+162, 238 as u8
+    store dst+163, 238 as u8
+    store dst+164, 238 as u8
+    store dst+165, 238 as u8
+    store dst+166, 238 as u8
+    store dst+167, 238 as u8
+    store dst+168, 238 as u8
+    store dst+169, 238 as u8
+    store dst+170, 238 as u8
+    store dst+171, 238 as u8
+    store dst+172, 238 as u8
+    store dst+173, 238 as u8
+    store dst+174, 238 as u8
+    store dst+175, 238 as u8
+    store dst+176, 238 as u8
+    store dst+177, 238 as u8
+    store dst+178, 238 as u8
+    store dst+179, 238 as u8
+    store dst+180, 238 as u8
+    store dst+181, 238 as u8
+    store dst+182, 238 as u8
+    store dst+183, 238 as u8
+    store dst+184, 238 as u8
+    store dst+185, 238 as u8
+    store dst+186, 238 as u8
+    store dst+187, 238 as u8
+    store dst+188, 238 as u8
+    store dst+189, 238 as u8
+    store dst+190, 238 as u8
+    store dst+191, 238 as u8
+    store dst+192, 238 as u8
+    store dst+193, 238 as u8
+    store dst+194, 238 as u8
+    store dst+195, 238 as u8
+    store dst+196, 238 as u8
+    store dst+197, 238 as u8
+    store dst+198, 238 as u8
+    store dst+199, 238 as u8
+    store dst+200, 238 as u8
+    store dst+201, 238 as u8
+    store dst+202, 238 as u8
+    store dst+203, 238 as u8
+    store dst+204, 238 as u8
+    store dst+205, 238 as u8
+    store dst+206, 238 as u8
+    store dst+207, 238 as u8
+    store dst+208, 238 as u8
+    store dst+209, 238 as u8
+    store dst+210, 238 as u8
+    store dst+211, 238 as u8
+    store dst+212, 238 as u8
+    store dst+213, 238 as u8
+    store dst+214, 238 as u8
+    store dst+215, 238 as u8
+    store dst+216, 238 as u8
+    store dst+217, 238 as u8
+    store dst+218, 238 as u8
+    store dst+219, 238 as u8
+    store dst+220, 238 as u8
+    store dst+221, 238 as u8
+    store dst+222, 238 as u8
+    store dst+223, 238 as u8
+    store dst+224, 238 as u8
+    store dst+225, 238 as u8
+    store dst+226, 238 as u8
+    store dst+227, 238 as u8
+    store dst+228, 238 as u8
+    store dst+229, 238 as u8
+    store dst+230, 238 as u8
+    store dst+231, 238 as u8
+    store dst+232, 238 as u8
+    store dst+233, 238 as u8
+    store dst+234, 238 as u8
+    store dst+235, 238 as u8
+    store dst+236, 238 as u8
+    store dst+237, 238 as u8
+    store dst+238, 238 as u8
+    store dst+239, 238 as u8
+    store dst+240, 238 as u8
+    store dst+241, 238 as u8
+    store dst+242, 238 as u8
+    store dst+243, 238 as u8
+    store dst+244, 238 as u8
+    store dst+245, 238 as u8
+    store dst+246, 238 as u8
+    store dst+247, 238 as u8
+    store dst+248, 238 as u8
+    store dst+249, 238 as u8
+    store dst+250, 238 as u8
+    store dst+251, 238 as u8
+    store dst+252, 238 as u8
+    store dst+253, 238 as u8
+    store dst+254, 238 as u8
+    store dst+255, 238 as u8
+    call @sa_mem_copy(&dst, &src, 3)
+    b0 = load dst+0 as u8
+    c0 = ne b0, 65
+    br c0 -> L_FAIL, L_C1
+L_C1:
+    b1 = load dst+1 as u8
+    c1 = ne b1, 66
+    br c1 -> L_FAIL, L_C2
+L_C2:
+    b2 = load dst+2 as u8
+    c2 = ne b2, 67
+    br c2 -> L_FAIL, L_C3
+L_C3:
+    b3 = load dst+3 as u8
+    c3 = ne b3, 238
+    br c3 -> L_FAIL, L_C4
+L_C4:
+    b4 = load dst+4 as u8
+    c4 = ne b4, 238
+    br c4 -> L_FAIL, L_C5
+L_C5:
+    b5 = load dst+5 as u8
+    c5 = ne b5, 238
+    br c5 -> L_FAIL, L_C6
+L_C6:
+    b6 = load dst+6 as u8
+    c6 = ne b6, 238
+    br c6 -> L_FAIL, L_C7
+L_C7:
+    b7 = load dst+7 as u8
+    c7 = ne b7, 238
+    br c7 -> L_FAIL, L_C8
+L_C8:
+    b8 = load dst+8 as u8
+    c8 = ne b8, 238
+    br c8 -> L_FAIL, L_C9
+L_C9:
+    b9 = load dst+9 as u8
+    c9 = ne b9, 238
+    br c9 -> L_FAIL, L_C10
+L_C10:
+    b10 = load dst+10 as u8
+    c10 = ne b10, 238
+    br c10 -> L_FAIL, L_C11
+L_C11:
+    b11 = load dst+11 as u8
+    c11 = ne b11, 238
+    br c11 -> L_FAIL, L_C12
+L_C12:
+    b12 = load dst+12 as u8
+    c12 = ne b12, 238
+    br c12 -> L_FAIL, L_C13
+L_C13:
+    b13 = load dst+13 as u8
+    c13 = ne b13, 238
+    br c13 -> L_FAIL, L_C14
+L_C14:
+    b14 = load dst+14 as u8
+    c14 = ne b14, 238
+    br c14 -> L_FAIL, L_C15
+L_C15:
+    b15 = load dst+15 as u8
+    c15 = ne b15, 238
+    br c15 -> L_FAIL, L_C16
+L_C16:
+    b16 = load dst+64 as u8
+    c16 = ne b16, 238
+    br c16 -> L_FAIL, L_C17
+L_C17:
+    b17 = load dst+100 as u8
+    c17 = ne b17, 238
+    br c17 -> L_FAIL, L_PASS
+L_PASS:
+    call @sa_print_bytes(&dst, 16)
+    !b0
+    !b1
+    !b2
+    !b3
+    !b4
+    !b5
+    !b6
+    !b7
+    !b8
+    !b9
+    !b10
+    !b11
+    !b12
+    !b13
+    !b14
+    !b15
+    !b16
+    !b17
+    !c0
+    !c1
+    !c2
+    !c3
+    !c4
+    !c5
+    !c6
+    !c7
+    !c8
+    !c9
+    !c10
+    !c11
+    !c12
+    !c13
+    !c14
+    !c15
+    !c16
+    !c17
+    !src
+    return 0
+L_FAIL:
+    call @sa_print_bytes(&dst, 16)
+    !b0
+    !b1
+    !b2
+    !b3
+    !b4
+    !b5
+    !b6
+    !b7
+    !b8
+    !b9
+    !b10
+    !b11
+    !b12
+    !b13
+    !b14
+    !b15
+    !b16
+    !b17
+    !c0
+    !c1
+    !c2
+    !c3
+    !c4
+    !c5
+    !c6
+    !c7
+    !c8
+    !c9
+    !c10
+    !c11
+    !c12
+    !c13
+    !c14
+    !c15
+    !c16
+    !c17
+    !src
+    return 1

@@ -1,0 +1,33 @@
+// Minim (3) for DEF-ASM-STUB-TRIO (muse 43021; CLAIMS clii DEF-ASM-STUB-TRIO).
+// sa_env_current_exe must return a nonzero owned buffer handle whose length
+// is nonzero (Zig side: src/runtime/sa_std/env.zig sa_env_current_exe).
+// Prints the 8-byte handle value (0 on the fail path), exit 0 = pass, 1 = fail.
+// Fail-before: neither runtime stub defines sa_env_* (build_asm_link.zig
+// embedded stub nor link_model.py RUNTIME_STUB), so the build either fails
+// at link time (undefined sa_env_current_exe) or the call returns 0.
+// Either outcome is recorded verbatim; the fix is to add the stub.
+@import "sa_std/io/print/print.sai"
+@import "sa_std/os/env.sai"
+
+@main() -> i32:
+L_ENTRY:
+    exe = call @sa_env_current_exe()
+    z = eq exe, 0
+    br z -> L_FAIL, L_C1
+L_C1:
+    n = call @sa_env_buffer_len(exe)
+    zn = eq n, 0
+    br zn -> L_FAIL, L_PASS
+L_PASS:
+    obuf = stack_alloc 8
+    store obuf+0, exe as u64
+    call @sa_print_bytes(&obuf, 8)
+    !n
+    return 0
+L_FAIL:
+    obuf2 = stack_alloc 8
+    store obuf2+0, 0 as u64
+    call @sa_print_bytes(&obuf2, 8)
+    !exe
+    !n
+    return 1
