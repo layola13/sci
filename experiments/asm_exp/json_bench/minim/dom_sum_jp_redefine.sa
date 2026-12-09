@@ -1,0 +1,103 @@
+// TRAP-1006 minim regression: flat dom_sum loop over a 40-byte-node arena.
+//
+// Mirrors @sla__dom_sum in sa_std/encoding/json_dom_sa.sa: a loop-carried
+// pointer jp advanced inside the loop. The pre-fix shape redefines the
+// still-live jp with `jp = ptr_add jp, 40`; `sa build` (LLVM route) rejects
+// it with trap 1006 RegisterRedefinition ("register is already live").
+// The fixed shape derives the next pointer into a fresh name, releases the
+// old jp, and moves it back (see L_DS_NEXT); it builds on both backends
+// and prints the node sum 660 as 8 little-endian bytes.
+//
+// Arena layout (40 bytes/node): +0 kind u64, +8 pay u64, +16 end u64,
+// +24 klen u64. Node 0 is the container (kind 6, end 4); nodes 1..3 are
+// scalars (kind 1) with (pay, klen) = (10, 100), (20, 200), (30, 300).
+// Expected sum: (100+10) + (200+20) + (300+30) = 660.
+@import "sa_std/io/print/print.sai"
+
+@minim_dom_sum(arena: ptr, idx: u64) -> u64:
+L_ENTRY:
+    off = mul idx, 40
+    p = ptr_add arena, off
+    !off
+    k = load p+0 as u64
+    is_cont = uge k, 5
+    br is_cont -> L_DS_CONT, L_DS_SCALAR
+L_DS_SCALAR:
+    !k
+    pay = load p+8 as u64
+    !p
+    !arena
+    !idx
+    return pay
+L_DS_CONT:
+    !k
+    end = load p+16 as u64
+    j = add idx, 1
+    jp = ptr_add p, 40
+    !p
+    acc = 0
+    jmp L_DS_LOOP
+L_DS_LOOP:
+    more = ult j, end
+    br more -> L_DS_STEP, L_DS_RET
+L_DS_STEP:
+    jk = load jp+0 as u64
+    kl = load jp+24 as u64
+    acc = add acc, kl
+    !kl
+    is_sc = ult jk, 5
+    !jk
+    br is_sc -> L_DS_ADD_PAY, L_DS_NEXT
+L_DS_ADD_PAY:
+    jpay = load jp+8 as u64
+    acc = add acc, jpay
+    !jpay
+    jmp L_DS_NEXT
+L_DS_NEXT:
+    jpn = ptr_add jp, 40
+    !jp
+    jp = jpn
+    j = add j, 1
+    jmp L_DS_LOOP
+L_DS_RET:
+    !jp
+    !end
+    !j
+    !arena
+    !idx
+    return acc
+
+@main() -> i32:
+L_ENTRY:
+    arena = stack_alloc 160
+    z = add 0, 0
+    one = add 0, 1
+    six = add 0, 6
+    four = add 0, 4
+    store arena+0, six as u64
+    store arena+8, z as u64
+    store arena+16, four as u64
+    store arena+24, z as u64
+    store arena+40, one as u64
+    ten = add 0, 10
+    store arena+48, ten as u64
+    store arena+56, z as u64
+    h100 = add 0, 100
+    store arena+64, h100 as u64
+    store arena+80, one as u64
+    twenty = add 0, 20
+    store arena+88, twenty as u64
+    store arena+96, z as u64
+    h200 = add 0, 200
+    store arena+104, h200 as u64
+    store arena+120, one as u64
+    thirty = add 0, 30
+    store arena+128, thirty as u64
+    store arena+136, z as u64
+    h300 = add 0, 300
+    store arena+144, h300 as u64
+    s = call @minim_dom_sum(arena, 0)
+    obuf = stack_alloc 8
+    store obuf+0, s as u64
+    call @sa_print_bytes(&obuf, 8)
+    return 0

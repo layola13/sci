@@ -944,7 +944,9 @@ L_DS_ADD_PAY:
     !jpay
     jmp L_DS_NEXT
 L_DS_NEXT:
-    jp = ptr_add jp, 40
+    jpn = ptr_add jp, 40
+    !jp
+    jp = jpn
     j = add j, 1
     jmp L_DS_LOOP
 L_DS_RET:
@@ -1109,7 +1111,9 @@ L_VD_READ:
     tok32_0 = load idx_cur+0 as u32
     tok = tok32_0 as u64
     !tok32_0
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     tag = and tok, 15
     pos = lshr tok, 4
     !tok
@@ -1132,15 +1136,12 @@ L_VD_CHK_F:
     br is_f -> L_V_FALSE, L_VD_CHK_N
 L_VD_CHK_N:
     is_n = eq tag, 11
-    !tag
     br is_n -> L_V_NULL, L_ERR_POS
 
 L_GO_OBJ:
-    !tag
     !pos
     jmp L_V_OBJ
 L_GO_ARR:
-    !tag
     !pos
     jmp L_V_ARR
 L_ERR_POS:
@@ -1157,7 +1158,9 @@ L_V_STR:
     br fast_s -> L_V_STR_FAST, L_V_STR_CHK_ESC
 L_V_STR_FAST:
     !tag2
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     pos2 = lshr tok2, 4
     !tok2
     tlen0 = sub pos2, pos
@@ -1171,7 +1174,9 @@ L_V_STR_FAST:
     store node_ptr+24, pending_klen as u64
     store node_ptr+32, cur_parent as u64
     !dl_fast
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     pending_klen = 0
     jmp L_AFTER_VAL
@@ -1213,7 +1218,9 @@ L_HAVE_9:
     !epos
     br more_e -> L_ESC_SKIP_ADV_V, L_V_STR_ESC_WRITE
 L_ESC_SKIP_ADV_V:
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     jmp L_ESC_SKIP_V
 L_V_STR_ESC_WRITE:
     dl_esc_w = load work+1120 as u64
@@ -1223,7 +1230,9 @@ L_V_STR_ESC_WRITE:
     store node_ptr+24, pending_klen as u64
     store node_ptr+32, cur_parent as u64
     !dl_esc_w
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     pending_klen = 0
     jmp L_AFTER_VAL
@@ -1509,7 +1518,9 @@ L_N_WRITE:
     store node_ptr+24, pending_klen as u64
     store node_ptr+32, cur_parent as u64
     !val_n
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     pending_klen = 0
     jmp L_AFTER_VAL_NOCHK
@@ -1577,7 +1588,9 @@ L_VT_WRITE:
     store node_ptr+16, 0 as u64
     store node_ptr+24, pending_klen as u64
     store node_ptr+32, cur_parent as u64
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     pending_klen = 0
     jmp L_AFTER_VAL_NOCHK
@@ -1646,7 +1659,9 @@ L_VF_WRITE:
     store node_ptr+16, 0 as u64
     store node_ptr+24, pending_klen as u64
     store node_ptr+32, cur_parent as u64
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     pending_klen = 0
     jmp L_AFTER_VAL_NOCHK
@@ -1713,7 +1728,9 @@ L_VN_WRITE:
     store node_ptr+16, 0 as u64
     store node_ptr+24, pending_klen as u64
     store node_ptr+32, cur_parent as u64
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     pending_klen = 0
     jmp L_AFTER_VAL_NOCHK
@@ -1737,10 +1754,14 @@ L_V_OBJ_PUSH:
     !meta_o0
     store cstack_ptr+8, meta_o as u64
     !meta_o
-    cstack_ptr = ptr_add cstack_ptr, 16
+    cstack_ptrn = ptr_add cstack_ptr, 16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     cur_parent = add cur_idx, 0
     cur_meta = 1
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     tok32_10 = load idx_cur+0 as u32
     tok_o = tok32_10 as u64
@@ -1751,8 +1772,12 @@ L_V_OBJ_PUSH:
     !tag_o
     br is_empty_o -> L_OBJ_EMPTY_POP, L_OBJ_KEY
 L_OBJ_EMPTY_POP:
-    idx_cur = ptr_add idx_cur, 4
-    cstack_ptr = ptr_add cstack_ptr, -16
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
+    cstack_ptrn = ptr_add cstack_ptr, -16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     open_ptr_eo = load cstack_ptr+0 as ptr
     meta_eo = load cstack_ptr+8 as u64
     store open_ptr_eo+16, cur_idx as u64
@@ -1909,9 +1934,13 @@ L_OKV_STR_EMIT:
     store node_ptr+32, cur_parent as u64
     !dl_kv
     !klen_fast
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
-    idx_cur = ptr_add idx_cur, 24
+    idx_curn = ptr_add idx_cur, 24
+    !idx_cur
+    idx_cur = idx_curn
     go_ks = eq g5, 5
     !g5
     br go_ks -> L_OBJ_KEY, L_CONT_FINISH_POP
@@ -2016,9 +2045,13 @@ L_OKV_N_EMIT:
     store node_ptr+32, cur_parent as u64
     !uv_n
     !klen_fast
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
-    idx_cur = ptr_add idx_cur, 20
+    idx_curn = ptr_add idx_cur, 20
+    !idx_cur
+    idx_cur = idx_curn
     go_k = eq g4_n, 5
     !g4_n
     br go_k -> L_OBJ_KEY, L_CONT_FINISH_POP
@@ -2049,10 +2082,14 @@ L_OKV_OBJ_PUSH:
     !meta_ko0
     store cstack_ptr+8, meta_ko as u64
     !meta_ko
-    cstack_ptr = ptr_add cstack_ptr, 16
+    cstack_ptrn = ptr_add cstack_ptr, 16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     cur_parent = add cur_idx, 0
     cur_meta = 1
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     t4_o32 = load idx_cur+16 as u32
     t4_o = t4_o32 as u64
@@ -2063,10 +2100,14 @@ L_OKV_OBJ_PUSH:
     !tag_ko
     br is_k_eo -> L_OKV_EMPTY_POP, L_OKV_OBJ_CONT
 L_OKV_EMPTY_POP:
-    idx_cur = ptr_add idx_cur, 20
+    idx_curn = ptr_add idx_cur, 20
+    !idx_cur
+    idx_cur = idx_curn
     jmp L_CONT_FINISH_POP
 L_OKV_OBJ_CONT:
-    idx_cur = ptr_add idx_cur, 16
+    idx_curn = ptr_add idx_cur, 16
+    !idx_cur
+    idx_cur = idx_curn
     jmp L_OBJ_KEY
 
 L_OKV_CHK_ARR:
@@ -2092,10 +2133,14 @@ L_OKV_ARR_PUSH:
     !meta_ka0
     store cstack_ptr+8, meta_ka as u64
     !meta_ka
-    cstack_ptr = ptr_add cstack_ptr, 16
+    cstack_ptrn = ptr_add cstack_ptr, 16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     cur_parent = add cur_idx, 0
     cur_meta = 0
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     t4_a32 = load idx_cur+16 as u32
     t4_a = t4_a32 as u64
@@ -2106,7 +2151,9 @@ L_OKV_ARR_PUSH:
     !tag_ka
     br is_k_ea -> L_OKV_EMPTY_POP, L_OKV_ARR_CONT
 L_OKV_ARR_CONT:
-    idx_cur = ptr_add idx_cur, 16
+    idx_curn = ptr_add idx_cur, 16
+    !idx_cur
+    idx_cur = idx_curn
     jmp L_ARR_VAL
 
 L_OKV_CHK_T:
@@ -2199,9 +2246,13 @@ L_OKV_B_EMIT:
     store node_ptr+32, cur_parent as u64
     !bval_k
     !klen_fast
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
-    idx_cur = ptr_add idx_cur, 20
+    idx_curn = ptr_add idx_cur, 20
+    !idx_cur
+    idx_cur = idx_curn
     go_kb = eq g4_b, 5
     !g4_b
     br go_kb -> L_OBJ_KEY, L_CONT_FINISH_POP
@@ -2210,7 +2261,9 @@ L_OKV_NOT_STR:
     !t3
     jmp L_OK3_TO_VAL
 L_OK3_TO_VAL:
-    idx_cur = ptr_add idx_cur, 12
+    idx_curn = ptr_add idx_cur, 12
+    !idx_cur
+    idx_cur = idx_curn
     pending_klen = add klen_fast, 0
     !klen_fast
     jmp L_VAL
@@ -2225,7 +2278,9 @@ L_OK3_BAD0:
 L_OBJ_KEY_ESC:
     pos_k = lshr t0, 4
     !t0
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     EXPAND PTR_SCAN_JSON_STR kr, data, n, pos_k
     !pos_k
     bad_kr = eq kr, 0
@@ -2256,7 +2311,9 @@ L_HAVE_13:
     !epos_k
     br more_ek -> L_ESC_SKIP_ADV_K, L_OBJ_COLON
 L_ESC_SKIP_ADV_K:
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     jmp L_ESC_SKIP_K
 
 L_OBJ_COLON:
@@ -2270,7 +2327,9 @@ L_HAVE_6:
     tok32_6 = load idx_cur+0 as u32
     ctok = tok32_6 as u64
     !tok32_6
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     ctag = and ctok, 15
     !ctok
     ok_col = eq ctag, 4
@@ -2296,10 +2355,14 @@ L_V_ARR_PUSH:
     !meta_a0
     store cstack_ptr+8, meta_a as u64
     !meta_a
-    cstack_ptr = ptr_add cstack_ptr, 16
+    cstack_ptrn = ptr_add cstack_ptr, 16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     cur_parent = add cur_idx, 0
     cur_meta = 0
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
     tok32_14 = load idx_cur+0 as u32
     tok_a = tok32_14 as u64
@@ -2310,8 +2373,12 @@ L_V_ARR_PUSH:
     !tag_a
     br is_empty_a -> L_ARR_EMPTY_POP, L_ARR_VAL
 L_ARR_EMPTY_POP:
-    idx_cur = ptr_add idx_cur, 4
-    cstack_ptr = ptr_add cstack_ptr, -16
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
+    cstack_ptrn = ptr_add cstack_ptr, -16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     open_ptr_ea = load cstack_ptr+0 as ptr
     meta_ea = load cstack_ptr+8 as u64
     store open_ptr_ea+16, cur_idx as u64
@@ -2431,9 +2498,13 @@ L_AV_N_WRITE:
     store node_ptr+24, 0 as u64
     store node_ptr+32, cur_parent as u64
     !av_val
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
-    idx_cur = ptr_add idx_cur, 8
+    idx_curn = ptr_add idx_cur, 8
+    !idx_cur
+    idx_cur = idx_curn
     av_go = eq av_g1, 5
     !av_g1
     br av_go -> L_ARR_VAL, L_CONT_FINISH_POP
@@ -2494,9 +2565,13 @@ L_AV_STR_EMIT:
     store node_ptr+24, 0 as u64
     store node_ptr+32, cur_parent as u64
     !av_sdl
-    node_ptr = ptr_add node_ptr, 40
+    node_ptrn = ptr_add node_ptr, 40
+    !node_ptr
+    node_ptr = node_ptrn
     cur_idx = add cur_idx, 1
-    idx_cur = ptr_add idx_cur, 12
+    idx_curn = ptr_add idx_cur, 12
+    !idx_cur
+    idx_cur = idx_curn
     av_sgo = eq av_sg2, 5
     !av_sg2
     br av_sgo -> L_ARR_VAL, L_CONT_FINISH_POP
@@ -2521,7 +2596,9 @@ L_HAVE_7:
     tok32_7 = load idx_cur+0 as u32
     stok = tok32_7 as u64
     !tok32_7
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     stag = and stok, 15
     !stok
     is_comma = eq stag, 5
@@ -2545,7 +2622,9 @@ L_CONT_CLOSE_ARR:
     ok_ca = eq cur_meta, 0
     br ok_ca -> L_CONT_FINISH_POP, L_ERR
 L_CONT_FINISH_POP:
-    cstack_ptr = ptr_add cstack_ptr, -16
+    cstack_ptrn = ptr_add cstack_ptr, -16
+    !cstack_ptr
+    cstack_ptr = cstack_ptrn
     open_ptr_pop = load cstack_ptr+0 as ptr
     meta_pop = load cstack_ptr+8 as u64
     store open_ptr_pop+16, cur_idx as u64
@@ -2591,7 +2670,9 @@ L_TW_STEP2:
     !s1_t
     acc = add acc, s01_t
     !s01_t
-    jp = ptr_add jp, 80
+    jpn = ptr_add jp, 80
+    !jp
+    jp = jpn
     jmp L_TW_LOOP2
 L_TW_LOOP:
     more_s = ult jp, node_ptr
@@ -2603,12 +2684,15 @@ L_TW_STEP:
     !kl
     acc = add acc, jpay
     !jpay
-    jp = ptr_add jp, 40
+    jpn = ptr_add jp, 40
+    !jp
+    jp = jpn
     jmp L_TW_LOOP
 L_TW_DONE:
     !jp
     jmp L_TOP_RESET
 L_TOP_RESET:
+    !node_ptr
     node_ptr = ptr_add arena, 0
     cur_idx = 0
     cur_parent = 0
@@ -2624,7 +2708,9 @@ L_HAVE_8:
     tok32_8 = load idx_cur+0 as u32
     ttok = tok32_8 as u64
     !tok32_8
-    idx_cur = ptr_add idx_cur, 4
+    idx_curn = ptr_add idx_cur, 4
+    !idx_cur
+    idx_cur = idx_curn
     ttag = and ttok, 15
     !ttok
     t_comma = eq ttag, 5
@@ -2647,7 +2733,9 @@ L_REFILL_ERR:
     !r_tag
     jmp L_ERR
 L_REFILL_SET:
+    !idx_cur
     idx_cur = ptr_add work, 1152
+    !idx_end
     idx_end = ptr_add idx_cur, nb_r
     !nb_r
     rt_0 = eq r_tag, 0
