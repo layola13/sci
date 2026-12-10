@@ -5304,6 +5304,28 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // Mirror the two-word option layout in sa_std/core/option/option.sal.
+    if (std.mem.indexOf(u8, source, "EXPAND OPTION_NEW_NONE ") != null)
+        try addBuiltinMacro(allocator, &macros, "OPTION_NEW_NONE", &.{"%out"}, &.{
+            "    %out = alloc 16",
+            "    store %out+Option_tag, 0 as u64",
+            "    store %out+Option_value, 0 as u64",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND OPTION_NEW_SOME ") != null)
+        try addBuiltinMacro(allocator, &macros, "OPTION_NEW_SOME", &.{ "%out", "%value" }, &.{
+            "    %out = alloc 16",
+            "    store %out+Option_tag, 1 as u64",
+            "    store %out+Option_value, %value as u64",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND OPTION_IS_SOME ") != null)
+        try addBuiltinMacro(allocator, &macros, "OPTION_IS_SOME", &.{ "%out", "%opt" }, &.{
+            "    __asm_option_tag_%out = load %opt+Option_tag as u64",
+            "    %out = eq __asm_option_tag_%out, 1",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND OPTION_GET ") != null)
+        try addBuiltinMacro(allocator, &macros, "OPTION_GET", &.{ "%out", "%opt" }, &.{
+            "    %out = load %opt+Option_value as u64",
+        });
     // VEC_REMOVE is an imported alias for VEC_TRY_REMOVE. The runtime
     // writes the removed element into an eight-byte output home.
     inline for (.{ "VEC_REMOVE", "VEC_TRY_REMOVE" }) |name| {

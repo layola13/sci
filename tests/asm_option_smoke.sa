@@ -1,0 +1,18 @@
+// Verify distinct Option tags and the Some payload on the native asm path.
+@main() -> i32:
+L_ENTRY:
+    EXPAND OPTION_NEW_NONE empty
+    EXPAND OPTION_NEW_SOME item, 57
+    EXPAND OPTION_IS_SOME no, empty
+    EXPAND OPTION_IS_SOME yes, item
+    EXPAND OPTION_GET payload, item
+    a = eq no, 0
+    b = eq yes, 1
+    c = eq payload, 57
+    tags = and a, b
+    ok = and tags, c
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
