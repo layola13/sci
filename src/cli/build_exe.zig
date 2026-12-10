@@ -666,7 +666,10 @@ pub fn wasmStdArchivePath(allocator: std.mem.Allocator, target: WasmTarget, stde
 }
 
 pub fn emitOptLevel(debug: bool, optimization: driver.Optimization) u8 {
-    if (debug) return 0;
+    // DWARF and optimization are orthogonal: -g alone keeps the O0
+    // debugging experience, an explicit --release-* level still
+    // applies (and debug info is emitted alongside it).
+    if (debug and optimization == .none) return 0;
     return switch (optimization) {
         .none => 0,
         .release_small => 1,

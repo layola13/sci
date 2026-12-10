@@ -159,7 +159,7 @@ pub fn argvForExe(
     if (debug) {
         try argv.items.append("-g");
     }
-    try argv.items.append(if (debug) "-O0" else switch (optimization) {
+    try argv.items.append(if (debug and optimization == .none) "-O0" else switch (optimization) {
         .none => "-O0",
         .release_small => "-O1",
         .release_fast => "-O3",
@@ -230,7 +230,7 @@ pub fn argvForObj(
     if (debug) {
         try argv.items.append("-g");
     }
-    try argv.items.append(if (debug) "-O0" else switch (optimization) {
+    try argv.items.append(if (debug and optimization == .none) "-O0" else switch (optimization) {
         .none => "-O0",
         .release_small => "-O1",
         .release_fast => "-O3",
@@ -268,7 +268,7 @@ pub fn argvForAsmExe(
     if (debug) {
         try argv.items.append("-g");
     }
-    try argv.items.append(if (debug) "-O0" else switch (optimization) {
+    try argv.items.append(if (debug and optimization == .none) "-O0" else switch (optimization) {
         .none => "-O0",
         .release_small => "-O1",
         .release_fast => "-O3",
@@ -544,7 +544,7 @@ pub fn argvForShared(
     if (debug) {
         try argv.items.append("-g");
     }
-    try argv.items.append(if (debug) "-O0" else switch (optimization) {
+    try argv.items.append(if (debug and optimization == .none) "-O0" else switch (optimization) {
         .none => "-O0",
         .release_small => "-O1",
         .release_fast => "-O3",
