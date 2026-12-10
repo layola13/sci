@@ -2702,6 +2702,7 @@ const ptr_returning_calls = [_][]const u8{
     "sa_vec_extend",
     "sa_vec_extend_from_slice",
     "sa_vec_extend_vec",
+    "sa_mem_realloc",
     "sa_vec_new",
     "sa_vec_push",
     "sa_vec_push_borrow_ret",
@@ -5217,6 +5218,28 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // Match the value/length semantics of sa_std's VEC_CLONE. Allocate the
+    // backing buffer through the same runtime that VEC_PUSH uses for growth.
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_CLONE ") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_CLONE", &.{ "%out_vec", "%vec_reg", "%elem_size" }, &.{
+            "    __clone_len_%out_vec = load %vec_reg+Vec_len as u64",
+            "    __clone_ptr_%out_vec = load %vec_reg+Vec_ptr as ptr",
+            "    EXPAND NUM_U64_CHECKED_MUL __clone_ok_%out_vec, __clone_bytes_%out_vec, __clone_len_%out_vec, %elem_size",
+            "    br __clone_ok_%out_vec -> L_CLONE_SIZE_OK, L_CLONE_FAIL",
+            "L_CLONE_FAIL:",
+            "    panic(1209)",
+            "L_CLONE_SIZE_OK:",
+            "    %out_vec = call @sa_vec_new()",
+            "    __clone_empty_%out_vec = eq __clone_bytes_%out_vec, 0",
+            "    br __clone_empty_%out_vec -> L_CLONE_END, L_CLONE_COPY",
+            "L_CLONE_COPY:",
+            "    __clone_buf_%out_vec = call @sa_mem_realloc(0, __clone_bytes_%out_vec)",
+            "    call @sa_mem_copy(__clone_buf_%out_vec, __clone_ptr_%out_vec, __clone_bytes_%out_vec)",
+            "    store %out_vec+Vec_ptr, __clone_buf_%out_vec as ptr",
+            "    store %out_vec+Vec_cap, __clone_len_%out_vec as u64",
+            "    store %out_vec+Vec_len, __clone_len_%out_vec as u64",
+            "L_CLONE_END:",
+        });
     // Match the imported sa_std/core/memory/raw.sa Box definitions.
     // The source definition, when present, takes precedence.
     if (std.mem.indexOf(u8, source, "EXPAND BOX_NEW ") != null)
