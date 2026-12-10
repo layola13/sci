@@ -1,0 +1,17 @@
+// Producer and consumers on a three-level nested macro all use ordinary integers.
+[MACRO] OWNED_INC %out, %value
+    %out = add %value, 1
+[END_MACRO]
+[MACRO] OWNED_TWICE %out, %value
+    EXPAND OWNED_INC first_%out, %value
+    EXPAND OWNED_INC %out, first_%out
+[END_MACRO]
+[MACRO] OWNED_FORWARD %out, %value
+    EXPAND OWNED_TWICE %out, %value
+[END_MACRO]
+@main() -> i32:
+L_ENTRY:
+    EXPAND OWNED_FORWARD item, 18
+    EXPAND OWNED_FORWARD other, 20
+    result = add item, other
+    return result
