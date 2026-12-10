@@ -91,6 +91,7 @@ def build_into(root, exp, sa, out, work, env, args):
             raise SystemExit("compile %s: %s" % (c, p.stderr.decode()[:500]))
         libs.append(o)
 
+    first_module = len(libs)
     files = sorted((root / "sa_std").rglob("*.sa"))
 
     def build_one(f):
@@ -121,6 +122,15 @@ def build_into(root, exp, sa, out, work, env, args):
              [str(p) for p in libs], env, root)
     if ar.returncode != 0:
         raise SystemExit("ar failed: " + ar.stderr.decode()[:500])
+    # Hosted executables get their entire handle registry and host ABI from
+    # the native sa_std runtime. Never mix the freestanding host providers
+    # into that link: similarly named handles are not interchangeable.
+    hosted = work / "libsa_std_asm_modules.a"
+    hr = run([args.ar, "rcs", str(hosted)] +
+             [str(p) for p in libs[first_module:]], env, root)
+    if hr.returncode != 0:
+        raise SystemExit("module archive failed: " + hr.stderr.decode()[:500])
+    os.replace(hosted, out / hosted.name)
     sha = hashlib.sha256(tmp_arc.read_bytes()).hexdigest()
     tmp_manifest = work / "std_objects.json"
     tmp_manifest.write_text(

@@ -277,10 +277,11 @@ pub fn printCommandHelp(writer: anytype, cmd: Command, args: []const []const u8)
             try writer.writeAll("Options:\n");
             try writer.writeAll("  -o <path>                      Output assembly path (default: <input>.s)\n");
             try writer.writeAll("  --lib                          Omit the _start stub (module object for multi-file linking)\n");
-            try writer.writeAll("  --asm-driver=system|zigcc|lld  Assemble + link the emitted .s into -o (default: emit .s only)\n");
+            try writer.writeAll("  --asm-driver=<driver>          Assemble + link the emitted .s into -o (default: emit .s only)\n");
             try writer.writeAll("                                 system = as --64 + ld -static (existing link model);\n");
             try writer.writeAll("                                 zigcc  = zig cc assembles and links in one invocation;\n");
-            try writer.writeAll("                                 lld    = as --64 assembles, then ld.lld links directly\n");
+            try writer.writeAll("                                 lld    = as --64 assembles, then ld.lld links directly;\n");
+            try writer.writeAll("                                 hosted = host C startup + native host services + SA modules (Linux x86-64)\n");
             try writer.writeAll("  --asm-opt=off|roundtrip|basic  Peephole passes: off (byte-identical), roundtrip (default), basic (full CB 57 set)\n");
             try writer.writeAll("  --asm-retpoline=off|on        Lower indirect call/jump sites through a retpoline thunk (default off)\n");
             try writer.writeAll("  --asm-cet=off|on              Emit endbr64 at indirect entries + IBT property note (default off)\n");

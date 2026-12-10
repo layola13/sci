@@ -1,0 +1,26 @@
+// Set SA_ASM_HOSTED_TEST=works. The native runtime must create, read and
+// release the same handle. No freestanding handle implementation participates.
+@extern sa_env_get(key: ptr, len: u64) -> u64
+@extern sa_env_buffer_len(handle: u64) -> u64
+@extern sa_env_buffer_data(handle: u64) -> ptr
+@extern sa_env_buffer_free(handle: u64) -> i32
+@const KEY = utf8:"SA_ASM_HOSTED_TEST"
+@main() -> i32:
+L_ENTRY:
+    h = call @sa_env_get(&KEY, 18)
+    n = call @sa_env_buffer_len(h)
+    p = call @sa_env_buffer_data(h)
+    ok = eq n, 5
+    br ok -> L_DATA, L_FAIL
+L_DATA:
+    first = load p+0 as u8
+    last = load p+4 as u8
+    status = call @sa_env_buffer_free(h)
+    a = eq first, 119
+    b = eq last, 115
+    same = and a, b
+    br same -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
