@@ -686,7 +686,10 @@ test "argv helpers choose the requested optimization" {
     var exe_debug = try argvForExe(std.testing.allocator, "input.bc", "out.exe", .release_fast, "/repo/artifacts/sa_std/libsa_std.a", &.{}, true, null);
     defer exe_debug.deinit();
     try std.testing.expectEqualStrings("-g", exe_debug.slice()[3]);
-    try std.testing.expectEqualStrings("-O0", exe_debug.slice()[4]);
+    try std.testing.expectEqualStrings("-O3", exe_debug.slice()[4]);
+    var exe_debug_default = try argvForExe(std.testing.allocator, "input.bc", "out.exe", .none, "/repo/artifacts/sa_std/libsa_std.a", &.{}, true, null);
+    defer exe_debug_default.deinit();
+    try std.testing.expectEqualStrings("-O0", exe_debug_default.slice()[4]);
     for (exe_debug.slice()) |arg| {
         try std.testing.expect(!std.mem.eql(u8, arg, "-Wl,--strip-debug"));
         try std.testing.expect(!std.mem.eql(u8, arg, "-Wl,--gc-sections"));
