@@ -1,0 +1,27 @@
+// Clone a Vec<u8> and grow the clone without modifying the original.
+@main() -> i32:
+L_ENTRY:
+    EXPAND VEC_NEW original
+    EXPAND VEC_PUSH original, 11, 1
+    EXPAND VEC_PUSH original, 22, 1
+    EXPAND VEC_CLONE cloned, original, 1
+    EXPAND VEC_PUSH cloned, 33, 1
+    own_len = load original+Vec_len as u64
+    cloned_len = load cloned+Vec_len as u64
+    cloned_buf = load cloned+Vec_ptr as ptr
+    first = load cloned_buf+0 as u8
+    second = load cloned_buf+1 as u8
+    last = load cloned_buf+2 as u8
+    lengths = add own_len, cloned_len
+    head = add first, second
+    contents = add head, last
+    a = eq lengths, 5
+    b = eq contents, 66
+    ok = and a, b
+    EXPAND VEC_FREE cloned
+    EXPAND VEC_FREE original
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
