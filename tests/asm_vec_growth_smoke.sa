@@ -1,0 +1,37 @@
+// Assemble and link with the current asm std archive:
+//   sa build-asm tests/asm_vec_growth_smoke.sa --asm-driver=system -o /tmp/asm_vec_growth
+// The vector crosses multiple growth steps and preserves the values.
+@main() -> i32:
+L_ENTRY:
+    EXPAND NUM_U64_CHECKED_ADD add_ok, add_value, -1, 1
+    EXPAND NUM_U64_CHECKED_MUL mul_ok, mul_value, 4294967296, 4294967296
+    add_good = or add_ok, add_value
+    mul_good = or mul_ok, mul_value
+    failed = or add_good, mul_good
+    br failed -> L_FAIL, L_INIT
+L_INIT:
+    EXPAND VEC_NEW values
+    i = add 0, 0
+    jmp L_PUSH
+L_PUSH:
+    EXPAND VEC_PUSH values, i, 1
+    i = add i, 1
+    more = ult i, 40
+    br more -> L_PUSH, L_CHECK_LEN
+L_CHECK_LEN:
+    len = load values+Vec_len as u64
+    len_ok = eq len, 40
+    br len_ok -> L_CHECK_VALUES, L_FAIL
+L_CHECK_VALUES:
+    buf = load values+Vec_ptr as ptr
+    first = load buf+0 as u8
+    last = load buf+39 as u8
+    first_ok = eq first, 0
+    last_ok = eq last, 39
+    ok = and first_ok, last_ok
+    EXPAND VEC_FREE values
+    br ok -> L_DONE, L_FAIL
+L_DONE:
+    return 0
+L_FAIL:
+    return 1

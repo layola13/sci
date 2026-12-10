@@ -251,6 +251,20 @@ fn sliceMacroCall(line: []const u8) ?SliceMacroCall {
     return .{ .kind = kind, .args = std.mem.trimStart(u8, rest[end..], " \t") };
 }
 
+const CheckedU64Call = struct { multiply: bool, args: []const u8 };
+
+fn checkedU64Call(line: []const u8) ?CheckedU64Call {
+    if (!hasHeadWord(line, "EXPAND")) return null;
+    const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+    inline for (.{ "NUM_U64_CHECKED_ADD", "NUM_U64_CHECKED_MUL" }) |name| {
+        if (hasHeadWord(rest, name)) return .{
+            .multiply = std.mem.endsWith(u8, name, "MUL"),
+            .args = std.mem.trimStart(u8, rest[name.len..], " \t"),
+        };
+    }
+    return null;
+}
+
 fn isMacroDecl(line: []const u8) bool {
     return std.mem.startsWith(u8, line, "[MACRO]") or std.mem.startsWith(u8, line, "[END_MACRO]");
 }
@@ -755,6 +769,7 @@ fn stackAllocSize(text_in: []const u8) i64 {
     if (std.fmt.parseInt(i64, text, 10)) |n| return @max(n, 8) else |_| {}
     const known = [_]struct { name: []const u8, size: i64 }{
         .{ .name = "Slice_SIZE", .size = 16 },
+        .{ .name = "Vec_SIZE", .size = 24 },
         .{ .name = "DefaultHasher_SIZE", .size = 8 },
     };
     for (known) |k| if (std.mem.eql(u8, text, k.name)) return k.size;
@@ -764,7 +779,8 @@ fn stackAllocSize(text_in: []const u8) i64 {
 fn isDynamicStackSize(text_in: []const u8) bool {
     const text = std.mem.trim(u8, text_in, " \t");
     if (std.fmt.parseInt(i64, text, 10)) |_| return false else |_| {}
-    return !std.mem.eql(u8, text, "Slice_SIZE") and !std.mem.eql(u8, text, "DefaultHasher_SIZE");
+    return !std.mem.eql(u8, text, "Slice_SIZE") and !std.mem.eql(u8, text, "Vec_SIZE") and
+        !std.mem.eql(u8, text, "DefaultHasher_SIZE");
 }
 
 fn isPointerReturningCall(rhs: []const u8, declared_ptr_returns: *const std.StringHashMap(void)) bool {
@@ -777,6 +793,15 @@ fn isPointerReturningCall(rhs: []const u8, declared_ptr_returns: *const std.Stri
 fn collectVarNames(func: *Func, raw: []const u8, declared_ptr_returns: *const std.StringHashMap(void)) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
+    if (checkedU64Call(line)) |macro| {
+        var parts = std.mem.splitScalar(u8, macro.args, ',');
+        for (0..2) |_| {
+            const dest = plainName(std.mem.trim(u8, parts.next() orelse return error.BadOp, " \t"));
+            if (dest.len == 0) return error.BadOp;
+            _ = try func.reserve(dest, 8);
+        }
+        return;
+    }
     if (sliceMacroCall(line)) |macro| {
         if (macro.kind == .init) return; // Writes an existing Slice, not a new destination.
         const comma = std.mem.indexOfScalar(u8, macro.args, ',') orelse return error.BadOp;
@@ -3328,6 +3353,27 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    leaq {s}(%rip), %rax", .{label});
             try writer.writeAll("    movq %rax, 0(%r10)\n");
             try encoder.line(writer, "    movq ${d}, 8(%r10)", .{len});
+            continue;
+        }
+        if (checkedU64Call(line)) |macro| {
+            const args = try splitOperandList(macro.args, func.var_offsets.allocator);
+            defer args.deinit();
+            if (args.items.len != 4) return error.BadOp;
+            const ok = plainName(args.items[0]);
+            const value = plainName(args.items[1]);
+            try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+            try evalOperand(writer, func, parseOperand(args.items[3]), "rcx");
+            if (macro.multiply)
+                try writer.writeAll("    mulq %rcx\n")
+            else
+                try writer.writeAll("    addq %rcx, %rax\n");
+            // Both checked operations return zero as the value on overflow.
+            // mov/setcc do not change the flags left by the operation.
+            try writer.writeAll("    movq $0, %r8\n    setnc %r8b\n    movq $0, %r9\n    cmovcq %r9, %rax\n");
+            invalidateVar(func, ok);
+            invalidateVar(func, value);
+            try storeRegToVar(writer, func, value, "rax", false);
+            try storeRegToVar(writer, func, ok, "r8", false);
             continue;
         }
         if (sliceMacroCall(line)) |macro| {

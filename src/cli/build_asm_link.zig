@@ -82,9 +82,70 @@ const runtime_stub =
     \\2:  ret
     \\sa_mem_free:
     \\    ret
+    \\// The freestanding asm allocator must not pass bump-heap pointers
+    \\// to libc realloc. Keep realloc-owned blocks in a bounded separate arena.
+    \\// The shim never returns NULL to generated Vec code on allocation failure.
+    \\.p2align 4
     \\sa_mem_realloc:
-    \\    movq %rdi, %rax
+    \\    movq %rdi, %r8
+    \\    movq %rsi, %r11
+    \\    testq %r11, %r11
+    \\    jnz .Lsa_ra_nonzero
+    \\    movq $1, %r11
+    \\.Lsa_ra_nonzero:
+    \\    cmpq $8388600, %r11
+    \\    ja .Lsa_ra_fail
+    \\    leaq __sa_realloc_storage(%rip), %r9
+    \\    xorq %rcx, %rcx
+    \\    testq %r8, %r8
+    \\    jz .Lsa_ra_reserve
+    \\    leaq 8(%r9), %rax
+    \\    cmpq %rax, %r8
+    \\    jb .Lsa_ra_fail
+    \\    leaq 8388608(%r9), %rax
+    \\    cmpq %rax, %r8
+    \\    jae .Lsa_ra_fail
+    \\    testq $7, %r8
+    \\    jnz .Lsa_ra_fail
+    \\    movq -8(%r8), %rcx
+    \\    movq %rcx, %rax
+    \\    shrq $32, %rax
+    \\    cmpq $0x53415241, %rax
+    \\    jne .Lsa_ra_fail
+    \\    movl %ecx, %ecx
+    \\    leaq (%r8,%rcx), %rax
+    \\    leaq 8388608(%r9), %rdx
+    \\    cmpq %rdx, %rax
+    \\    ja .Lsa_ra_fail
+    \\    cmpq %r11, %rcx
+    \\    cmovaq %r11, %rcx
+    \\.Lsa_ra_reserve:
+    \\    leaq 15(%r11), %rsi
+    \\    andq $-8, %rsi
+    \\    movq __sa_realloc_used(%rip), %rax
+    \\.Lsa_ra_retry:
+    \\    leaq (%rax,%rsi), %rdx
+    \\    cmpq $8388608, %rdx
+    \\    ja .Lsa_ra_fail
+    \\    lock cmpxchgq %rdx, __sa_realloc_used(%rip)
+    \\    jne .Lsa_ra_retry
+    \\    movabsq $0x5341524100000000, %rdx
+    \\    orq %r11, %rdx
+    \\    movq %rdx, (%r9,%rax)
+    \\    leaq 8(%r9,%rax), %r10
+    \\    movq %r10, %rdi
+    \\    movq %r8, %rsi
+    \\    cld
+    \\    rep movsb
+    \\    movq %r10, %rax
     \\    ret
+    \\.Lsa_ra_fail:
+    \\    movl $168, %edi
+    \\    movl $231, %eax
+    \\    syscall
+    \\    ud2
+    \\.lcomm __sa_realloc_storage, 8388608
+    \\.lcomm __sa_realloc_used, 8
     \\
     \\// seg-63: minimal native I/O + monotonic clock for SA-source bench
     \\// drivers on the asm route. These are infrastructure only: the timed
