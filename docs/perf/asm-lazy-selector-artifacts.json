@@ -1,0 +1,45 @@
+{
+  "control": {
+    "set_equal": 6,
+    "lines": 266,
+    "calls": [
+      "sa_mem_realloc"
+    ],
+    "width_stores": {
+      "movq": 6,
+      "movb": 2,
+      "movw": 2,
+      "movl": 2
+    },
+    "growth_exit_paths": {
+      "L_GROW_CAP_OVERFLOW": 1205,
+      "L_GROW_BYTES_OVERFLOW": 1206
+    },
+    "asm_sha256": "6293bcc5b8b686052a44dfb0b2b61215aa09aee9f9a3df61258838ce00049435",
+    "original_code_sha256": "54b9885490acfa457f440ee45f87ab4f798ff2e4ef2f180fde3039af2b24e012",
+    "module_sha256": "b3a4b17b97afd8e9e58bae164b0c2e7f1dec3c6831ec4cbbaf50c8b10a542363",
+    "fixture": "PASS ordinary checked pushes and retained packed values: 49188 checks"
+  },
+  "trial": {
+    "set_equal": 0,
+    "lines": 230,
+    "calls": [
+      "sa_mem_realloc"
+    ],
+    "width_stores": {
+      "movq": 6,
+      "movb": 2,
+      "movw": 2,
+      "movl": 2
+    },
+    "growth_exit_paths": {
+      "L_GROW_CAP_OVERFLOW": 1205,
+      "L_GROW_BYTES_OVERFLOW": 1206
+    },
+    "asm_sha256": "1ca92fa467f4ca81d0c8aa17ef4e034b7899580540d542a0bc7f24f8721dbd4b",
+    "original_code_sha256": "f22fbe7c6746e61631c8fc92ebf663eb9f0fb63267f9a723d599899eabd4556b",
+    "module_sha256": "aad6f690ab4021e167c24e15d10bfc3f8383d0365180506d9a847dc983ec48ab",
+    "fixture": "PASS ordinary checked pushes and retained packed values: 49188 checks"
+  },
+  "native_sha256": "bc63f4fbed321da17b5452944cfa46500a384fb5bed8642f0adc735fe3f02b64"
+}
