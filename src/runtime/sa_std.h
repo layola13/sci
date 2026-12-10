@@ -1213,6 +1213,9 @@ int32_t sa_cookie_value(uint64_t handle, const uint8_t **out_ptr, uint64_t *out_
 /* HTTP server. Handles are opaque pointers; integer returns are status codes. */
 uint32_t sa_http_server_accept(void *server, void **out_req);
 uint32_t sa_http_server_accept_v2(void *server, uint32_t timeout_ms, void **out_req);
+/* Empty queue: would_block (1) without parking. Nonzero parse_ms governs
+ * fresh heads and post-parse reads; recycled heads keep their usual probe. */
+uint32_t sa_http_server_try_ready_v2(void *server, uint32_t parse_ms, void **out_req);
 uint32_t sa_http_server_free(void *server);
 uint32_t sa_http_server_free_v2(void *server);
 uint32_t sa_http_server_new(void **out_server);

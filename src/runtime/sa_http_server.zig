@@ -54,7 +54,9 @@ pub const sa_http_server_websocket_upgrade = @import("sa_http_server/h04.zig").s
 pub const sa_http_server_websocket_read = @import("sa_http_server/h04.zig").sa_http_server_websocket_read;
 pub const sa_http_server_websocket_write = @import("sa_http_server/h04.zig").sa_http_server_websocket_write;
 pub const sa_http_server_websocket_free = @import("sa_http_server/h04.zig").sa_http_server_websocket_free; pub const sa_http_server_new_v2 = @import("sa_http_server/h04.zig").sa_http_server_new_v2;
-pub const sa_http_server_start_v2 = @import("sa_http_server/h04.zig").sa_http_server_start_v2; pub const sa_http_server_accept_v2 = @import("sa_http_server/h04.zig").sa_http_server_accept_v2;
+pub const sa_http_server_start_v2 = @import("sa_http_server/h04.zig").sa_http_server_start_v2;
+pub const sa_http_server_try_ready_v2 = @import("sa_http_server/h04.zig").sa_http_server_try_ready_v2;
+pub const sa_http_server_accept_v2 = @import("sa_http_server/h04.zig").sa_http_server_accept_v2;
 pub const sa_http_server_hist_v2 = @import("sa_http_server/h04.zig").sa_http_server_hist_v2; pub const sa_http_server_hist_reset_v2 = @import("sa_http_server/h04.zig").sa_http_server_hist_reset_v2;
 pub const sa_http_server_req_free_v2 = @import("sa_http_server/h04.zig").sa_http_server_req_free_v2;
 pub const sa_http_server_resp_new_v2 = @import("sa_http_server/h04.zig").sa_http_server_resp_new_v2;
