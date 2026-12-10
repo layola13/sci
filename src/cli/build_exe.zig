@@ -601,7 +601,13 @@ pub fn executeBuildAsm(
     var imports: ?@import("../flattener/importexpansion.zig").ImportExpansion = null;
     defer if (imports) |*expanded| expanded.deinit(a);
     if (asm_driver == .hosted) {
-        imports = flattener.expandImports(a, source, source_path, null, null) catch |err| {
+        // The resolver cache embeds source identities. A null context may
+        // replay a fragment from a different checkout even when this hosted
+        // build has an explicitly staged SDK. Use the actual CLI std root.
+        const std_root = try stdRootFromEnv(a);
+        const project_dir = std.fs.path.dirname(source_path) orelse ".";
+        const resolve_ctx = flattener.ResolveContext{ .options = .{ .project_root = project_dir, .std_root = std_root } };
+        imports = flattener.expandImports(a, source, source_path, null, resolve_ctx) catch |err| {
             try stderr.print("error: hosted asm cannot resolve imports for {s}: {s}\n", .{ source_path, @errorName(err) });
             return 1;
         };
