@@ -1,0 +1,48 @@
+{
+  "asm_source_sha256": "6293bcc5b8b686052a44dfb0b2b61215aa09aee9f9a3df61258838ce00049435",
+  "native_sdk_sha256": "bc63f4fbed321da17b5452944cfa46500a384fb5bed8642f0adc735fe3f02b64",
+  "module_archive_sha256": "b3a4b17b97afd8e9e58bae164b0c2e7f1dec3c6831ec4cbbaf50c8b10a542363",
+  "namespace_checks": {
+    "A": [
+      {
+        "sha256_original_object": "61775926a2ac3907ccb2ca01eb75b073464265b82be02458db0032c98480d233",
+        "text_sha256": "54b9885490acfa457f440ee45f87ab4f798ff2e4ef2f180fde3039af2b24e012",
+        "verified_text_relocations": 7387,
+        "origin": "asm-visible.o"
+      }
+    ],
+    "L": [
+      {
+        "sha256_original_object": "348f74a3e0cf15816121e4d6de97a63b8665a952645c2b7b4427657cf7a05e4c",
+        "text_sha256": "0c74272bd4191d4e5593d78e800332199dd1414d84fce039c8ff6fd0e3015332",
+        "verified_text_relocations": 2074,
+        "origin": "redis_cgu_0.o"
+      },
+      {
+        "sha256_original_object": "14b47cc8d07a2623e81314aeabcb99daeb9a2271aacc61eac5fa247aeeb4e77e",
+        "text_sha256": "50150a07526337725162a7d2d77c70f5b56da06b192cd6527476c443ba5caa94",
+        "verified_text_relocations": 2498,
+        "origin": "redis_cgu_1.o"
+      },
+      {
+        "sha256_original_object": "15f28171011014e33bd4e2072e834cb570dbf7e3c7e34f4a2aec77137e323d9c",
+        "text_sha256": "fc13b15ba3aa1456c2993a1751c619482397d68585d26fa7e1a7f49327735728",
+        "verified_text_relocations": 2246,
+        "origin": "redis_cgu_2.o"
+      },
+      {
+        "sha256_original_object": "e34db87988717610af1a038ca69fa5b6898159b123f2b55088afa8537d96c792",
+        "text_sha256": "e2de452e6eb2258853be82789cdc63cdc117b8d96782e2921ed00e490810048b",
+        "verified_text_relocations": 2150,
+        "origin": "redis_cgu_3.o"
+      }
+    ]
+  },
+  "executables": {
+    "asm-first": "bb7352f01502829ffee0452329a7cb7468cb3dedb01911c762f375c85ac4d1fa",
+    "llvm-first": "0e84d077e44534ed014ab231a267b9142a8ca8a3469b685c1822e571f8f07d88",
+    "separate-ASM": "50f065b67f41e7e76c09088e48b96d50388111a306e81423bdb326a75caaf2ed",
+    "separate-LLVM": "f2cf599e45aa11107c4870262ae153d5844c44624149f8e13d963d032cd1591d"
+  },
+  "cpu": 1
+}
