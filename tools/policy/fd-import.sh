@@ -10,8 +10,10 @@ fixture=$(mktemp -d "$work/fd-import.XXXXXXXX")
 trap 'rm -rf -- "$fixture"' EXIT
 cd -- "$fixture"
 export TMPDIR="$PWD"
-cc -Wall -Wextra -Werror -I"$repo/src/runtime" "$repo/tools/policy/fd-import.c" \
-    "$archive" -no-pie -Wl,--gc-sections -L"$libdir" -licuuc -licudata -lm -lpthread -ldl -lz -o abi
+for suite in fd-generic fd-import; do
+    cc -Wall -Wextra -Werror -I"$repo/src/runtime" "$repo/tools/policy/$suite.c" \
+        "$archive" -no-pie -Wl,--gc-sections -L"$libdir" -licuuc -licudata -lm -lpthread -ldl -lz -o "$suite"
+done
 unset SA_POLICY_REQUIRED SA_POLICY_ALLOW_ALL SA_POLICY_JSON SA_POLICY_FILE SA_POLICY_TOKENS_JSON SA_AUDIT_FILE
 for mode in missing denied managed trusted; do
     mkdir "$mode"
@@ -23,6 +25,7 @@ for mode in missing denied managed trusted; do
             managed) export SA_POLICY_JSON='{"permissions":{"net":{"mode":"allow"},"fs":{"mode":"allow"},"env":{"mode":"allow"},"run":{"mode":"allow"},"time":{"mode":"allow"},"random":{"mode":"allow"}}}' ;;
             trusted) export SA_POLICY_ALLOW_ALL=1 ;;
         esac
-        ../abi "$mode"
+        ../fd-generic "$mode" <owned.txt
+        ../fd-import "$mode"
     )
 done

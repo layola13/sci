@@ -138,6 +138,7 @@ pub export fn sa_host_is_bun() i32 {
 pub export fn sa_std_fd_from_raw(fd: i32, out_handle: ?*u64) i32 {
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     if (fd < 0) return finish(SA_STD_ERR_INVALID_ARGUMENT);
     while (!sa_std.registry_mutex.tryLock()) {
         std.Thread.yield() catch {};
@@ -149,6 +150,7 @@ pub export fn sa_std_fd_from_raw(fd: i32, out_handle: ?*u64) i32 {
 }
 
 pub export fn sa_std_fd_close_raw(fd: i32) i32 {
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     if (fd < 0) return finish(SA_STD_ERR_INVALID_ARGUMENT);
     lxClose(@as(std.posix.fd_t, @intCast(fd)));
     return finish(SA_STD_OK);

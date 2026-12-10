@@ -84,6 +84,7 @@ fn lxIsatty(fd: std.posix.fd_t) bool {
 pub export fn sa_std_fd_as_raw(handle: u64, out_fd: ?*i32) i32 {
     const fd_ptr = out_fd orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     fd_ptr.* = -1;
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     while (!sa_std.registry_mutex.tryLock()) {
         std.Thread.yield() catch {};
     }
@@ -113,6 +114,7 @@ pub export fn sa_std_fd_dup(handle: u64, out_handle: ?*u64) i32 {
 pub export fn sa_std_fd_dup_raw(fd: i32, out_handle: ?*u64) i32 {
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     if (fd < 0) return finish(SA_STD_ERR_INVALID_ARGUMENT);
 
     const source_fd = @as(std.posix.fd_t, @intCast(fd));

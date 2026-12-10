@@ -101,3 +101,14 @@ no Windows execution is claimed. The fixture defaults to strict acceptance;
 when a builder disallows AF_UNIX creation, `FD_ALLOW_UNAVAILABLE=1` reports
 those unavailable shapes explicitly as skips, never as passes. This slice does **not** certify other
 descriptor accessors, cross-context handle use, network paths or external FFI.
+
+
+The generic Linux raw bridge (`sa_std_fd_{from_raw,dup_raw,close_raw,as_raw,into_raw}`)
+uses that same check. A denied borrow/move returns the existing invalid-fd
+sentinel (-1); a denied adoption/duplication clears the outgoing handle.
+Neither failure consumes the resource. Managed handle-to-handle duplication
+and closing intentionally do not expose an OS descriptor. The same driver
+also runs 20 independent generic-bridge assertions across the four modes,
+using a private regular file and a redirected fixture-owned input stream.
+These tests verify bytes after a denied move, ordinary managed use, and the
+trusted transfer/duplicate/borrow/close lifetime.
