@@ -595,7 +595,19 @@ pub fn executeBuildAsm(
     };
     var aw: std.Io.Writer.Allocating = .init(a);
     defer aw.deinit();
-    emit_x86.emitSourceWithOpts(a, source, &aw.writer, !lib_mode and asm_driver != .hosted, .{
+    // Hosted applications must see the same transitive modules, extern
+    // signatures and declaration/macro definitions as the frontend. Do
+    // not guess application layout values in the machine emitter.
+    var imports: ?@import("../flattener/importexpansion.zig").ImportExpansion = null;
+    defer if (imports) |*expanded| expanded.deinit(a);
+    if (asm_driver == .hosted) {
+        imports = flattener.expandImports(a, source, source_path, null, null) catch |err| {
+            try stderr.print("error: hosted asm cannot resolve imports for {s}: {s}\n", .{ source_path, @errorName(err) });
+            return 1;
+        };
+    }
+    const asm_source = if (imports) |expanded| expanded.source else source;
+    emit_x86.emitSourceWithOpts(a, asm_source, &aw.writer, !lib_mode and asm_driver != .hosted, .{
         // SEG70: the default `roundtrip` mode runs only the two stack
         // round-trip rules; the remaining seg-57 passes stay available via
         // `--asm-opt=basic` and `off` keeps the byte-identical baseline.

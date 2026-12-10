@@ -1,0 +1,8 @@
+@import "module/api.sal"
+@main() -> i32:
+L_ENTRY:
+    pair = alloc OwnedPairBytes
+    store pair+8, 37 as i64
+    value = load pair+8 as i64
+    !pair
+    return value
