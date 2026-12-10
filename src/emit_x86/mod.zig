@@ -5605,6 +5605,63 @@ test "asm substitutions preserve whole-word and parameter boundaries without all
     try std.testing.expectEqualStrings("a::b", try replaceWord(a, "a:X:b", "X", ""));
 }
 
+/// Expand source-defined invocations introduced by another macro too.
+/// Leaving a nested VEC_CLONE helper as a raw EXPAND can drop its result:
+/// the emitter only recognizes a limited set of remaining intrinsics.
+fn appendExpandedMacroLine(
+    allocator: std.mem.Allocator,
+    raw: []const u8,
+    macros: *std.StringHashMap(MacroDef),
+    seq: *usize,
+    out: *std.array_list.Managed(u8),
+    depth: u16,
+) anyerror!void {
+    // Same depth limit as the canonical SA macro expander. The output ceiling
+    // also prevents one large expansion from allocating without a bound.
+    if (depth > 256) return error.MacroRecursionLimit;
+    const line = stripComment(raw);
+    if (std.mem.startsWith(u8, line, "EXPAND ")) {
+        const rest = std.mem.trim(u8, line["EXPAND ".len..], " \t");
+        const space = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
+        const name = rest[0..space];
+        if (macros.get(name)) |def| {
+            const args = if (space < rest.len) try splitOperandList(rest[space + 1 ..], allocator) else std.array_list.Managed([]const u8).init(allocator);
+            const id = seq.*;
+            seq.* += 1;
+            var labels = std.array_list.Managed([]const u8).init(allocator);
+            for (def.body.items) |body| {
+                const b = std.mem.trim(u8, body, " \t");
+                if (std.mem.endsWith(u8, b, ":")) try labels.append(std.mem.trimEnd(u8, b, ":"));
+            }
+            for (def.body.items) |body| {
+                var text: []const u8 = body;
+                for (def.params.items, 0..) |param, i| {
+                    const arg = if (i < args.items.len) args.items[i] else "";
+                    text = try replaceWord(allocator, text, param, arg);
+                }
+                for (labels.items) |raw_label| {
+                    // The hygiene key must be the parameter-substituted
+                    // label, otherwise `%out_len` never matches the body
+                    // and the unique name itself leaks the '%' into GNU as.
+                    var label = raw_label;
+                    for (def.params.items, 0..) |param, i| {
+                        const arg = if (i < args.items.len) args.items[i] else "";
+                        label = try replaceWord(allocator, label, param, arg);
+                    }
+                    const unique = try std.fmt.allocPrint(allocator, "{s}_{d}_{s}", .{ name, id, label });
+                    text = try replaceWord(allocator, text, label, unique);
+                }
+                try appendExpandedMacroLine(allocator, text, macros, seq, out, depth + 1);
+            }
+            return;
+        }
+    }
+    const max_output: usize = 1024 * 1024 * 1024;
+    if (raw.len >= max_output or out.items.len >= max_output - raw.len) return error.MacroOutputLimit;
+    try out.appendSlice(raw);
+    try out.append('\n');
+}
+
 fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.StringHashMap(MacroDef), seq: *usize) ![]const u8 {
     var out = std.array_list.Managed(u8).init(allocator);
     var lines = std.mem.splitScalar(u8, source, '\n');
@@ -5622,45 +5679,7 @@ fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.S
             continue;
         }
         if (in_macro) continue;
-        if (std.mem.startsWith(u8, line, "EXPAND ")) {
-            const rest = std.mem.trim(u8, line["EXPAND ".len..], " \t");
-            const space = std.mem.indexOfScalar(u8, rest, ' ') orelse rest.len;
-            const name = rest[0..space];
-            if (macros.get(name)) |def| {
-                const args = if (space < rest.len) try splitOperandList(rest[space + 1 ..], allocator) else std.array_list.Managed([]const u8).init(allocator);
-                const id = seq.*;
-                seq.* += 1;
-                var labels = std.array_list.Managed([]const u8).init(allocator);
-                for (def.body.items) |body| {
-                    const b = std.mem.trim(u8, body, " \t");
-                    if (std.mem.endsWith(u8, b, ":")) try labels.append(std.mem.trimEnd(u8, b, ":"));
-                }
-                for (def.body.items) |body| {
-                    var text: []const u8 = body;
-                    for (def.params.items, 0..) |param, i| {
-                        const arg = if (i < args.items.len) args.items[i] else "";
-                        text = try replaceWord(allocator, text, param, arg);
-                    }
-                    for (labels.items) |raw_label| {
-                        // The hygiene key must be the parameter-substituted
-                        // label, otherwise `%out_len` never matches the body
-                        // and the unique name itself leaks the '%' into GNU as.
-                        var label = raw_label;
-                        for (def.params.items, 0..) |param, i| {
-                            const arg = if (i < args.items.len) args.items[i] else "";
-                            label = try replaceWord(allocator, label, param, arg);
-                        }
-                        const unique = try std.fmt.allocPrint(allocator, "{s}_{d}_{s}", .{ name, id, label });
-                        text = try replaceWord(allocator, text, label, unique);
-                    }
-                    try out.appendSlice(text);
-                    try out.append('\n');
-                }
-                continue;
-            }
-        }
-        try out.appendSlice(raw);
-        try out.append('\n');
+        try appendExpandedMacroLine(allocator, raw, macros, seq, &out, 0);
     }
     return out.items;
 }

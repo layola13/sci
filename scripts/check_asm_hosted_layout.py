@@ -18,7 +18,7 @@ def main():
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/asm_hosted_imports"
     args.work_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=args.work_dir, prefix="asm-layout-") as folder:
-        for name, expected in (("main", 37), ("boxed_layout", 42)):
+        for name, expected in (("main", 37), ("boxed_layout", 42), ("nested_contract", 42), ("real_vec_clone", 0)):
             program = Path(folder).resolve() / name
             run([compiler, "build-asm", fixtures / (name + ".sa"), "--asm-driver=hosted",
                  "-o", program], timeout=90, check=True)
