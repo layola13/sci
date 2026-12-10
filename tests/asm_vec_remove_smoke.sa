@@ -1,0 +1,24 @@
+// Remove a middle item; verify both outputs and the shifted element.
+@main() -> i32:
+L_ENTRY:
+    EXPAND VEC_NEW values
+    EXPAND VEC_PUSH values, 11, 8
+    EXPAND VEC_PUSH values, 22, 8
+    EXPAND VEC_PUSH values, 33, 8
+    EXPAND VEC_REMOVE ok, removed, values, 1, 8
+    br ok -> L_CHECK, L_FAIL
+L_CHECK:
+    length = load values+Vec_len as u64
+    buf = load values+Vec_ptr as ptr
+    shifted = load buf+8 as u64
+    a = eq length, 2
+    b = eq removed, 22
+    c = eq shifted, 33
+    ab = and a, b
+    all_ok = and ab, c
+    EXPAND VEC_FREE values
+    br all_ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
