@@ -1,0 +1,18 @@
+// Import the ordinary definitions instead of invoking the bare-mode Box facade.
+// The value is recovered via its real +0 field and a nonzero signed field offset.
+@import "sa_std/core/box.sa"
+@import "sa_std/core/memory/box.sal"
+#def SecondValue = +8
+@main() -> i32:
+L_ENTRY:
+    pair = alloc 16
+    store pair+0, 19 as u64
+    store pair+SecondValue, 23 as u64
+    EXPAND BOX_NEW boxed, pair
+    EXPAND BOX_INTO_RAW raw, boxed
+    from_box = load raw+0 as ptr
+    second_ptr = ptr_add from_box, SecondValue
+    first = load from_box+0 as u64
+    second = load second_ptr+0 as u64
+    result = add first, second
+    return result
