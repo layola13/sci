@@ -1081,7 +1081,9 @@ fn reuseSlots(func: *Func) !void {
             .last_idx = e.value_ptr.last,
             .off = func.var_offsets.get(name) orelse continue,
             .size = func.var_sizes.get(name) orelse 8,
-            .pinned = e.value_ptr.pinned,
+            // Textual last-use is not the lifetime of a frame object:
+            // a later call may still use an address derived by ptr_add.
+            .pinned = e.value_ptr.pinned or func.pinned_vars.contains(name),
             .loop_live = e.value_ptr.loop_live,
         });
     }
@@ -1135,7 +1137,13 @@ fn buildMirForFunc(func: *Func) !void {
     defer inputs.deinit();
     var it = func.var_offsets.iterator();
     while (it.next()) |e| {
-        try inputs.append(.{ .name = e.key_ptr.*, .size = func.var_sizes.get(e.key_ptr.*) orelse 8 });
+        try inputs.append(.{
+            .name = e.key_ptr.*,
+            .size = func.var_sizes.get(e.key_ptr.*) orelse 8,
+            // Share the same address-exposure facts as the legacy path.
+            // This also protects the object from MIR-driven dead stores.
+            .pinned = func.pinned_vars.contains(e.key_ptr.*),
+        });
     }
     var body = std.array_list.Managed([]const u8).init(a);
     defer body.deinit();
