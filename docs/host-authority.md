@@ -112,3 +112,30 @@ also runs 20 independent generic-bridge assertions across the four modes,
 using a private regular file and a redirected fixture-owned input stream.
 These tests verify bytes after a denied move, ordinary managed use, and the
 trusted transfer/duplicate/borrow/close lifetime.
+
+## RT-02: Linux removal capabilities
+
+The two file-removal entrypoints (`sa_std_fs_remove` and `sa_fs_remove_file`),
+empty-directory removal (`sa_fs_remove_dir`), and both recursive entrypoints
+(`sa_fs_remove_dir_all`, `sa_fs_remove_path`) now check the same host context
+and write permission. Explicitly unrestricted fs policies retain prior behavior.
+For a scoped grant, bootstrap pins existing granted *directories*, never
+current-working-directory strings. A permission to change a directory entry is
+not authority to unlink an entire directory grant, nor does an exact-file label
+confer authority over its parent.
+
+Nonrecursive removal selects the authorized directory object; a nested parent
+is acquired via Linux `openat2` beneath that descriptor without links or mount
+crossings. The operation is one `unlinkat` on the selected parent and a single
+leaf name; it does not follow the leaf. A preauthorized directory remains the
+same object across a later host rename. Selection is object-capability semantics
+at acquisition, not a guarantee that another host cannot rename that object.
+Scoped recursive deletion deliberately refuses: the old ambient tree walker
+cannot be safely reused. A future descriptor-based walker is required to
+restore that scoped feature. On systems lacking the containment guarantees,
+a scoped operation never falls back to the caller's cwd. Other mutation APIs,
+including rename and creation, are not certified by this stage.
+
+`tools/policy/remove-scope.sh ARCHIVE ICU_LIBDIR WORKDIR` covers actual files
+and directories in fresh private fixtures for missing, denied, read-only,
+scoped write, managed unrestricted fs and explicit trusted configurations.
