@@ -369,6 +369,12 @@ pub const PolicyContext = struct {
     /// Set by the trusted host only; a parsed policy, derived child or token
     /// does not implicitly authorize unconstrained in-process native code.
     trusted_native: bool = false,
+    /// Optional immutable host-owned object, not expressible in policy JSON.
+    /// Child contexts get no implicit descriptor; hosts bind them explicitly.
+    native_metadata_scope: ?struct {
+        object: *anyopaque,
+        release: *const fn (std.mem.Allocator, *anyopaque) void,
+    } = null,
     policy: Policy,
     tokens: std.array_list.Managed(Token),
 
@@ -381,6 +387,7 @@ pub const PolicyContext = struct {
     }
 
     pub fn deinit(self: *PolicyContext, allocator: std.mem.Allocator) void {
+        if (self.native_metadata_scope) |scope| scope.release(allocator, scope.object);
         self.policy.deinit(allocator);
         for (self.tokens.items) |*token| token.deinit(allocator);
         self.tokens.deinit();
@@ -494,7 +501,11 @@ fn emitAudit(allocator: std.mem.Allocator, context: *const PolicyContext, resour
 /// Emits audit events for denials, audited allows, unhandled asks,
 /// and token consumption; plain policy allows stay silent.
 pub fn gate(allocator: std.mem.Allocator, resource: Resource, now_ns: i64) bool {
-    const context = active_context orelse return false;
+    return gateInContext(active_context orelse return false, allocator, resource, now_ns);
+}
+
+/// Keep one authority snapshot for an operation's decision and object lookup.
+pub fn gateInContext(context: *PolicyContext, allocator: std.mem.Allocator, resource: Resource, now_ns: i64) bool {
     const base = decide(&context.policy, resource);
     switch (base) {
         .allow => return true,

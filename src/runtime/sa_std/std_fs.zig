@@ -64,9 +64,25 @@ pub export fn sa_std_fs_remove(path_ptr: ?[*]const u8, path_len: u64) i32 {
     return finish(SA_STD_OK);
 }
 
+// Returns metadata only for the authorized object. Global fs.allow/audit
+// deliberately remains an unconfined host grant, with its usual semantics.
+fn metadataSize(path: []const u8) !u64 {
+    const p = @import("../sa_policy.zig");
+    if (comptime @import("builtin").cpu.arch.isWasm()) @import("policy.zig").policyBootstrap();
+    const ctx = p.active_context orelse return error.PolicyDenied;
+    const a = std.heap.page_allocator;
+    const now: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
+    if (!p.gateInContext(ctx, a, .{ .fs = .{ .path = path, .write = false } }, now))
+        return error.PolicyDenied;
+    return switch (ctx.policy.fs.mode) {
+        .allow, .audit => (try sio.cwd().statFile(path)).size,
+        else => @import("fs_read_scope.zig").boundSize(a, ctx, path),
+    };
+}
+
 pub export fn sa_std_fs_exists(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.cwd().access(path, .{}) catch |err| return finishErr(err);
+    _ = metadataSize(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
@@ -74,7 +90,7 @@ pub export fn sa_std_fs_try_exists(path_ptr: ?[*]const u8, path_len: u64, out_ex
     const exists_ptr = out_exists orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     exists_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.cwd().access(path, .{}) catch |err| switch (err) {
+    _ = metadataSize(path) catch |err| switch (err) {
         error.FileNotFound => return finish(SA_STD_OK),
         else => return finishErr(err),
     };
@@ -86,8 +102,7 @@ pub export fn sa_std_fs_len(path_ptr: ?[*]const u8, path_len: u64, out_len: ?*u6
     const len_ptr = out_len orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     len_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    const stat = sio.cwd().statFile(path) catch |err| return finishErr(err);
-    len_ptr.* = stat.size;
+    len_ptr.* = metadataSize(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 

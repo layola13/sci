@@ -63,6 +63,7 @@ fn policyEnvFlag(allocator: std.mem.Allocator, name: []const u8) bool {
 fn installRunPolicy(allocator: std.mem.Allocator, policy: sa_policy.Policy) !void {
     const context = try allocator.create(sa_policy.PolicyContext);
     context.* = sa_policy.PolicyContext.init(allocator, 1, policy);
+    try @import("../runtime/sa_std/fs_read_scope.zig").install(allocator, context);
     sa_policy.installContext(context);
     var audit_path: ?[]u8 = policyEnvOwned(allocator, "SA_AUDIT_FILE");
     if (audit_path == null) {

@@ -21,7 +21,10 @@ int main(int argc, char **argv) {
   int want_native=strcmp(mode,"trusted")==0;
   rc=sa_std_fs_open_read(text,sizeof(text)-1,&file);
   if (rc!=(want_read?SA_STD_OK:SA_STD_ERR_PERMISSION_DENIED) || (!want_read && file!=0)) return 11;
-  if (want_read && sa_std_close(file)!=SA_STD_OK) return 12;
+  if (want_read) {
+    uint8_t data[40];uint64_t n=0;
+    if (sa_std_read(file,data,sizeof(data),&n)!=SA_STD_OK || n!=17 || memcmp(data,"ordinary fixture\n",17) || sa_std_close(file)!=SA_STD_OK) return 12;
+  }
   rc=sa_dl_open(lib,sizeof(lib)-1,&handle);
   if(rc!=(want_native?SA_STD_OK:SA_STD_ERR_PERMISSION_DENIED) || (!want_native && handle!=0)) return 13;
   rc=sa_dl_sym(handle,symbol,sizeof(symbol)-1,&address);
@@ -41,5 +44,6 @@ set +e
 SA_POLICY_ALLOW_ALL=1 SA_POLICY_JSON='{"permissions":{}}' ./policy-demo wrong >conflict.out 2>&1
 rc=$?
 set -e
-test "$rc" -eq 2 && grep -q 'conflicts' conflict.out
+test "$rc" -eq 2
+grep -q 'conflicts' conflict.out
 printf 'PASS conflicting configuration rejected at startup\n'

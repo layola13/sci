@@ -45,3 +45,36 @@ policy is not a replacement for OS isolation or revocation of native pointers.
 
 The process-global context's multi-principal concurrency, complete per-entrypoint
 coverage, path-object binding, and independent backends remain separate work.
+
+## RT-02: Linux object-bound metadata
+
+`sa_std_fs_exists`, `sa_std_fs_try_exists` and `sa_std_fs_len` now use the
+same context snapshot for the acquisition decision and resource selection.
+For an explicit scoped read grant the trusted bootstrap pins an eligible
+regular file or directory with a close-on-exec descriptor. Matching a label
+only selects a candidate grant. Exact targets are observed with `statx` on
+that descriptor; a descendant is resolved with Linux `openat2` **from the
+granted directory** and observed on the returned descriptor. Resolution
+beneath the grant disallows links and crossing mount boundaries. Unsupported
+kernel guarantees and unbound grants never fall back to the ambient pathname.
+A host-routine install may leave an unavailable grant unbound; later creation
+does not retroactively install authority. A renamed bound root remains the
+same object within the capability namespace. Operators who intend to retarget
+a grant must install a new policy context. Descriptors are closed with the
+context; derived contexts cannot inherit them implicitly. A generic one-use
+text token is not a file capability.
+
+Explicit unrestricted read (`fs.allow` or audited unrestricted read) remains
+unrestricted; missing authority denies. The boolean/length output parameters
+are cleared on denial. The actual private-fixture ABI check is
+`tools/policy/metadata-scope.sh ARCHIVE ICU_LIBDIR WORKDIR`: missing context,
+explicit denial, trusted and scoped grants; separately owned file outside the
+grant, ordinary absent file in the grant, normal post-start rename of both a
+granted file and directory. `tools/policy/interpreter-clock.sh CLI WORKDIR`
+also verifies normal policy behavior through an actual interpreter invocation.
+
+This meta-only stage does not certify other path APIs, mutation operations,
+existing handle use across principals, cache/FFI paths, JS filesystem-object
+resolution or Windows. Do not treat the name-prefix policy matcher itself as
+an object boundary. The runtime still requires the host to avoid concurrent
+context replacement while guest operations are in flight.
