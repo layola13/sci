@@ -44,7 +44,7 @@ pub export fn sa_dl_open(path_ptr: ?[*]const u8, path_len: u64, out_handle: ?*u6
     if (comptime builtin.cpu.arch.isWasm()) return finish(SA_STD_ERR_UNSUPPORTED);
     if (builtin.os.tag != .linux) return finish(SA_STD_ERR_UNSUPPORTED);
 
-    if (!sa_std.sa_policy.allowsNativeCode()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     const path_z = std.heap.page_allocator.dupeSentinel(u8, path, 0) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(path_z);
@@ -81,7 +81,7 @@ pub export fn sa_dl_sym(handle: u64, symbol_ptr: ?[*]const u8, symbol_len: u64, 
     if (comptime builtin.cpu.arch.isWasm()) return finish(SA_STD_ERR_UNSUPPORTED);
     if (builtin.os.tag != .linux) return finish(SA_STD_ERR_UNSUPPORTED);
 
-    if (!sa_std.sa_policy.allowsNativeCode()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const symbol = pathBytes(symbol_ptr, symbol_len) catch |err| return finishErr(err);
     const symbol_z = std.heap.page_allocator.dupeSentinel(u8, symbol, 0) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(symbol_z);
