@@ -1,0 +1,15 @@
+@extern sa_mem_copy(&dst: ptr, &src: ptr, count: u64) -> void
+
+// A small fixed-size frame object stays alive through a borrowed pointer,
+// even when its name has no more uses. Return the copied ordinary integer.
+@main() -> i32:
+L_ENTRY:
+    word = stack_alloc 8
+    store word+0, 37 as u64
+    output = stack_alloc 8
+    destination = ptr_add output, 0
+    source = ptr_add word, 0
+    count = 8
+    call @sa_mem_copy(&destination, &source, count)
+    result = load output+0 as u64
+    return result
