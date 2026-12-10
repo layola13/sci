@@ -1,0 +1,29 @@
+// Model the packed-byte receive buffer: grow, publish length, then copy.
+@const FIRST = utf8:"PING"
+@const SECOND = utf8:"PONG"
+@main() -> i32:
+L_ENTRY:
+    EXPAND VEC_NEW bytes
+    EXPAND VEC_RESERVE_GROW bytes, 4, 1
+    EXPAND VEC_SET_LEN bytes, 4
+    EXPAND VEC_AS_PTR first, bytes
+    EXPAND PTR_MEMCPY_BLOCK first, &FIRST, 4
+    EXPAND VEC_RESERVE_GROW bytes, 4, 1
+    EXPAND VEC_SET_LEN bytes, 8
+    EXPAND VEC_AS_PTR buf, bytes
+    second = ptr_add buf, 4
+    EXPAND PTR_MEMCPY_BLOCK second, &SECOND, 4
+    length = load bytes+Vec_len as u64
+    initial = load buf+1 as u8
+    appended = load buf+5 as u8
+    size_ok = eq length, 8
+    initial_ok = eq initial, 73
+    appended_ok = eq appended, 79
+    chars_ok = and initial_ok, appended_ok
+    ok = and chars_ok, size_ok
+    EXPAND VEC_FREE bytes
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1

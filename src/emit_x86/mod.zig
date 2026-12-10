@@ -5304,6 +5304,25 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // Bulk byte append uses these standard-library macros via @import.
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_RESERVE_GROW ") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_RESERVE_GROW", &.{ "%vec", "%count", "%size" }, &.{
+            "    %vec = call @sa_vec_reserve_grow(^%vec, %count, %size)",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_SET_LEN ") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_SET_LEN", &.{ "%vec", "%len" }, &.{
+            "    store %vec+Vec_len, %len as u64",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_AS_PTR ") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_AS_PTR", &.{ "%out", "%vec" }, &.{
+            "    __asm_vec_view_%out = & %vec",
+            "    %out = load __asm_vec_view_%out+Vec_ptr as ptr",
+            "    !__asm_vec_view_%out",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND PTR_MEMCPY_BLOCK ") != null)
+        try addBuiltinMacro(allocator, &macros, "PTR_MEMCPY_BLOCK", &.{ "%dst", "%src", "%count" }, &.{
+            "    memcpy %dst, %src, %count",
+        });
     // Match the value/length semantics of sa_std's VEC_CLONE. Allocate the
     // backing buffer through the same runtime that VEC_PUSH uses for growth.
     if (std.mem.indexOf(u8, source, "EXPAND VEC_CLONE ") != null)
