@@ -1,0 +1,23 @@
+@main() -> i32:
+L_ENTRY:
+    rec = alloc 16
+    store rec+0, 12 as u64
+    store rec+8, 31 as u64
+    v = call @read_with_home(&rec)
+    first = load rec+0 as u64
+    a = eq v, 31
+    b = eq first, 12
+    ok = and a, b
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
+@read_with_home(&s: ptr) -> u64:
+L_ENTRY:
+    incoming = s
+    s = stack_alloc 8
+    store s+0, incoming as ptr
+    q = load s+0 as ptr
+    value = load q+8 as u64
+    return value

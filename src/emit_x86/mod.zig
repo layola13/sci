@@ -1821,6 +1821,56 @@ fn chooseSlotAssignment(func: *Func) !bool {
     return true;
 }
 
+// SLA spills pointer parameters with a three-line prologue using the same
+// name for the incoming pointer and its new stack home. Keep separate names
+// so stack-home classification does not apply to the incoming copy.
+fn separatePointerParamHomes(func: *Func) !void {
+    const allocator = func.var_offsets.allocator;
+    for (func.params.items) |*param| {
+        const name = param.*;
+        if (!func.heap_vars.contains(name)) continue;
+        for (func.body.items, 0..) |raw, index| {
+            const line = stripComment(raw);
+            var tokens = std.array_list.Managed([]const u8).init(allocator);
+            defer tokens.deinit();
+            try lineTokens(line, &tokens);
+            var mentions = false;
+            for (tokens.items) |token| {
+                if (std.mem.eql(u8, plainName(token), name)) {
+                    mentions = true;
+                    break;
+                }
+            }
+            if (!mentions) continue;
+            // Only handle the first use when it has the exact compiler spill
+            // shape; handwritten functions and earlier uses are left alone.
+            if (index + 2 >= func.body.items.len) break;
+            const eq = assignmentEquals(line) orelse break;
+            if (!std.mem.eql(u8, std.mem.trim(u8, line[eq + 1 ..], " \t"), name)) break;
+            const temp = std.mem.trim(u8, line[0..eq], " \t");
+            if (temp.len == 0 or std.mem.indexOfScalar(u8, temp, ',') != null or std.mem.eql(u8, temp, name)) break;
+            const alloc_line = try std.fmt.allocPrint(allocator, "{s} = stack_alloc 8", .{name});
+            if (!std.mem.eql(u8, stripComment(func.body.items[index + 1]), alloc_line)) break;
+            const write_line = try std.fmt.allocPrint(allocator, "store {s}+0, {s} as ptr", .{ name, temp });
+            if (!std.mem.eql(u8, stripComment(func.body.items[index + 2]), write_line)) break;
+            var suffix: usize = 0;
+            const incoming = while (true) : (suffix += 1) {
+                const candidate = try std.fmt.allocPrint(allocator, "__asm_incoming_{s}_{d}", .{ name, suffix });
+                if (func.var_offsets.contains(candidate)) continue;
+                for (func.body.items) |body_line| {
+                    if (std.mem.indexOf(u8, body_line, candidate) != null) break;
+                } else break candidate;
+            };
+            _ = func.heap_vars.remove(name);
+            _ = try func.reserve(incoming, 8);
+            try func.heap_vars.put(incoming, {});
+            param.* = incoming;
+            func.body.items[index] = try std.fmt.allocPrint(allocator, "{s} = {s}", .{ temp, incoming });
+            break;
+        }
+    }
+}
+
 fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
     var funcs = std.array_list.Managed(Func).init(allocator);
     var current: ?Func = null;
@@ -1914,6 +1964,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         if (f.returns_ptr) try declared_ptr_returns.put(f.name, {});
     }
     for (funcs.items) |*f| {
+        try separatePointerParamHomes(f);
         for (f.body.items) |raw| try collectVarNames(f, raw, &declared_ptr_returns);
     }
     if (opt_config.emitter_roundtrip) {
