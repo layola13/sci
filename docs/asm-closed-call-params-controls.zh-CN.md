@@ -20,3 +20,27 @@ Linux x86-64，同机独占时间窗口、三臂交错，每项 4 轮。每臂�
 **内存路径对照。** [72 臂的实际产品对象 CPU](perf/asm-closed-call-params-compiled-path.csv)，每臂 384,000 个正常 P16 请求，三个产物交错 6 轮，CPU 1；这里的单位是线程 CPU ns/请求，不是网络吞吐。完整路径逐批核验整个编码回复；单独解析路径校验解析结果与分类，详见[夹具与构建办法](asm-redis-hot-functions.zh-CN.md)。GET 单独解析中位 129.47→123.09 ns（6/6 更低）；完整 GET 293.95→293.67 几乎不变。INCR 单独解析 144.48→141.45；完整 INCR 却从 412.80→422.57，5/6 更高。没有把这次差异归因为某一个调用、缓存行或内核操作。
 
 三臂复跑采用已有 [compare_slaredis_hosted.py](../scripts/compare_slaredis_hosted.py)，参数实例见[公开零写基线](asm-hosted-fresh-zero-contract.zh-CN.md)。把 `--asm` 指向该公开 ASM，`--trial` 指向上面注明哈希的私有候选，`--llvm` 指向相同 SA 的 LLVM ReleaseFast；不要把三段中位数和别的机器、别的编译器或不同生成地址布局拼接成提升率。
+
+## 独立反证：把未改函数的地址和机器字节锁定
+
+上一窗口的 −10.2% 是已发生的结果，但不能据此断言试验**必然**使默认模型变慢，也不能把差异归到指令缓存。用正式 hosted 驱动的同一套链接参数、同一份原生 SDK 和模块归档重链接两套自然布局，分别核对 `.text/.rodata/.data` 和完整 text 符号图。为了消除其他函数位置漂移，再做两套诊断 ELF：只在确定已经返回的函数之后放填充，两套改变函数的起点和下一个入口都相同。两处 auth 函数自然大小 603→572 字节，各给较短臂补 31；两处 view_parse 自然大小 4,704→4,710，各给另一臂补 6。**609/609 个应用函数入口地址一致；605 个未改函数的整个机器字节区段一致。** 修改过的四个函数内部布局仍不同。真实数据段一致；不要求调试/构建标识和整个 ELF 哈希相同。四个普通 Redis 冒烟通过。
+
+默认模型 GET（300 万、c50/P16、同一 CPU 划分）四臂按均衡顺序、每臂 4 次，[原始 16 臂](perf/asm-closed-call-layout-default-get.csv)，无意外客户端错误，末值均为 abc。这里的旧/试验均为 ASM，无 LLVM 分母：
+
+| 布局 | 中位 req/s 旧 / 试验 | 试验/旧；逐轮 | 中位 p99 ms 旧 / 试验 |
+|---|---:|---|---:|
+| 自然产物 | 457,228 / 453,883 | 99.3%；106.8、99.3、106.8、91.2% | 3.299 / 3.167 |
+| 共同入口布局 | 455,084 / 462,927 | 101.7%；100.1、106.1、98.8、99.2% | 3.447 / 3.387 |
+
+两种布局都是两胜两负。**先前默认 GET 四轮回退在新窗口没有复现；既无稳定提升，也不能把先前回退归因于其他函数的入口位置。** 当前仍不采用试验代码，而不是把一次快、慢或填充字节数当作根因。
+
+[严格核对布局的脚本](../scripts/check_hosted_function_layout.py)只接受本地的实际输入并产生诊断文件；不替换产品。它要求给定预期改变的函数集合、两套原始链接结果匹配、前一函数确实已终止、入口与未改字节全部等同，否则退出且不得计作通过。按下面的接口复跑；如果平台 SDK 另有 ICU 搜索路径，应与原正式构建保持一致：
+
+```sh
+python3 scripts/check_hosted_function_layout.py \
+  --old-asm "$OLD_DIR/redis.s" --old-bin "$OLD_DIR/redis" \
+  --trial-asm "$TRIAL_DIR/redis.s" --trial-bin "$TRIAL_DIR/redis" \
+  --native-archive "$SDK/libsa_std.a" --module-archive "$MODULES" \
+  --changed sla__auth_attempt_succeeds --changed sla__auth__auth_attempt_succeeds \
+  --changed sla__view_parse --changed sla__view__view_parse --out "$NEW_WORK_DIR"
+```
