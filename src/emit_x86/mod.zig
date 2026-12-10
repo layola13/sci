@@ -1674,7 +1674,7 @@ fn verifyPreciseSharing(func: *const Func) !void {
             if (func.var_offsets.get(a).? != func.var_offsets.get(b).?) continue;
             const ia = indexOfSlot(m, a) orelse continue;
             const ib = indexOfSlot(m, b) orelse continue;
-            if (!m.liveSetsDisjoint(ia, ib)) return error.UnsoundSlotSharing;
+            if (!m.regSetsDisjoint(ia, ib)) return error.UnsoundSlotSharing;
         }
     }
 }
@@ -1740,14 +1740,19 @@ fn reuseSlotsPrecise(func: *Func) !void {
     var free_slots = std.array_list.Managed(Slot).init(allocator);
     defer free_slots.deinit();
     for (spans.items) |sp| {
-        if (sp.pinned) continue;
+        if (sp.pinned) {
+            try func.var_offsets.put(sp.name, sp.off);
+            continue;
+        }
         var chosen: ?usize = null;
         const sp_idx = indexOfSlot(m, sp.name) orelse continue;
         for (free_slots.items, 0..) |s, idx| {
             if (s.loop_live or s.size != sp.size) continue;
             var ok = true;
             for (s.occupants.items) |occ| {
-                if (!m.liveSetsDisjoint(occ, sp_idx)) {
+                // Emission can still write a dead definition. Sharing
+                // must account for those writes as well as live values.
+                if (!m.regSetsDisjoint(occ, sp_idx)) {
                     ok = false;
                     break;
                 }
