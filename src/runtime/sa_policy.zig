@@ -367,7 +367,7 @@ pub const default_token_ttl_ns: i64 = 120 * std.time.ns_per_s;
 pub const PolicyContext = struct {
     id: u64,
     /// Set by the trusted host only; a parsed policy, derived child or token
-    /// does not implicitly authorize unconstrained in-process native code.
+    /// does not implicitly authorize native code or unnamed OS descriptors.
     trusted_native: bool = false,
     /// Optional immutable host-owned object, not expressible in policy JSON.
     /// Child contexts get no implicit descriptor; hosts bind them explicitly.
@@ -465,10 +465,11 @@ pub fn clearContext() void {
     active_context = null;
 }
 
-/// Unconstrained native libraries are not confined by individual fs/net/run
-/// allow-lists. Only an explicitly attested, fully unconfined host may open
-/// one or resolve its symbols. This is not a new guest ABI or policy field.
-pub fn allowsNativeCode() bool {
+/// Native libraries and unnamed OS descriptors have no managed resource
+/// label that a scoped fs/net grant can authorize. Only the explicit host
+/// bootstrap may introduce such ambient authority, never a guest policy or
+/// a token. This is an internal decision, not an exported guest capability.
+pub fn allowsUnconfinedHostInterop() bool {
     const context = active_context orelse return false;
     if (!context.trusted_native) return false;
     inline for (.{ Category.net, .fs, .env, .run, .time, .random }) |category| {
@@ -909,7 +910,7 @@ test "policy gate: missing context grants no category" {
         .{ .env = "LANG" }, .{ .run = "fixture" }, .time, .random,
     };
     for (ops) |op| try std.testing.expect(!gate(std.testing.allocator, op, 0));
-    try std.testing.expect(!allowsNativeCode());
+    try std.testing.expect(!allowsUnconfinedHostInterop());
 }
 
 test "policy gate: native code needs explicit host authority and it does not flow to a child" {
@@ -921,17 +922,17 @@ test "policy gate: native code needs explicit host authority and it does not flo
     defer parent.deinit(allocator);
     installContext(&parent);
     defer clearContext();
-    try std.testing.expect(!allowsNativeCode());
+    try std.testing.expect(!allowsUnconfinedHostInterop());
     parent.trusted_native = true;
-    try std.testing.expect(allowsNativeCode());
+    try std.testing.expect(allowsUnconfinedHostInterop());
     var child = try parent.deriveChild(allocator, 11, try parent.policy.clone(allocator));
     defer child.deinit(allocator);
     try std.testing.expect(!child.trusted_native);
     installContext(&child);
-    try std.testing.expect(!allowsNativeCode());
+    try std.testing.expect(!allowsUnconfinedHostInterop());
     child.trusted_native = true;
     child.policy.net.mode = .deny;
-    try std.testing.expect(!allowsNativeCode());
+    try std.testing.expect(!allowsUnconfinedHostInterop());
 }
 
 test "policy gate: denial is audited, token allows exactly once, base allow keeps token" {

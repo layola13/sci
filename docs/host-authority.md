@@ -78,3 +78,26 @@ existing handle use across principals, cache/FFI paths, JS filesystem-object
 resolution or Windows. Do not treat the name-prefix policy matcher itself as
 an object boundary. The runtime still requires the host to avoid concurrent
 context replacement while guest operations are in flight.
+
+## RT-01: Linux raw-descriptor adoption
+
+All seven `*_from_raw_fd` entrypoints in the Linux filesystem/network
+runtime (file, TCP listener/stream, UDP, Unix listener/stream/datagram)
+use the same host-only interop decision as native dynamic loading.
+A bare process descriptor carries no managed grant identifying its owner,
+object or allowed operations. Even an all-allow *managed* policy does not
+authorize arbitrary descriptor adoption. Explicitly trusted hosts retain
+the existing adoption ABI. On policy denial, the ABI returns the permission
+error, clears the output handle and never inspects or consumes the caller's
+descriptor. Adopted handles in explicit host mode retain their normal
+ownership and close behavior.
+
+To exercise each entrypoint with actual owned files and legitimate sockets,
+run `tools/policy/fd-import.sh ARCHIVE ICU_LIBDIR WORKDIR`. The fixture uses
+four independent processes (missing, denied, managed all-allow, explicitly
+trusted), a private file, loopback TCP and local Unix sockets. The seven
+corresponding Windows functions are unsupported stubs on static inspection;
+no Windows execution is claimed. The fixture defaults to strict acceptance;
+when a builder disallows AF_UNIX creation, `FD_ALLOW_UNAVAILABLE=1` reports
+those unavailable shapes explicitly as skips, never as passes. This slice does **not** certify other
+descriptor accessors, cross-context handle use, network paths or external FFI.
