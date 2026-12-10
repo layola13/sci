@@ -5285,6 +5285,16 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // VEC_REMOVE is an imported alias for VEC_TRY_REMOVE. The runtime
+    // writes the removed element into an eight-byte output home.
+    inline for (.{ "VEC_REMOVE", "VEC_TRY_REMOVE" }) |name| {
+        if (std.mem.indexOf(u8, source, "EXPAND " ++ name ++ " ") != null)
+            try addBuiltinMacro(allocator, &macros, name, &.{ "%ok", "%value", "%vec", "%index", "%width" }, &.{
+                "    __asm_remove_slot_%ok = stack_alloc 8",
+                "    %ok = call @sa_vec_try_remove(&%vec, %index, &__asm_remove_slot_%ok, %width)",
+                "    %value = load __asm_remove_slot_%ok+0 as u64",
+            });
+    }
     // Bulk byte append uses these standard-library macros via @import.
     if (std.mem.indexOf(u8, source, "EXPAND VEC_RESERVE_GROW ") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_RESERVE_GROW", &.{ "%vec", "%count", "%size" }, &.{
