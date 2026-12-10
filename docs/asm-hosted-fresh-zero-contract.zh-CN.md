@@ -14,3 +14,30 @@ python3 scripts/check_asm_fresh_zero.py --sa "$SA_ASM" --work-dir "$W/fresh-zero
 第一个命令检验准入与拒绝，包括用整数算术验证区间；第二个只操作测试进程有权读写的对象，逐字节检查新分配、明确预填非零、复用、身份不透明的分配、跨调用和跨分支的结果，并从实际发出的汇编验证原有 `calloc` 返回值失败检查仍在。它不制造大分配或故障。服务、AOF、吞吐量和尾部延迟仍需单独验收；不能从减少的指令数量推算服务速度。
 
 实测激活：同一 187,045 行 SA 输入的 `sla__view_result` 中，前后都有两条完整的已检查 `calloc` 序列。第二次分配之后针对 128 字节区的直接 8 字节零写由 16 条变为 0。两个命名测试通过。独立的、声明好指针 ABI 的 C 调用端逐字节核验了 26,176 个合法字节；旧数据、跨分支、读写观察者的案例均保持结果。完整 Redis 与 nginx 产品经正式无 LLVM 驱动构建，普通双模型与 HTTP 长短连接冒烟通过。此处尚不宣称旧版/LLVM 吞吐变化。
+
+## 服务复核：旧 ASM / 此规则 / 同源 LLVM
+
+2026-12-10，Linux x86-64（AMD EPYC 9V74，进程可用 9 个逻辑 CPU）。旧 ASM 是 `cde20d8a` 的 rotate 产物，新 ASM 是 `188a1c52` 的 checked-calloc 产物；均由正式 hosted 无 LLVM 驱动生成，标准归档 289 个模块、零跳过。LLVM 对照为相同 SA 文本的 `build-exe --release-fast`，不是原生 upstream。Redis 应用 `5185d8c9`，nginx 应用 `2f9f8e2d`；每臂完整二进制 SHA-256、顺序、负载、服务器 user/system CPU 与尾延迟在 [Redis 原始 48 臂](perf/asm-fresh-zero-redis.csv) 和 [nginx 原始 12 臂](perf/asm-fresh-zero-nginx.csv)。CSV 的 `asm/trial/llvm` 对应旧/新/LLVM。每项 4 轮，每轮交错这三个产物，服务单独运行，未同时跑构建或追踪器。四轮不等于置信区间。
+
+| 工作负载 | 中位 req/s：旧 / 新 / LLVM | 新/LLVM（中位数之比） | 四轮各自新/LLVM | 中位 p99 ms：旧 / 新 / LLVM |
+|---|---:|---:|---|---:|
+| Redis poll GET | 1,082,062 / 1,230,141 / 2,281,572 | 53.9% | 53.1、52.7、62.3、52.0% | 2.003 / 1.543 / 0.771 |
+| Redis poll INCR | 931,722 / 969,629 / 2,310,646 | 42.0% | 44.1、46.1、40.5、41.4% | 2.251 / 2.107 / 0.823 |
+| Redis 默认 GET | 454,272 / 457,766 / 565,697 | 80.9% | 78.6、83.1、81.9、74.9% | 3.583 / 3.327 / 3.747 |
+| Redis 默认 INCR | 374,985 / 389,033 / 554,899 | 70.1% | 66.5、66.3、73.5、75.9% | 5.279 / 4.963 / 4.199 |
+| nginx 32 B GET | 204,689 / 205,902 / 244,900 | 84.1% | 84.0、85.8、94.3、82.4% | 5.525 / 7.400 / 4.890 |
+
+相对旧 ASM，本窗口最清楚的是 poll GET：新臂吞吐中位 +13.7%，4 轮有 3 轮更快；poll INCR 中位 +4.1%，4/4 更快。默认 GET 只在 2/4 轮达到 LLVM 的 80%，**不能说稳定过线**；本次没有重测 SET。HTTP 吞吐 4/4 达到 80%，但只有 1/4 达到 90%，相对旧 ASM 的中位变动仅 +0.6%，p99 中位更差，因此不认定该规则加快 HTTP 或使尾延迟达标。这里没有测 upstream Redis/nginx，也未测编译速度。
+
+**复跑与语义。** Redis 先做正常 SET/GET/INCR 对照，800 次预热、每臂 300 万次正式请求，50 连接、pipeline 16；两种模型都不指定 carrier 数，poll 单线程绑 CPU 1（客户 2），默认模型绑 0–6（客户 8）。每次都是独立的本机回环进程。每臂客户进程正常退出，未见非预期诊断，pre/post 检查通过（GET = `abc`，INCR 最终 = 3,000,800）；不是对每条计时响应逐字节校验。复跑示例（每次换全新输出目录）：
+
+```sh
+python3 scripts/compare_slaredis_hosted.py --asm "$OLD_REDIS" --trial "$NEW_REDIS" --llvm "$LLVM_REDIS" \
+  --model poll --command GET --server-cpus 1 --client-cpus 2 --out "$W/poll-get"
+# 默认模型：--model default --server-cpus 0,1,2,3,4,5,6 --client-cpus 8
+# INCR：其他参数不变，--command INCR，换一个 --out。
+```
+
+HTTP 三臂用相同的应用配置（默认 16 个逻辑 worker，未覆写 carrier），仅将端口及真实文件日志放入各臂独立位置。同一 32 B 文件，keepalive，服务绑 1–6，客户绑 7、8。每次启动先核对一个带标记的完整响应，预热 1s，再以 `taskset -c 7,8 wrk -t2 -c50 -d5s --latency -H 'User-Agent: paired-timed' "http://127.0.0.1:$PORT/hello.txt"` 计时，完成后复核同一响应和独立日志。12/12 臂均无 wrk 报出的 socket/HTTP 状态错误；每臂首尾标记各 1 次，无截行、无未知标记。计时日志条数比 wrk 的**已完成**请求多 34–48（小于 50 个并发中的收尾请求），不把两种计数假设成逐请求一一对应。
+
+另以 1、2、默认 carrier × 1、4 客户独立核对 Redis 两模型及 HTTP 持久连接/新连接，共 24/24 个正常功能组合通过。两个不同进程做 AOF 重启，默认及 poll 各自保留 5,528 字节 AOF、固定过期时刻、列表顺序、两个小数分数、5,200 字节值以及正确计数。上述功能验证与服务计时分开。
