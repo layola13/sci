@@ -1,0 +1,19 @@
+// Verify that borrowing an address after an SLA identity copy uses the
+// address value rather than the location of the compiler's spill slot.
+@main() -> i32:
+L_ENTRY:
+    buf = stack_alloc 8
+    store buf+0, 81 as u8
+    EXPAND PTR_BYTE_ADD bytes, buf, 0
+    copied = add bytes, 0
+    value = call @read_byte(&copied)
+    ok = eq value, 81
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
+@read_byte(p: ptr) -> u64:
+L_ENTRY:
+    value = load p+0 as u8
+    return value

@@ -784,6 +784,18 @@ fn isPointerReturningCall(rhs: []const u8, declared_ptr_returns: *const std.Stri
     return declared_ptr_returns.contains(callee) or returnsPtr(callee);
 }
 
+// SLA emits `dst = add ptr, 0` for some pointer value copies. Keep
+// provenance on an identity copy without treating scalar arithmetic as pointers.
+fn isPointerIdentityAdd(func: *const Func, rhs: []const u8) bool {
+    if (!std.mem.startsWith(u8, rhs, "add ")) return false;
+    const args = rhs["add ".len..];
+    const comma = std.mem.indexOfScalar(u8, args, ',') orelse return false;
+    const lhs = std.mem.trim(u8, args[0..comma], " \t");
+    const right = std.mem.trim(u8, args[comma + 1 ..], " \t");
+    return (std.mem.eql(u8, right, "0") and func.heap_vars.contains(plainName(lhs))) or
+        (std.mem.eql(u8, lhs, "0") and func.heap_vars.contains(plainName(right)));
+}
+
 fn collectVarNames(func: *Func, raw: []const u8, declared_ptr_returns: *const std.StringHashMap(void)) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
@@ -828,7 +840,10 @@ fn collectVarNames(func: *Func, raw: []const u8, declared_ptr_returns: *const st
             const tail = std.mem.trimStart(u8, rest[sp..], " \t");
             const end = std.mem.indexOfScalar(u8, tail, ',') orelse tail.len;
             const out_name = plainName(std.mem.trim(u8, tail[0..end], " \t"));
-            if (out_name.len > 0 and isIdentChar(out_name[0])) _ = try func.reserve(out_name, 8);
+            if (out_name.len > 0 and isIdentChar(out_name[0])) {
+                _ = try func.reserve(out_name, 8);
+                if (std.mem.startsWith(u8, dest, "PTR_BYTE_ADD ")) try func.heap_vars.put(out_name, {});
+            }
         } else if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
         return;
     }
@@ -863,6 +878,7 @@ fn collectVarNames(func: *Func, raw: []const u8, declared_ptr_returns: *const st
                     std.mem.endsWith(u8, rhs, " as ptr") or
                     (rhs.len > 0 and (rhs[0] == '*' or rhs[0] == '&')) or
                     isPointerReturningCall(rhs, declared_ptr_returns) or
+                    isPointerIdentityAdd(func, rhs) or
                     func.heap_vars.contains(plainName(std.mem.trimStart(u8, rhs, "^ ")));
                 if (is_ptr_rhs) try func.heap_vars.put(dest, {});
                 if (stack_expr != null and !dynamic) try func.stack_vars.put(dest, {});
