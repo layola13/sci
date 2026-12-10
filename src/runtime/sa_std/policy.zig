@@ -69,7 +69,7 @@ fn installPolicyTextWithTrust(allocator: std.mem.Allocator, text: []const u8, tr
     context.* = sa_policy.PolicyContext.init(allocator, 1, policy);
     context.trusted_native = trusted_native;
     @import("fs_read_scope.zig").install(allocator, context) catch
-        policyBootstrapFail("cannot install filesystem metadata capability", 2);
+        policyBootstrapFail("cannot bind scoped filesystem objects or read descriptors", 2);
     policy_context_storage = context;
     sa_policy.installContext(context);
 
@@ -161,6 +161,10 @@ pub fn policyBootstrap() callconv(.c) void {
         return;
     }
 
+    if (policyEnvOwned(allocator, "SA_POLICY_READ_FDS")) |v| {
+        allocator.free(v);
+        policyBootstrapFail("SA_POLICY_READ_FDS requires a scoped filesystem policy", 2);
+    }
     if (policyEnvFlag(allocator, "SA_POLICY_REQUIRED")) {
         policyBootstrapFail("SA_POLICY_REQUIRED is set but no policy was provided (set SA_POLICY_JSON, SA_POLICY_FILE, or SA_POLICY_ALLOW_ALL=1)", 1);
     }

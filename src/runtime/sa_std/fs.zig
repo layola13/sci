@@ -204,10 +204,8 @@ pub export fn sa_fs_file_seek(handle: u64, whence: u32, offset: i64) i32 {
 
 pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
-    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return fail(u64, mapError(err));
-    defer file.close();
     const cap = lenAsUsize(max_bytes) catch |err| return fail(u64, mapError(err));
-    const bytes = file.readToEndAlloc(std.heap.page_allocator, cap) catch |err| return fail(u64, mapError(err));
+    const bytes = @import("std_fs.zig").readWholeFile(path, cap) catch |err| return fail(u64, mapError(err));
     const handle = registerResource(.{ .buffer = .{ .allocator = std.heap.page_allocator, .bytes = bytes } }) catch |err| {
         std.heap.page_allocator.free(bytes);
         return fail(u64, mapError(err));
@@ -217,10 +215,8 @@ pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: 
 
 pub export fn sa_fs_read_to_string(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
-    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return fail(u64, mapError(err));
-    defer file.close();
     const cap = lenAsUsize(max_bytes) catch |err| return fail(u64, mapError(err));
-    const bytes = file.readToEndAlloc(std.heap.page_allocator, cap) catch |err| return fail(u64, mapError(err));
+    const bytes = @import("std_fs.zig").readWholeFile(path, cap) catch |err| return fail(u64, mapError(err));
     if (!std.unicode.utf8ValidateSlice(bytes)) {
         std.heap.page_allocator.free(bytes);
         return fail(u64, SA_STD_ERR_INVALID_ARGUMENT);
@@ -268,10 +264,8 @@ pub export fn sa_fs_read_buffer_free(handle: u64) i32 {
 
 pub export fn sa_fs_read_file_base64(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
-    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return fail(u64, mapError(err));
-    defer file.close();
     const cap = lenAsUsize(max_bytes) catch |err| return fail(u64, mapError(err));
-    const bytes = file.readToEndAlloc(std.heap.page_allocator, cap) catch |err| return fail(u64, mapError(err));
+    const bytes = @import("std_fs.zig").readWholeFile(path, cap) catch |err| return fail(u64, mapError(err));
     defer std.heap.page_allocator.free(bytes);
     const encoded_len = std.base64.standard.Encoder.calcSize(bytes.len);
     const encoded = std.heap.page_allocator.alloc(u8, encoded_len) catch |err| return fail(u64, mapError(err));

@@ -105,7 +105,7 @@ pub fn mapError(err: anyerror) i32 {
         error.UnreachableAddress,
         error.NetworkSubsystemFailed,
         => SA_STD_ERR_NET,
-        error.MessageTooBig, error.NoSpaceLeft => SA_STD_ERR_TRUNCATED,
+        error.MessageTooBig, error.NoSpaceLeft, error.StreamTooLong => SA_STD_ERR_TRUNCATED,
         error.Unsupported, error.SystemResources, error.ProcessFdQuotaExceeded, error.SystemFdQuotaExceeded => SA_STD_ERR_UNSUPPORTED,
         error.ProcessNotFound, error.AlreadyTerminated => SA_STD_ERR_INVALID_HANDLE,
         error.NameTooLong,

@@ -93,6 +93,19 @@ fn fsPathContext(path: []const u8, write: bool) !*@import("../sa_policy.zig").Po
     return ctx;
 }
 
+pub fn readWholeFile(path: []const u8, cap: usize) ![]u8 {
+    const ctx = try fsPathContext(path, false);
+    const a = std.heap.page_allocator;
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => {
+            const file = try sio.cwd().openFile(path, .{ .mode = .read_only });
+            defer file.close();
+            return file.readToEndAlloc(a, cap);
+        },
+        else => return @import("fs_read_scope.zig").readBoundBytes(a, ctx, path, cap),
+    }
+}
+
 // Returns metadata only for the authorized object. Global fs.allow/audit
 // deliberately remains an unconfined host grant, with its usual semantics.
 fn metadataSize(path: []const u8) !u64 {

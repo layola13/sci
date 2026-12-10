@@ -1,19 +1,24 @@
 # schema 1: named families fs/net/dl/fd only; not blanket runtime coverage
+# evidence	f8bcd83e22eb625d26ac524183537fe47dd969d77cb1908c1a4e2eb84640fb1e	src/emit_js/runtime_policy.zig
+# evidence	80cfe30829ee90a9b9aa9dd38a3f9eb0df55cfcb2776835e691307a93db5290c	src/interp/installpolicyfromenv.zig
 # evidence	2dd4a10d671f4fecdbaf4571ceb89c3fb5b571ac5bcd9f3a7d903d92a259efc1	src/runtime/sa_policy.zig
 # evidence	5e1d3ea2c8bc25c3e080f70638c2ff4f87071b18e20bb7667bd7cfaa3b28670d	src/runtime/sa_std/core_export.zig
+# evidence	8d76843aafdb1dca7811b04991fa3f0b015a94fa1a3bcb81129481cb4d64c497	src/runtime/sa_std/core_misc.zig
 # evidence	a278fc32c54acc579309a902a0657fc40f4c01cde2634953fa89a07a18a6b8b3	src/runtime/sa_std/dlopen.zig
 # evidence	ef766dff0763036be4c6cb3b14e38582b65d5e27eb61c2f118d4c22bca57ab9e	src/runtime/sa_std/fd_core.zig
-# evidence	702a19c79bdcdb8b2e06f7c2d6a285eab2f6ded4c99b6cd0c92f9732ecd55ba3	src/runtime/sa_std/fs.zig
-# evidence	d928c84c18508b8c6b9c7469b70703e3e7ec1e3737f772eb56a129209c3846cb	src/runtime/sa_std/fs_read_scope.zig
+# evidence	a7bde1cdf7d3877dd4851839c8c35ec7de6b9ac5c4f1870963284cb7239aa3c7	src/runtime/sa_std/fs.zig
+# evidence	c2509ab235ad32a77d7fded94f74874f97cb5bff10cedb344a4dc900198ae1fa	src/runtime/sa_std/fs_read_scope.zig
 # evidence	537cd0ae9ad8195b8a73fae948016ba95e86c3f8e510cea36b3379309454cde5	src/runtime/sa_std/hub.zig
-# evidence	04acd8e729152c6a9876cf9c440da629c2787272d2fb373a68f8fe44d88a0907	src/runtime/sa_std/policy.zig
+# evidence	1b29db9adac194ce5afa9fe5e8302e857b751279d430cfe3423bdc1b7a1fb7ed	src/runtime/sa_std/policy.zig
 # evidence	ef1a1bf3888dc1dbd507911474d4fdf4fe156cf532536918e5b3c63a2066ecc7	src/runtime/sa_std/spawn.zig
-# evidence	2cd8dc2619df6bf7f938767b04dbd05acc4be2ca51c5f2a7d4dc8bb306b1b45b	src/runtime/sa_std/std_fs.zig
+# evidence	41ff66573d4de04251fef041cf09295179cc1f4e2bc01c89e5cbf03817d797cc	src/runtime/sa_std/std_fs.zig
 # evidence	c21dfcb6d4b8ed465bb57d59b3a91713989ed1f4e86969232eeba7b64bb79132	src/runtime/sa_std/std_net_tcp.zig
 # evidence	8ba977af167abbe92505835523c68908d861c80c6d2034b922f8f9db34b1c561	src/runtime/sa_std/std_net_tcp_stream.zig
 # evidence	b2a92d5a60d183ae187b4063765c837a44275b00b0993197c447eaa3f745edfd	src/runtime/sa_std/std_net_udp.zig
 # evidence	c303e8508c463a1e788a91c0e7fab95f3a7798167ca85887d4f4cae972bbc48f	src/runtime/sa_std/std_net_unix.zig
 # evidence	811fcd6255711317c4fe5ab7756c22c228d274213357ef637c6886c7e62f02ce	src/runtime/sa_std/std_net_unix_dgram.zig
+# evidence	9941818a2cb72b5f45aad42682eab19cc25bbe0d8b007c764c3b436a7b46e421	tools/policy/content-scope.c
+# evidence	6275a35b71c600cdf0642a9eed71adb9eb43eb0aba77af82c97348d91b464504	tools/policy/content-scope.py
 # evidence	b9495de4f509b75a49aeb16c9f4d9d4b537c570757d211d2791c7949eef75891	tools/policy/fd-generic.c
 # evidence	1029690aae3e0e6d83f2fa726e1d9b02b37537728292972a1c319340a736e537	tools/policy/fd-import.c
 # evidence	e5f89a0f838e358acc13bf2d14190f607423904b7625b6676b3c73aea3699683	tools/policy/fd-import.sh
@@ -107,9 +112,9 @@ sa_fs_read_buffer_free	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
 sa_fs_read_buffer_len	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
 sa_fs_read_dir_entries	yes	sa_std/fs.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_fs_read_dir_json	yes	sa_std/fs.zig	sa_std_windows/w05.zig	unreviewed	-
-sa_fs_read_file	yes	sa_std/fs.zig	sa_std_windows/w05.zig	unreviewed	-
-sa_fs_read_file_base64	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
-sa_fs_read_to_string	yes	sa_std/fs.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_fs_read_file	yes	sa_std/fs.zig	sa_std_windows/w05.zig	brokered-exact-read-tested	content-scope.py
+sa_fs_read_file_base64	yes	sa_std/fs.zig	sa_std_windows/w06.zig	brokered-exact-read-tested	content-scope.py
+sa_fs_read_to_string	yes	sa_std/fs.zig	sa_std_windows/w05.zig	brokered-exact-read-tested	content-scope.py
 sa_fs_remove_dir	yes	sa_std/fs.zig	sa_std_windows/w06.zig	object-tested	remove-scope.sh
 sa_fs_remove_dir_all	yes	sa_std/fs.zig	sa_std_windows/w06.zig	scoped-deny-only	remove-scope.sh
 sa_fs_remove_file	yes	sa_std/fs.zig	sa_std_windows/w06.zig	object-tested	remove-scope.sh
@@ -215,10 +220,10 @@ sa_std_fs_open_read	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	policy-only-not
 sa_std_fs_open_write	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_std_fs_read_dir_entries	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_std_fs_read_dir_json	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	unreviewed	-
-sa_std_fs_read_file	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	unreviewed	-
-sa_std_fs_read_file_base64	yes	sa_std/std_fs.zig	sa_std_windows/w06.zig	unreviewed	-
+sa_std_fs_read_file	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	brokered-exact-read-tested	content-scope.py
+sa_std_fs_read_file_base64	yes	sa_std/std_fs.zig	sa_std_windows/w06.zig	brokered-exact-read-tested	content-scope.py
 sa_std_fs_read_link	yes	sa_std/std_fs.zig	sa_std_windows/w06.zig	unreviewed	-
-sa_std_fs_read_to_string	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_std_fs_read_to_string	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	brokered-exact-read-tested	content-scope.py
 sa_std_fs_remove	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	object-tested	remove-scope.sh
 sa_std_fs_try_exists	yes	sa_std/std_fs.zig	sa_std_windows/w05.zig	object-tested	metadata-scope.sh
 sa_std_net_addr_format	yes	sa_std/std_net.zig	sa_std_windows/w11.zig	unreviewed	-
