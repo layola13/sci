@@ -231,6 +231,26 @@ fn expandDest(line: []const u8) ?[]const u8 {
     return if (dest.len > 0) dest else null;
 }
 
+const SliceMacro = enum { init, get_ptr, get_len };
+
+const SliceMacroCall = struct { kind: SliceMacro, args: []const u8 };
+
+fn sliceMacroCall(line: []const u8) ?SliceMacroCall {
+    if (!hasHeadWord(line, "EXPAND")) return null;
+    const rest = std.mem.trimStart(u8, line["EXPAND".len..], " \t");
+    const end = std.mem.indexOfAny(u8, rest, " \t") orelse rest.len;
+    const token = rest[0..end];
+    const kind: SliceMacro = if (std.mem.eql(u8, token, "SLICE_NEW"))
+        .init
+    else if (std.mem.eql(u8, token, "SLICE_GET_PTR") or std.mem.eql(u8, token, "STR_PTR"))
+        .get_ptr
+    else if (std.mem.eql(u8, token, "SLICE_GET_LEN") or std.mem.eql(u8, token, "STR_LEN"))
+        .get_len
+    else
+        return null;
+    return .{ .kind = kind, .args = std.mem.trimStart(u8, rest[end..], " \t") };
+}
+
 fn isMacroDecl(line: []const u8) bool {
     return std.mem.startsWith(u8, line, "[MACRO]") or std.mem.startsWith(u8, line, "[END_MACRO]");
 }
@@ -750,6 +770,15 @@ fn isDynamicStackSize(text_in: []const u8) bool {
 fn collectVarNames(func: *Func, raw: []const u8) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
+    if (sliceMacroCall(line)) |macro| {
+        if (macro.kind == .init) return; // Writes an existing Slice, not a new destination.
+        const comma = std.mem.indexOfScalar(u8, macro.args, ',') orelse return error.BadOp;
+        const dest = plainName(std.mem.trim(u8, macro.args[0..comma], " \t"));
+        if (dest.len == 0) return error.BadOp;
+        _ = try func.reserve(dest, 8);
+        if (macro.kind == .get_ptr) try func.heap_vars.put(dest, {});
+        return;
+    }
     if (expandDest(line)) |dest| {
         // seg-63 pointer builtins write their result into the FIRST macro
         // argument, not into a slot named after the macro. Reserving the
@@ -3292,15 +3321,28 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    movq ${d}, 8(%r10)", .{len});
             continue;
         }
-        if (std.mem.startsWith(u8, line, "EXPAND SLICE_GET_LEN ")) {
-            const args = try splitOperandList(line["EXPAND SLICE_GET_LEN ".len..], func.var_offsets.allocator);
-            if (args.items.len < 2) return error.BadOp;
-            const dname = plainName(args.items[0]);
-            const sname = plainName(args.items[1]);
-            try evalOperand(writer, func, .{ .variable = sname }, "r10");
-            try writer.writeAll("    movq 8(%r10), %rax\n");
-            invalidateVar(func, dname);
-            try storeRegToVar(writer, func, dname, "rax", true);
+        if (sliceMacroCall(line)) |macro| {
+            const args = try splitOperandList(macro.args, func.var_offsets.allocator);
+            defer args.deinit();
+            const expected: usize = if (macro.kind == .init) 3 else 2;
+            if (args.items.len != expected) return error.BadOp;
+            switch (macro.kind) {
+                .init => {
+                    try evalOperand(writer, func, parseOperand(args.items[0]), "r10");
+                    try evalOperand(writer, func, parseOperand(args.items[1]), "rax");
+                    try writer.writeAll("    movq %rax, 0(%r10)\n");
+                    try evalOperand(writer, func, parseOperand(args.items[2]), "rax");
+                    try writer.writeAll("    movq %rax, 8(%r10)\n");
+                },
+                .get_ptr, .get_len => {
+                    const dest = plainName(args.items[0]);
+                    try evalOperand(writer, func, parseOperand(args.items[1]), "r10");
+                    const off: u8 = if (macro.kind == .get_ptr) 0 else 8;
+                    try encoder.line(writer, "    movq {d}(%r10), %rax", .{off});
+                    invalidateVar(func, dest);
+                    try storeRegToVar(writer, func, dest, "rax", true);
+                },
+            }
             continue;
         }
         // seg-63: builtin expansions for the sa_std/ptr.sa macros used by
@@ -6165,6 +6207,33 @@ test "EXPAND STR_PTR and SLICE_NEW resolve without imports (clxxiv)" {
     try std.testing.expect(std.mem.indexOf(u8, out, "leaq WORD(%rip), %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "leaq p(%rip)") == null);
     try std.testing.expect(std.mem.indexOf(u8, out, "EXPAND") == null);
+}
+
+test "emits Slice initialization and String field aliases" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@const LETTERS = utf8:"abcd"
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    view = stack_alloc Slice_SIZE
+        \\    EXPAND SLICE_NEW view, &LETTERS, 4
+        \\    EXPAND STR_PTR ptr_result, view
+        \\    EXPAND STR_LEN len_result, view
+        \\    first_byte = load ptr_result+0 as u8
+        \\    result = add first_byte, len_result
+        \\    return result
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq LETTERS(%rip), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %rax, 0(%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq %rax, 8(%r10)") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq 0(%r10), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movq 8(%r10), %rax") != null);
 }
 
 test "emits sitofp f32 with float32 rounding" {
