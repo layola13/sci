@@ -1,6 +1,7 @@
 const std = @import("std");
 const encoder = @import("encoder.zig");
 const peephole = @import("peephole.zig");
+const rotate_idiom = @import("rotate_idiom.zig");
 const mir = @import("mir.zig");
 const lsra = @import("lsra.zig");
 const unsigned_div = @import("unsigned_div.zig");
@@ -75,6 +76,8 @@ const Func = struct {
     json_idx_seq: usize = 0,
     returns_ptr: bool = false,
     params: std.array_list.Managed([]const u8),
+    /// Raw declarations retain the input width for exact word-only selection.
+    param_decls: []const []const u8 = &.{},
     body: std.array_list.Managed([]const u8),
     var_offsets: std.StringHashMap(i64),
     heap_vars: std.StringHashMap(void),
@@ -2015,6 +2018,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 .fallible = std.mem.endsWith(u8, std.mem.trimEnd(u8, line, ":"), "!"),
                 .returns_ptr = ret_ptr,
                 .params = params,
+                .param_decls = args.items,
                 .body = std.array_list.Managed([]const u8).init(allocator),
                 .var_offsets = std.StringHashMap(i64).init(allocator),
                 .heap_vars = std.StringHashMap(void).init(allocator),
@@ -3564,6 +3568,11 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
     // Macro-time conditionals (line_classifier.zig:525-542, docs/progress.md:107).
     // `[IF 0]` suppresses its branch through the matching `[END_IF]`; `[ELSE]`
     // flips the current level. Nested levels are ANDed.
+    var rotations = if (opt_config.hosted_heap and opt_config.const_fold and opt_config.emitter_roundtrip)
+        try rotate_idiom.plan(func.var_offsets.allocator, func, stripComment, isOwnershipMarker)
+    else
+        rotate_idiom.Actions.init(func.var_offsets.allocator);
+    defer rotations.deinit();
     var cond_stack = std.array_list.Managed(bool).init(func.var_offsets.allocator);
     var skip_idx: ?usize = null;
     for (func.body.items, 0..) |raw, body_idx| {
@@ -3602,6 +3611,18 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         if (suppressed) continue;
         if (std.mem.startsWith(u8, line, "#loc ") or std.mem.startsWith(u8, line, "#")) {
             // Preprocessor location markers / leftover #def lines: metadata only.
+            continue;
+        }
+        if (rotations.get(body_idx)) |step| {
+            switch (step) {
+                .skip => {},
+                .rotate => |r| {
+                    try evalOperand(writer, func, .{ .variable = r.input }, "rax");
+                    try encoder.line(writer, "    rolq ${d}, %rax", .{r.amount});
+                    invalidateVar(func, r.out);
+                    try storeResult(writer, func, r.out);
+                },
+            }
             continue;
         }
         if (std.mem.startsWith(u8, line, "EXPAND STR_FROM_CONST ")) {
@@ -8237,4 +8258,27 @@ test "hosted high product preserves its implicit numerator in the cleanup pass" 
     try dropDeadStores(a, &w.writer, code, &funcs.items[0]);
     try std.testing.expect(std.mem.indexOf(u8, w.writer.buffered(), "movq %r12, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.writer.buffered(), "movq %r10, %rax") == null);
+}
+
+
+test "hosted rotate requires complementary logical shifts of the same live 64-bit value" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const Cases = struct { name: []const u8, right: []const u8, out: []const u8, input: []const u8 = "x", extra: []const u8 = "", ty: []const u8 = "u64", limit: []const u8 = "51", ok: bool = false };
+    const cases = [_]Cases{
+        .{ .name = "same", .right = "lshr", .out = "lo, hi", .ok = true },                                           .{ .name = "rev_or", .right = "lshr", .out = "hi, lo", .ok = true },
+        .{ .name = "arithmetic", .right = "ashr", .out = "lo, hi" },                                                 .{ .name = "different_source", .right = "lshr", .input = "y", .out = "lo, hi" },
+        .{ .name = "wrong_count", .right = "lshr", .out = "lo, hi", .limit = "50" },                                 .{ .name = "narrow", .right = "lshr", .out = "lo, hi", .ty = "u32" },
+        .{ .name = "shared_shift", .right = "lshr", .out = "lo, hi", .extra = " more = xor z, hi\n return more\n" }, .{ .name = "same_operand", .right = "lshr", .out = "lo, lo" },
+        .{ .name = "dynamic", .right = "lshr", .out = "lo, hi", .limit = "y" },
+    };
+    for (cases) |c| {
+        const src = try std.fmt.allocPrint(a, "@{s}(x: {s}, y: u64) -> u64:\nentry:\n k = 13\n lo = shl x, k\n !k\n#loc \"regular.sla\" 12\n m = {s}\n hi = {s} {s}, m\n !m\n z = or {s}\n{s}{s}", .{ c.name, c.ty, c.limit, c.right, c.input, c.out, c.extra, if (c.extra.len == 0) " return z\n" else "" });
+        var out: std.Io.Writer.Allocating = .init(a);
+        try emitSourceWithOpts(a, src, &out.writer, false, .{ .hosted_heap = true, .const_fold = true, .emitter_roundtrip = true, .mir_basic_passes = true });
+        const selected = std.mem.indexOf(u8, out.written(), "rolq $13, %rax") != null;
+        if (selected != c.ok) std.debug.print("case {s}: selected {} expected {}\n", .{ c.name, selected, c.ok });
+        try std.testing.expectEqual(c.ok, selected);
+    }
 }
