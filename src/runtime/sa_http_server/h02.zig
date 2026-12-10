@@ -90,6 +90,7 @@ pub const HttpServer = struct {
     /// path. The futex form parks instead of burning scheduler slots.
     recycled_mutex: std.Io.Mutex = .init,
     admission: @import("h02_admission.zig").Admission = .{},
+    next_pool_generation: u64 = 0,
     /// Self-pipe: pushRecycled writes a byte so an accept loop blocked in
     /// poll() wakes up immediately. Recycling is asynchronous (handler
     /// threads recycle after the accept loop snapshotted the pool), so
@@ -240,8 +241,8 @@ pub const HttpServer = struct {
     /// cannot free the connection before the claim lands. After a
     /// successful claim the caller owns the connection and may
     /// dereference it without holding the lock.
-    pub fn tryClaimPooled(self: *HttpServer, conn: *ConnState) bool {
-        return HttpServer_tryClaimPooled(self, conn);
+    pub fn tryClaimPooled(self: *HttpServer, conn: *ConnState, generation: u64) bool {
+        return HttpServer_tryClaimPooled(self, conn, generation);
     }
 
     /// Parallel claim sweep over idle keep-alive connections
