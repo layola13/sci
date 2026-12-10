@@ -5557,31 +5557,52 @@ fn addBuiltinMacro(allocator: std.mem.Allocator, macros: *std.StringHashMap(Macr
 }
 
 fn replaceWord(allocator: std.mem.Allocator, line: []const u8, from: []const u8, to: []const u8) ![]const u8 {
-    if (from.len == 0) return line;
+    // Most (line, definition) pairs do not match. With the emitter's
+    // program-lifetime arena, copying a line on every miss retains
+    // O(lines * definitions) temporary buffers. Reuse the source on misses
+    // and copy only the unmatched spans of a line we actually change.
+    if (from.len == 0 or from.len > line.len) return line;
     var out = std.array_list.Managed(u8).init(allocator);
-    var i: usize = 0;
-    while (i < line.len) {
-        // A macro parameter token starts with '%' and may directly follow an
-        // identifier underscore (e.g. `HEAD_%out_len`); the '%' is its own
-        // boundary, so do not require a preceding non-word character.
-        const before_ok = (from.len != 0 and from[0] == '%') or
-            i == 0 or (!std.ascii.isAlphanumeric(line[i - 1]) and line[i - 1] != '_');
+    var next: usize = 0;
+    var copied_until: usize = 0;
+    var changed = false;
+    while (std.mem.indexOfPos(u8, line, next, from)) |i| {
         const end = i + from.len;
-        if (end > line.len) {
-            try out.append(line[i]);
-            i += 1;
+        // '%' starts a parameter even after an identifier, e.g. HEAD_%out.
+        const before_ok = from[0] == '%' or i == 0 or
+            (!std.ascii.isAlphanumeric(line[i - 1]) and line[i - 1] != '_');
+        const after_ok = end == line.len or (!std.ascii.isAlphanumeric(line[end]) and line[end] != '_');
+        if (!before_ok or !after_ok) {
+            next = i + 1;
             continue;
         }
-        const after_ok = end == line.len or !std.ascii.isAlphanumeric(line[end]) and line[end] != '_';
-        if (before_ok and after_ok and std.mem.eql(u8, line[i..end], from)) {
-            try out.appendSlice(to);
-            i = end;
-        } else {
-            try out.append(line[i]);
-            i += 1;
-        }
+        try out.appendSlice(line[copied_until..i]);
+        try out.appendSlice(to);
+        copied_until = end;
+        next = end;
+        changed = true;
     }
+    if (!changed) return line;
+    try out.appendSlice(line[copied_until..]);
     return out.items;
+}
+
+test "asm substitutions preserve whole-word and parameter boundaries without allocating on a miss" {
+    var empty: [0]u8 = .{};
+    var fixed = std.heap.FixedBufferAllocator.init(&empty);
+    const no_match: []const u8 = "prefix_Box Boxed word";
+    const untouched = try replaceWord(fixed.allocator(), no_match, "Box", "+8");
+    try std.testing.expectEqual(no_match.ptr, untouched.ptr);
+    try std.testing.expectEqualStrings(no_match, untouched);
+    const absent = try replaceWord(fixed.allocator(), no_match, "unused", "value");
+    try std.testing.expectEqual(no_match.ptr, absent.ptr);
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqualStrings("x+8 8 Boxed prefix_Box 8", try replaceWord(a, "x+Box Box Boxed prefix_Box Box", "Box", "8"));
+    try std.testing.expectEqualStrings("HEAD_tmp12 tmp12 %v2", try replaceWord(a, "HEAD_%v %v %v2", "%v", "tmp12"));
+    try std.testing.expectEqualStrings("a::b", try replaceWord(a, "a:X:b", "X", ""));
 }
 
 fn expandMacros(allocator: std.mem.Allocator, source: []const u8, macros: *std.StringHashMap(MacroDef), seq: *usize) ![]const u8 {
