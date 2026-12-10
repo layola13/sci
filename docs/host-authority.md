@@ -139,3 +139,47 @@ including rename and creation, are not certified by this stage.
 `tools/policy/remove-scope.sh ARCHIVE ICU_LIBDIR WORKDIR` covers actual files
 and directories in fresh private fixtures for missing, denied, read-only,
 scoped write, managed unrestricted fs and explicit trusted configurations.
+
+## Inventory and acceptance gate
+
+`tools/policy/surface-ledger.tsv` freezes the public C declarations and Zig
+export locations in the **four named ABI families** (fs, net, dl, fd) and
+distinguishes Linux behavior actually exercised from gate-present-but-unavailable,
+scoped-denial-only, and unreviewed. A Windows source location is not a
+Windows authorization result. An ABI exported under another family, plugin,
+foreign caller, cache, generated JS or prebuilt binary is **not** certified
+by appearing here. Unreviewed means no claim, not that the implementation
+is necessarily wrong. A present ABI symbol is not proof of authorization.
+
+Run `tools/policy/check-linux-stage.sh ARCHIVE ICU_LIBDIR CLI WORKDIR` using
+an independently rebuilt Linux runtime **and** compiler. It compares the
+ledger to the current tree and all linked archive symbols, runs the policy
+unit tests and real interpreter/JS gates, then calls every tracked C fixture.
+On a builder that blocks a test-only Unix listener, `FD_ALLOW_UNAVAILABLE=1`
+permits an expressly **partial** run. Do not turn that setting on silently
+in strict acceptance. After adding or revising a reviewed interface, rerun
+the affected real fixtures, inspect the change, and only then refresh
+the ledger with `python3 tools/policy/surface_ledger.py --refresh-reviewed`.
+Shared decisions, fixture files and files containing reviewed runtime entries
+are stamped; a changed stamp fails the default check even when names are
+unchanged. Integration verification and human review are still required.
+
+
+The gate also checks **individual names** from each fresh output, not just
+process status or totals. A dropped, duplicated, unexpectedly skipped or
+unrecognized witness fails the stage. Each receipt directory retains the
+logs, input archive/CLI hashes, Git tree and host kernel identity. A declared
+partial run only admits the four known Unix-listener skips. An unavailable
+case cannot satisfy a named pass.
+
+
+For cross-build diagnostics use `surface_ledger.py --archive LIB --target windows`
+or `--target wasi --nm llvm-nm`. A successful compile or a supported-stub
+source is not a passing link or an executed authorization witness. At this
+checkpoint the Linux build supplies all 364 requested family symbols. The
+actual x86_64-windows-gnu build succeeded, but its 18,680-byte COFF library
+had **zero** matching symbols (330 names in separate Windows source files;
+364 in the shared header); a tiny public-header client failed to link the
+ordinary `sa_std_fs_exists` reference. This is a target/build blocker, not a
+claim about all distributions or Windows runtime behavior. Do not expose
+untested capability-bearing entrypoints merely to make the name count green.
