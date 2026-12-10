@@ -32,7 +32,7 @@ done
 | redis | `145a5b404695ed1b1e7f1a671ee1af72f5ff146930ff8b099c36e4d24a6613e2` | `24b7d6cfc05f238d94666ace18f886d2791e4d93bdd64f81ab62473e1e2b2dcc` |
 | nginx | `8778a875a13988ca3ee5915e0631b5264508b62d99f8a24f3c5525c08ce09518` | `5788341cd10f1f9b13c4a14cb23b488e0dd97249e8bb215cb021231bdd07b335` |
 
-## 功能先行，再由 Kit 计时
+## 先验证功能，再在同机计时
 
 每次只启动自有回环服务。两臂功能测试都使用相同的可信宿主策略，不是权限隔离验收。不要带 `python -O`，断言必须运行。以下是最快的入场检查：
 
@@ -50,4 +50,6 @@ done
 
 - 原始应用 ASM 功能格：Redis 12/12，默认 goroutine、显式 poll 各 6 格；nginx 12/12，真实复用原连接、每次新连接各 6 格。每组都测 1/2/默认 carrier × 1/4 个独立客户端。nginx 检查 32 B GET、HEAD、404 和 5/17 条准确日志。Linux CPU 允许集 0–8；Redis goroutine/nginx 进程实际线程为 3/4/11，Redis poll 在所有 carrier 配置下观测均为 1。不可把 carrier 开关当成已并行。
 - 双后端、双 Redis 模型，5528 B AOF 均可由新进程读回：5200 B 内容逐字节一致，两个精确小数分值、排序、列表顺序、counter=2；绝对过期时间不因重启重置。这里不是断电、坏盘、全命令或长时压力验收。
-- 完整计时独立做：Redis `n=100000,c=50,P=16`，至少 SET/GET/INCR，poll 与默认各自对自己的 LLVM；nginx 32 B `wrk -t2 -c50`，两臂同配置、同日志、同长/短连接模型。控制相同 CPU/worker、预热与请求分布，交错 AB/BA，报告每格吞吐中位数及离散、p99、错误、CPU/RSS。各项 ASM/LLVM 80% 合格、90% 优秀、100% 打平；不以某个值替代尾延迟、正确性、其他格或原生 nginx 比较。
+- 完整计时独立做：Redis `n=100000,c=50,P=16`，至少 SET/GET/INCR，poll 与默认各自对自己的 LLVM；nginx 32 B `wrk -t2 -c50`，两臂同配置、同日志、同长/短连接模型。控制相同 CPU/worker、预热与请求分布，交错 AB/BA，报告每格吞吐中位数及离散、p99、错误、CPU/RSS。每项先按同源 ASM/LLVM 的 80%、90% 两档验收。随后单独与原生 Redis 或原生 nginx 在功能和负载对齐时比较，称为“打平”；100% LLVM 不等于已打平原生。各自报告尾延迟、正确性及资源消耗。
+
+最新实测与逐轮数据见[同源性能记录](asm-hosted-redis-nginx-baseline.zh-CN.md)。
