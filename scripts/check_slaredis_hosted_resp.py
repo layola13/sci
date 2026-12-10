@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-def reply(f):
+def reply(f, *, max_bulk=128):
     line = f.readline(256)
     if not line.endswith(b"\r\n"):
         raise RuntimeError("valid request did not receive a complete response")
@@ -24,20 +24,23 @@ def reply(f):
         return int(data)
     if kind == b"$":
         n = int(data)
-        assert 0 <= n <= 128
+        assert 0 <= n <= max_bulk
         body = f.read(n+2)
         assert len(body) == n+2 and body[-2:] == b"\r\n"
         return body[:-2]
     if kind == b"*":
         n = int(data)
         assert 0 <= n <= 8
-        return [reply(f) for _ in range(n)]
+        return [reply(f, max_bulk=max_bulk) for _ in range(n)]
     raise RuntimeError(f"unexpected reply family {kind!r}")
 
-def command(s, f, words, expected):
-    args = [word.encode() for word in words]
+def exchange(s, f, words, *, max_bulk=128):
+    args = [word if isinstance(word, bytes) else word.encode() for word in words]
     s.sendall(b"*%d\r\n" % len(args) + b"".join(b"$%d\r\n"%len(a)+a+b"\r\n" for a in args))
-    actual = reply(f)
+    return reply(f, max_bulk=max_bulk)
+
+def command(s, f, words, expected):
+    actual = exchange(s, f, words)
     if actual != expected:
         raise AssertionError(f"{words[0]}: expected {expected!r}, got {actual!r}")
 
