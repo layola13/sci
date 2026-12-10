@@ -446,9 +446,11 @@ test "v2 req_get_target/req_get_query expose the raw target and query (G4)" {
 test "v2 resp_send_file streams the file body kernel-side (G3')" {
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     const content = "sendfile-body-0123456789";
-    const fd = std.c.open("/tmp/sa_sendfile_test_body.txt", .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true }, @as(std.c.mode_t, 0o644));
-    if (fd < 0) return error.TestUnexpectedResult;
-    defer _ = std.c.close(fd);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const file = try tmp.dir.createFile(std.testing.io, "body.txt", .{ .read = true });
+    defer file.close(std.testing.io);
+    const fd = file.handle;
     if (std.c.write(fd, content.ptr, content.len) != @as(isize, @intCast(content.len))) return error.TestUnexpectedResult;
 
     var server_slot: ?*anyopaque = null;
@@ -579,4 +581,39 @@ test "v2 accept: concurrent acceptors receive each request exactly once (def-acc
     for (&threads) |*t| t.join();
     try std.testing.expectEqual(@as(usize, 0), ctx.failed.load(.acquire));
     try std.testing.expectEqual(@as(usize, 36), ctx.got.load(.acquire));
+}
+
+test "v2 ready probe leaves an idle listener idle and honors the separate valid header deadline" {
+    if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
+    const try_ready = @import("h04.zig").sa_http_server_try_ready_v2;
+    var server: ?*anyopaque = null;
+    try std.testing.expectEqual(@as(u32, 0), sa_http_server_new_v2(&server));
+    defer _ = sa_http_server_free_v2(server);
+    const host = "127.0.0.1";
+    try std.testing.expectEqual(@as(u32, 0), sa_http_server_start_v2(server, host.ptr, host.len, 18276));
+    const impl: *@import("h02.zig").HttpServer = @ptrCast(@alignCast(server.?));
+    var req: ?*anyopaque = null;
+    try std.testing.expectEqual(networkStatus(.would_block), try_ready(server, 1000, &req));
+    try std.testing.expect(req == null);
+    try std.testing.expectEqual(@as(u64, 0), impl.hist_served.load(.monotonic));
+    const address = try std.Io.net.IpAddress.parse(host, 18276);
+    var client = try address.connect(sio.io(), .{ .mode = .stream });
+    defer client.close(sio.io());
+    try streamWriteAll(client, "GET /part");
+    const Writer = struct {
+        fn finish(stream: std.Io.net.Stream) void {
+            std.Io.sleep(sio.io(), .fromMilliseconds(15), .awake) catch return;
+            streamWriteAll(stream, "s HTTP/1.1\r\nhost: x\r\n\r\n") catch return;
+        }
+    };
+    const t = try std.Thread.spawn(.{}, Writer.finish, .{client});
+    defer t.join();
+    try std.testing.expectEqual(networkStatus(.ok), try_ready(server, 1000, &req));
+    try std.testing.expect(req != null);
+    defer _ = sa_http_server_req_free_v2(req);
+    var target: ?[*]const u8 = null;
+    var len: u64 = 0;
+    try std.testing.expectEqual(@as(u32, 0), sa_http_server_req_get_target_v2(req, &target, &len));
+    try std.testing.expectEqualStrings("/parts", target.?[0..len]);
+    try std.testing.expectEqual(@as(u64, 1), impl.hist_served.load(.monotonic));
 }

@@ -317,6 +317,23 @@ pub fn HttpServer_acceptWithBodyLimitAndTimeout(self: *HttpServer, max_body_len:
         return self.acceptConfigured(max_body_len, timeout_ms);
     }
 
+/// All HTTP admission modes share the exact same fresh-vs-recycled
+/// ordering and generation-bound claim. Only the readiness wait and
+/// fresh/post-parse deadlines differ between the public modes.
+pub fn takeReady(self: *HttpServer, pr: *const PollOutcome, max_body_len: usize, head_ms: ?u32, post_ms: ?u32) !?*HttpRequest {
+    const fresh_first = self.admission.freshFirst(pr.listener_ready, pr.recycled_ready);
+    if (fresh_first) {
+        if (try self.acceptFresh(max_body_len, head_ms, post_ms, true)) |req| return req;
+    }
+    if (pr.recycled_ready) {
+        if (self.claimFromOutcome(pr, max_body_len, post_ms)) |req| return req;
+    }
+    if (pr.listener_ready and !fresh_first) {
+        if (try self.acceptFresh(max_body_len, head_ms, post_ms, true)) |req| return req;
+    }
+    return null;
+}
+
 pub fn HttpServer_acceptConfigured(self: *HttpServer, max_body_len: usize, receive_timeout_ms: ?u32) !*HttpRequest {
         if (self.server == null) return error.NotFound;
         if (receive_timeout_ms) |timeout_ms| {
@@ -332,24 +349,9 @@ pub fn HttpServer_acceptConfigured(self: *HttpServer, max_body_len: usize, recei
             const pr = self.pollAcceptEx(60_000);
             switch (pr.status) {
                 .ok => {
-                    const fresh_first = self.admission.freshFirst(pr.listener_ready, pr.recycled_ready);
-                    if (fresh_first) {
-                        if (try self.acceptFresh(max_body_len, null, null, true)) |req| {
-                            self.histServed(accept_t0);
-                            return req;
-                        }
-                    }
-                    if (pr.recycled_ready) {
-                        if (self.claimFromOutcome(&pr, max_body_len, null)) |req| {
-                            self.histServed(accept_t0);
-                            return req;
-                        }
-                    }
-                    if (pr.listener_ready and !fresh_first) {
-                        if (try self.acceptFresh(max_body_len, null, null, true)) |req| {
-                            self.histServed(accept_t0);
-                            return req;
-                        }
+                    if (try takeReady(self, &pr, max_body_len, null, null)) |req| {
+                        self.histServed(accept_t0);
+                        return req;
                     }
                     // Spurious wakeup (e.g. a recycled fd died and was
                     // reaped): re-poll.
@@ -374,24 +376,9 @@ pub fn HttpServer_acceptBounded(self: *HttpServer, max_body_len: usize, timeout_
             const pr = self.pollAcceptEx(remaining);
             switch (pr.status) {
                 .ok => {
-                    const fresh_first = self.admission.freshFirst(pr.listener_ready, pr.recycled_ready);
-                    if (fresh_first) {
-                        if (try self.acceptFresh(max_body_len, remaining, timeout_ms, true)) |req| {
-                            self.histServed(accept_t0);
-                            return req;
-                        }
-                    }
-                    if (pr.recycled_ready) {
-                        if (self.claimFromOutcome(&pr, max_body_len, timeout_ms)) |req| {
-                            self.histServed(accept_t0);
-                            return req;
-                        }
-                    }
-                    if (pr.listener_ready and !fresh_first) {
-                        if (try self.acceptFresh(max_body_len, remaining, timeout_ms, true)) |req| {
-                            self.histServed(accept_t0);
-                            return req;
-                        }
+                    if (try takeReady(self, &pr, max_body_len, remaining, timeout_ms)) |req| {
+                        self.histServed(accept_t0);
+                        return req;
                     }
                 },
                 .timeout => return error.HttpHeadersUnreadable,

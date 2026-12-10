@@ -45,6 +45,9 @@
 // A successful WebSocket upgrade consumes the request handle.
 @extern sa_http_server_new_v2(&out_server: ptr) -> u32
 @extern sa_http_server_start_v2(server: ptr, &host: ptr, host_len: u64, port: u16) -> u32
+// Empty queue returns would_block (1) without parking. parse_ms must be nonzero: it
+// applies to fresh headers and post-parse reads. Recycled heads keep their probe budget.
+@extern sa_http_server_try_ready_v2(server: ptr, parse_ms: u32, &out_req: ptr) -> u32
 @extern sa_http_server_accept_v2(server: ptr, timeout_ms: u32, &out_req: ptr) -> u32
 // Resident service-discipline histograms (delivery / exit /
 // missed-rounds / accept segments; see the runtime source for the

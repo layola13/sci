@@ -539,6 +539,33 @@ pub export fn sa_http_server_start_v2(server: ?*anyopaque, host_ptr: ?[*]const u
     return networkStatus(.ok);
 }
 
+/// Drain one already-ready HTTP request without parking waiting for a
+/// future arrival. parse_ms sets the fresh-head and post-parse budgets;
+/// recycled heads use the same bounded probe as ordinary accept. A ready
+/// but incomplete valid head may still wait for its remaining bytes.
+pub export fn sa_http_server_try_ready_v2(server: ?*anyopaque, parse_ms: u32, out_req: ?*?*anyopaque) u32 {
+    const slot = out_req orelse return networkStatus(.invalid);
+    slot.* = null;
+    const raw = server orelse return networkStatus(.invalid);
+    if (parse_ms == 0) return networkStatus(.invalid);
+    const srv = @as(*HttpServer, @ptrCast(@alignCast(raw)));
+    if (srv.server == null) return networkStatus(.invalid);
+    const try_ready_started_us = nowMicros();
+    const pr = srv.pollAcceptEx(0);
+    switch (pr.status) {
+        .would_block, .timeout => return networkStatus(.would_block),
+        .ok => {},
+        else => return networkStatus(pr.status),
+    }
+    const req = @import("h02_accept_lifecycle.zig").takeReady(srv, &pr, max_v2_message_bytes, parse_ms, parse_ms) catch |err| {
+        if (err == error.WouldBlock or err == error.HttpHeadersUnreadable) return networkStatus(.timeout);
+        return networkStatus(statusFromError(err));
+    };
+    slot.* = @ptrCast(req orelse return networkStatus(.would_block));
+    srv.histServed(try_ready_started_us);
+    return networkStatus(.ok);
+}
+
 pub export fn sa_http_server_accept_v2(server: ?*anyopaque, timeout_ms: u32, out_req: ?*?*anyopaque) u32 {
     const slot = out_req orelse return networkStatus(.invalid);
     slot.* = null;
