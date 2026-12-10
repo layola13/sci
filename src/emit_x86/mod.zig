@@ -767,7 +767,14 @@ fn isDynamicStackSize(text_in: []const u8) bool {
     return !std.mem.eql(u8, text, "Slice_SIZE") and !std.mem.eql(u8, text, "DefaultHasher_SIZE");
 }
 
-fn collectVarNames(func: *Func, raw: []const u8) !void {
+fn isPointerReturningCall(rhs: []const u8, declared_ptr_returns: *const std.StringHashMap(void)) bool {
+    if (!std.mem.startsWith(u8, rhs, "call ")) return false;
+    const paren = std.mem.indexOfScalarPos(u8, rhs, 5, '(') orelse return false;
+    const callee = std.mem.trim(u8, rhs[5..paren], " \t@");
+    return declared_ptr_returns.contains(callee) or returnsPtr(callee);
+}
+
+fn collectVarNames(func: *Func, raw: []const u8, declared_ptr_returns: *const std.StringHashMap(void)) !void {
     const line = stripComment(raw);
     if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line) or std.mem.endsWith(u8, line, ":")) return;
     if (sliceMacroCall(line)) |macro| {
@@ -839,7 +846,7 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
                     (std.mem.startsWith(u8, rhs, "bitcast ") and std.mem.endsWith(u8, rhs, " as ptr")) or
                     std.mem.endsWith(u8, rhs, " as ptr") or
                     (rhs.len > 0 and (rhs[0] == '*' or rhs[0] == '&')) or
-                    (std.mem.startsWith(u8, rhs, "call ") and returnsPtr(std.mem.trim(u8, rhs[5 .. std.mem.indexOfScalar(u8, rhs, '(') orelse rhs.len], " \t@"))) or
+                    isPointerReturningCall(rhs, declared_ptr_returns) or
                     func.heap_vars.contains(plainName(std.mem.trimStart(u8, rhs, "^ ")));
                 if (is_ptr_rhs) try func.heap_vars.put(dest, {});
                 if (stack_expr != null and !dynamic) try func.stack_vars.put(dest, {});
@@ -1476,7 +1483,7 @@ fn renameLeafVars(allocator: std.mem.Allocator, text: []const u8, vars: *const s
     return out.items;
 }
 
-fn inlineMicroFuncs(allocator: std.mem.Allocator, funcs: *std.array_list.Managed(Func)) !void {
+fn inlineMicroFuncs(allocator: std.mem.Allocator, funcs: *std.array_list.Managed(Func), declared_ptr_returns: *const std.StringHashMap(void)) !void {
     var by_name = std.StringHashMap(usize).init(allocator);
     defer by_name.deinit();
     for (funcs.items, 0..) |*f, idx| {
@@ -1609,7 +1616,7 @@ fn inlineMicroFuncs(allocator: std.mem.Allocator, funcs: *std.array_list.Managed
         }
         if (changed) {
             caller.body = new_body;
-            for (new_body.items) |nraw| try collectVarNames(caller, nraw);
+            for (new_body.items) |nraw| try collectVarNames(caller, nraw, declared_ptr_returns);
         } else {
             new_body.deinit();
         }
@@ -1781,12 +1788,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
         const line = stripComment(raw);
         if (line.len == 0) continue;
         if (std.mem.startsWith(u8, line, "@") and std.mem.endsWith(u8, line, ":")) {
-            if (current) |f| {
-                var fcopy = f;
-                var oit = fcopy.var_offsets.iterator();
-                while (oit.next()) |e| try fcopy.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
-                try funcs.append(fcopy);
-            }
+            if (current) |f| try funcs.append(f);
             const paren = std.mem.indexOfScalar(u8, line, '(') orelse return error.BadFunctionHeader;
             var head = std.mem.trim(u8, line[1..paren], " \t");
             // Declaration-kind prefixes are not part of the symbol name
@@ -1858,16 +1860,23 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
             for (ptr_params.items) |p| try current.?.heap_vars.put(p, {});
             continue;
         }
-        if (current) |*f| {
-            try f.body.append(raw);
-            try collectVarNames(f, raw);
-        }
+        if (current) |*f| try f.body.append(raw);
     }
     if (current) |f| {
         try funcs.append(f);
     }
+    // Resolve forward calls before classifying local slots. A pointer returned by
+    // a defined function must be used as an address, independent of its name.
+    var declared_ptr_returns = std.StringHashMap(void).init(allocator);
+    defer declared_ptr_returns.deinit();
+    for (funcs.items) |*f| {
+        if (f.returns_ptr) try declared_ptr_returns.put(f.name, {});
+    }
+    for (funcs.items) |*f| {
+        for (f.body.items) |raw| try collectVarNames(f, raw, &declared_ptr_returns);
+    }
     if (opt_config.emitter_roundtrip) {
-        try inlineMicroFuncs(allocator, &funcs);
+        try inlineMicroFuncs(allocator, &funcs, &declared_ptr_returns);
         for (funcs.items) |*f| {
             var oit = f.var_offsets.iterator();
             while (oit.next()) |e| try f.orig_offsets.put(e.key_ptr.*, e.value_ptr.*);
@@ -6234,6 +6243,30 @@ test "emits Slice initialization and String field aliases" {
     try std.testing.expect(std.mem.indexOf(u8, out, "movq %rax, 8(%r10)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movq 0(%r10), %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movq 8(%r10), %rax") != null);
+}
+
+test "uses a forward-declared pointer result as a memory base" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    p = call @example()
+        \\    value = load p+0 as i32
+        \\    return value
+        \\@example() -> ptr:
+        \\L_ENTRY:
+        \\    p = alloc 8
+        \\    store p+0, 27 as i32
+        \\    return p
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "call example") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movslq (%r10), %rax") != null);
 }
 
 test "emits sitofp f32 with float32 rounding" {
