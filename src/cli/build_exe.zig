@@ -556,6 +556,7 @@ pub fn executeBuildAsm(
     source_path: []const u8,
     out_path: []const u8,
     lib_mode: bool,
+    hosted_module: bool,
     asm_driver: ?build_asm_link.AsmDriver,
     asm_opt: emit_options.AsmOptMode,
     asm_retpoline: emit_options.AsmSecurityFlag,
@@ -564,6 +565,10 @@ pub fn executeBuildAsm(
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
     _ = diagnostics_mode;
+    if (hosted_module and !lib_mode) {
+        try stderr.writeAll("error: --asm-hosted-module requires --lib; select --asm-driver=hosted to link a program\n");
+        return 1;
+    }
     if (lib_mode and asm_driver != null) {
         try stderr.writeAll("error: --asm-driver cannot be combined with --lib (a module object has no entry point to link)\n");
         return 1;
@@ -598,6 +603,7 @@ pub fn executeBuildAsm(
         // default) now runs the CB 57 passes on the MIR-backed buffered
         // path; `basic` additionally installs the streaming text filter.
         .enabled = asm_opt == .basic,
+        .hosted_heap = hosted_module or asm_driver == .hosted,
         .mir_basic_passes = asm_opt != .off,
         .redundant_mov = asm_opt != .off,
         .store_load = asm_opt != .off,

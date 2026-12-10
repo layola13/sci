@@ -2892,7 +2892,7 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         try writer.writeAll("    movq $1, %rdi\n    movq $1, %rax\n    syscall\n");
         return;
     }
-    if (std.mem.eql(u8, callee, "sa_mem_free")) {
+    if (!opt_config.hosted_heap and std.mem.eql(u8, callee, "sa_mem_free")) {
         // The asm backend lowers `alloc` to a bump allocation from the
         // 64 KiB __sa_heap (no reclamation); freeing is a no-op. Emitting
         // a real call would hand a bump pointer to libc free, which
@@ -4958,6 +4958,24 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             }
             if (std.mem.startsWith(u8, rhs, "alloc ")) {
                 const amount = std.mem.trim(u8, rhs[6..], " \t");
+                if (opt_config.hosted_heap) {
+                    // Native Vec growth uses realloc and sa_mem_free uses
+                    // libc free. Give every owner in a hosted module a block
+                    // from that same family. Dynamic sizes are real values,
+                    // not the minimum slot reserved for an unknown stack size.
+                    if (isDynamicStackSize(amount)) {
+                        if (!func.var_offsets.contains(plainName(amount))) return error.BadAllocSize;
+                        try evalOperand(writer, func, parseOperand(amount), "rsi");
+                        try writer.writeAll("    movl $8, %eax\n    cmpq %rax, %rsi\n    cmovbq %rax, %rsi\n");
+                    } else {
+                        try encoder.line(writer, "    movq ${d}, %rsi", .{stackAllocSize(amount)});
+                    }
+                    func.r11_var = null;
+                    try writer.writeAll("    movl $1, %edi\n    call calloc\n    testq %rax, %rax\n    jnz 9f\n    call abort\n9:\n");
+                    invalidateVar(func, dest);
+                    try storeRegToVar(writer, func, dest, "rax", true);
+                    continue;
+                }
                 const n = stackAllocSize(amount);
                 try writer.writeAll("    movq __sa_heap_off(%rip), %rax\n    leaq __sa_heap(%rip), %r10\n    addq %r10, %rax\n");
                 try encoder.line(writer, "    addq ${d}, __sa_heap_off(%rip)", .{n});
@@ -5655,6 +5673,7 @@ pub fn emitSourceWithOpts(
         .reload = opts.mir_basic_passes or (opts.enabled and opts.reload),
         .const_fold = opts.mir_basic_passes or (opts.enabled and opts.const_fold),
         .emitter_roundtrip = opts.emitter_roundtrip,
+        .hosted_heap = opts.hosted_heap,
     };
     if (!opts.enabled) {
         try emitSourceInner(allocator, source, writer, emit_start, null);
@@ -6242,6 +6261,30 @@ test "emits a multi-function chain with independent frames" {
     try std.testing.expect(std.mem.indexOf(u8, out, "call leaf\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "call mid\n") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movl %edi, ") == null); // i64 params keep 64-bit stores
+}
+
+test "hosted heap uses the dynamic allocation size and the native owner for free" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const src =
+        \\@make(amount: u64) -> i64:
+        \\L_ENTRY:
+        \\    p = alloc amount
+        \\    call @sa_mem_free(^p)
+        \\    return 1
+        \\
+    ;
+    for ([_]bool{ false, true }) |hosted| {
+        var aw: std.Io.Writer.Allocating = .init(allocator);
+        defer aw.deinit();
+        try emitSourceWithOpts(allocator, src, &aw.writer, false, .{ .hosted_heap = hosted });
+        const out = aw.writer.buffered();
+        try std.testing.expectEqual(hosted, std.mem.indexOf(u8, out, "call sa_mem_free") != null);
+        try std.testing.expectEqual(hosted, std.mem.indexOf(u8, out, "cmovbq %rax, %rsi") != null);
+        try std.testing.expectEqual(hosted, std.mem.indexOf(u8, out, "call calloc\n    testq %rax, %rax\n    jnz 9f\n    call abort") != null);
+        try std.testing.expectEqual(!hosted, std.mem.indexOf(u8, out, "movq __sa_heap_off(%rip), %rax") != null);
+    }
 }
 
 test "stack_alloc reserves the declared size and array offsets stay below rbp" {
