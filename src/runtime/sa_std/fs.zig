@@ -636,6 +636,7 @@ pub export fn sa_fs_fchown(handle: u64, uid: u32, gid: u32, has_uid: u32, has_gi
 
 pub export fn sa_fs_chroot(path_ptr: ?[*]const u8, path_len: u64) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     const path_z = std.posix.toPosixPath(path) catch |err| return finishErr(err);
     lxChroot(&path_z) catch |err| return finishErr(err);

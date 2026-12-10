@@ -1,3 +1,4 @@
+const env = @import("env.zig");
 const std = @import("std");
 const Fallible = @import("../sa_std.zig").Fallible;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("../sa_std.zig").SA_STD_ERR_INVALID_ARGUMENT;
@@ -13,19 +14,16 @@ const denoResponsesChatFallbackRequest = @import("../sa_std.zig").denoResponsesC
 const denoResponsesJsonNormalize = @import("../sa_std.zig").denoResponsesJsonNormalize;
 const denoResponsesRequestNormalize = @import("../sa_std.zig").denoResponsesRequestNormalize;
 const denoResponsesSseNormalize = @import("../sa_std.zig").denoResponsesSseNormalize;
-const envKeyBytes = @import("../sa_std.zig").envKeyBytes;
 const fail = @import("../sa_std.zig").fail;
 const fbsd_utsname = @import("../sa_std.zig").fbsd_utsname;
 const fillUtcNow = @import("../sa_std.zig").fillUtcNow;
 const finish = @import("../sa_std.zig").finish;
-const finishErr = @import("../sa_std.zig").finishErr;
 const jsonRpcParamsStringLiteralAlloc = @import("../sa_std.zig").jsonRpcParamsStringLiteralAlloc;
 const libc = @import("../sa_std.zig").libc;
 const mapError = @import("../sa_std.zig").mapError;
 const ok = @import("../sa_std.zig").ok;
 const openOwnedBuffer = @import("../sa_std.zig").openOwnedBuffer;
 const openOwnedByteBuffer = @import("../sa_std.zig").openOwnedByteBuffer;
-const pathBytes = @import("../sa_std.zig").pathBytes;
 const sio = @import("../sa_std.zig").sio;
 const struct_ifaddrs = @import("../sa_std.zig").struct_ifaddrs;
 const tempPathAlloc = @import("../sa_std.zig").tempPathAlloc;
@@ -36,9 +34,7 @@ extern fn getpagesize() c_int;
 extern fn getpid() c_int;
 extern fn getppid() c_int;
 extern fn getuid() c_uint;
-extern fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 extern fn uname(buf: *fbsd_utsname) c_int;
-extern fn unsetenv(name: [*:0]const u8) c_int;
 extern fn inet_ntop(af: c_int, src: ?*const anyopaque, dst: [*]u8, size: c_uint) ?[*:0]const u8;
 
 pub export fn sa_deno_cwd() u64 {
@@ -47,29 +43,15 @@ pub export fn sa_deno_cwd() u64 {
 }
 
 pub export fn sa_deno_chdir(path_ptr: ?[*]const u8, path_len: u64) i32 {
-    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.changeCurDir(path) catch |err| return finishErr(err);
-    return finish(SA_STD_OK);
+    return env.sa_env_set_current_dir(path_ptr, path_len);
 }
 
 pub export fn sa_deno_env_set(key_ptr: ?[*]const u8, key_len: u64, value_ptr: ?[*]const u8, value_len: u64) i32 {
-    const key = envKeyBytes(key_ptr, key_len) catch |err| return finishErr(err);
-    const value = constBytes(value_ptr, value_len) catch |err| return finishErr(err);
-    if (std.mem.indexOfScalar(u8, value, 0) != null) return finish(SA_STD_ERR_INVALID_ARGUMENT);
-    const key_z = std.heap.page_allocator.dupeSentinel(u8, key, 0) catch |err| return finishErr(err);
-    defer std.heap.page_allocator.free(key_z);
-    const value_z = std.heap.page_allocator.dupeSentinel(u8, value, 0) catch |err| return finishErr(err);
-    defer std.heap.page_allocator.free(value_z);
-    if (setenv(key_z.ptr, value_z.ptr, 1) != 0) return finish(SA_STD_ERR_IO);
-    return finish(SA_STD_OK);
+    return env.sa_env_set_var(key_ptr, key_len, value_ptr, value_len);
 }
 
 pub export fn sa_deno_env_delete(key_ptr: ?[*]const u8, key_len: u64) i32 {
-    const key = envKeyBytes(key_ptr, key_len) catch |err| return finishErr(err);
-    const key_z = std.heap.page_allocator.dupeSentinel(u8, key, 0) catch |err| return finishErr(err);
-    defer std.heap.page_allocator.free(key_z);
-    if (unsetenv(key_z.ptr) != 0) return finish(SA_STD_ERR_IO);
-    return finish(SA_STD_OK);
+    return env.sa_env_remove_var(key_ptr, key_len);
 }
 
 pub export fn sa_deno_random_uuid() u64 {

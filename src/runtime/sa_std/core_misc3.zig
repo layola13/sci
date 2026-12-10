@@ -9,8 +9,17 @@ pub const policyAllows = @import("../sa_std.zig").policyAllows;
 const setSocketOptBool = @import("../sa_std.zig").setSocketOptBool;
 pub const sio = @import("../sa_std.zig").sio;
 
+/// All three ambient launch paths (fork/exec, direct exec and PTY) inherit
+/// host authority. An executable allow-list alone is not child confinement.
+/// Reject before consuming a managed token or touching any process state.
 pub fn saStdPolicyAllowsRun(program: []const u8) bool {
-    return policyAllows(.{ .run = program });
+    const p = @import("../sa_policy.zig");
+    const ctx = p.active_context orelse return false;
+    if (!p.hostInteropInContext(ctx)) return false;
+    // Both host attestation and program-specific policy are mandatory, and
+    // both must come from the same host context.
+    const now: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
+    return p.gateInContext(ctx, std.heap.page_allocator, .{ .run = program }, now);
 }
 
 pub fn saStdPolicyAllowsFsRead(path: []const u8) bool {

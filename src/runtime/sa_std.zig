@@ -294,11 +294,11 @@ pub const sa_time_utc_now = @import("sa_std/time.zig").sa_time_utc_now; pub cons
 
 
 // Runtime permission gate (sala 16_policy): checked at resource
-// acquisition points only. No context installed -> allowed (the
-// host surface enforces "no policy, no start"). Denial returns the
+// acquisition points only. No context installed -> denied.
+// Resource checks that report status use the
 // dedicated SA_STD_ERR_PERMISSION_DENIED status; getters without a
 // status channel (env, time, random) deny by returning zero, and
-// every denial is audit-logged through the installed sink.
+// a policy decision is distinct from an object or OS outcome.
 
 // Run-category policy check shared with satellite runtime files
 // (sa_pty.zig): a PTY spawn acquires a process exactly like the spawn

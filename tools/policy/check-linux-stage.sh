@@ -35,12 +35,15 @@ run() {
     sha256sum "$archive" "$cli"
 } >"$receipts/inputs.txt"
 run ledger-tests python3 tools/policy/surface-ledger-test.py -v
-run inventory python3 tools/policy/surface_ledger.py --archive "$archive"
+# The full catalog lists the 14 pre-existing additional exports individually;
+# a lost declared name or any additional/new unheaded symbol still fails.
+run inventory python3 tools/policy/surface_ledger.py --allow-known-linux-unheaded --archive "$archive"
 run core zig test src/runtime/sa_policy.zig -lc -OReleaseSafe
 run js python3 tools/policy/js-gate.py
 run interpreter tools/policy/interpreter-clock.sh "$cli" "$work"
 run authority tools/policy/normal-authorization.sh "$archive" "$libdir" "$work"
 run metadata tools/policy/metadata-scope.sh "$archive" "$libdir" "$work"
+run ambient python3 tools/policy/ambient-abi.py "$archive" "$libdir" "$work"
 run content python3 tools/policy/content-scope.py "$archive" "$libdir" "$work"
 run removal tools/policy/remove-scope.sh "$archive" "$libdir" "$work"
 run descriptor tools/policy/fd-import.sh "$archive" "$libdir" "$work"

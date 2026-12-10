@@ -10,7 +10,7 @@
 //! (Linux raises EIO on the master, surfaced as a zero-length read).
 //! try_wait status: the exit code, or 128 + signal when signalled.
 //! An exec failure in the child surfaces as exit code 127.
-//! Spawning goes through the 16_policy run gate (same as process spawn).
+//! Native PTY launch uses the same explicit host-authority check as process spawn.
 //! Status codes mirror sa_std.zig (0 ok, 1 invalid argument, 2 invalid
 //! handle, 5 no memory, 6 io, 8 unsupported, 10 permission denied).
 

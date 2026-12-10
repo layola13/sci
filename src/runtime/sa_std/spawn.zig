@@ -23,7 +23,6 @@ const libcErrRc = @import("../sa_std.zig").libcErrRc;
 const lxCheck = @import("../sa_std.zig").lxCheck;
 const lxClose = @import("../sa_std.zig").lxClose;
 const pathBytes = @import("../sa_std.zig").pathBytes;
-const policyAllows = @import("../sa_std.zig").policyAllows;
 const registerResource = @import("../sa_std.zig").registerResource;
 extern "c" var environ: [*:null]?[*:0]u8;
 
@@ -144,7 +143,7 @@ pub fn spawnProcessConfiguredCwd(allocator: std.mem.Allocator, argv: []const []c
     if (comptime is_wasm) return error.Unsupported;
     if (argv.len == 0) return error.InvalidArgument;
     if (config.stdin and mode != .stream) return error.InvalidArgument;
-    if (!policyAllows(.{ .run = argv[0] })) return error.PolicyDenied;
+    if (!sa_std.saStdPolicyAllowsRun(argv[0])) return error.PolicyDenied;
     if (config.arg0) |arg0| {
         if (std.mem.indexOfScalar(u8, arg0, 0) != null) return error.InvalidArgument;
     }

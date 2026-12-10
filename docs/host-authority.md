@@ -229,3 +229,44 @@ metadata can differ even when their complete trees agree.
 | Same inventory source | Windows x86-64 GNU ABI; wasm32-WASI | Both cross-built. Windows: 0/364 symbols in the resulting archive and ordinary client link failed. WASI: 364/364 names in the archive index | Neither target executed the C authorization witnesses; an archive index alone does not prove a WASI link |
 | Whole-file stage: runtime subtree `65fdb1e907cef108232f2d9377af624b9574b4ae`, interpreter subtree `bd152867c44e37841836b1d436a1b58b63858b3d` | Linux x86-64 native C + rebuilt interpreter; emitted JS regression | Built and runtime-checked: 43/43 new content checks, including a multi-block file, two independently bound readers and retained caller offsets. Entire stage: 160 named runtime passes plus six ledger tests | Four pre-existing Unix-listener fixture skips. Exact regular files only; 333 other family symbols remain unreviewed |
 | Source inspection at published `b50104c1`: env, Deno, spawn and direct-exec implementations | Shared native source, Linux-oriented ABI | Static only: process-global environment/CWD mutation and ambient child launch identified for follow-up | Not evidence of an end-to-end incident or of a completed managed-child boundary |
+| Ambient-authority stage: runtime subtree `916cd4c8f3b7ffbd9a43e04a39ad1ae89ddc7b44` | Linux x86-64 native C ABI, ReleaseFast | Built and actually called 34 entrypoints in 5 contexts, 170/170 named checks; integrated gate 330 named passes, four pre-existing Unix-listener skips plus eight ledger unit tests. Real trusted fork/exec, direct exec and PTY all reported the private fixture's expected environment, directory and exit 23. | Process-root trusted check intentionally reached only an ordinary OS error. Does not mean managed native children are supported or hosted arbitrarily without further sandboxing; no Windows/WASI/JS process ABI verification. |
+
+### Native process authority boundary
+
+The C ABI environment setters/deleters and current-directory setters (including
+their Deno aliases) change state shared by every principal in the process. They
+require explicit host-native authority; a managed allow-list **or even a managed
+policy allowing every category** is not that authority. An ordinary process
+root change is host-only too. These checks do not attempt to hide host state
+from all read-only environment/introspection APIs.
+
+The same rule protects all 26 C `sa_std_process_{run,spawn,exec}*`
+entrypoints and the separately implemented `sa_pty_spawn`. It is checked before
+the fork, execution setup, environment acquisition, or a program-token spend.
+Host attestation and the program-specific run decision use one context snapshot.
+Explicit host launch preserves the existing child environment and CWD choices;
+**managed native launch is denied**, even when that executable is named in the
+policy. There is no managed child broker in this release. A future broker
+would need a separately authorized executable and received directory object,
+a positive list of child variables, explicit/closed descriptors, and an actual
+OS confinement boundary for an untrusted executable. Simply stripping a few
+environment names would not supply that boundary.
+
+`ambient-abi.py` drives all 34 names from a public-C client with ordinary
+arguments under absent, denied, exact scoped, managed-all and explicitly trusted
+policy. Its only child is its own private fixture. The fixtures check returned
+codes/handles and observed process state, not just stderr or aggregate counts.
+Extended execution options for IDs/groups/root changes are never enabled. The
+direct process-root check only requests a nonexistent fixture path; it does not
+claim a successful or privileged root-change test.
+
+The expanded source/symbol ledger retains the original 364 declared fs/net/dl/fd
+names and adds 112 declared env/Deno/process/PTY/pidfd names. The Linux build
+links **all 476 declared names** and **14 more Deno exports without public C
+declarations** (490 total); 425 of those 490 have no individual runtime review.
+The machine-readable ledger lists each mismatch. The strict `--archive` check
+still fails on that pre-existing difference. The stage gate explicitly accepts
+*only* that exact 14-name discrepancy using `--allow-known-linux-unheaded`;
+a new unheaded export or a lost declared/source symbol fails. Do not publish
+new declarations just to make the symbol counts agree. Other process, signal,
+environment-reading, cache/FFI and language-backend interfaces are not closed.

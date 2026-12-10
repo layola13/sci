@@ -465,12 +465,17 @@ pub fn clearContext() void {
     active_context = null;
 }
 
-/// Native libraries and unnamed OS descriptors have no managed resource
-/// label that a scoped fs/net grant can authorize. Only the explicit host
-/// bootstrap may introduce such ambient authority, never a guest policy or
-/// a token. This is an internal decision, not an exported guest capability.
+/// Native libraries, raw OS descriptors, process-global mutation and native
+/// launch with an inherited host environment cannot be confined by an ordinary
+/// managed resource grant. Only the explicit host bootstrap may introduce
+/// this ambient authority, never a guest policy or a token. This is not an exported guest capability.
 pub fn allowsUnconfinedHostInterop() bool {
-    const context = active_context orelse return false;
+    return hostInteropInContext(active_context orelse return false);
+}
+
+/// Use together with a resource gate when both decisions must see the same
+/// context. The caller must keep this host-owned context live, as for gate().
+pub fn hostInteropInContext(context: *const PolicyContext) bool {
     if (!context.trusted_native) return false;
     inline for (.{ Category.net, .fs, .env, .run, .time, .random }) |category| {
         if (context.policy.categoryPolicyConst(category).mode != .allow) return false;

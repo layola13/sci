@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from pathlib import Path
 import re
+from ambient_cases import LAUNCH, MUTATORS, MODES, SATELLITE
 
 POLICY_TESTS = {
     "policy tokens json: parse, mint, consume once", "policy tokens json: strict shape",
@@ -19,6 +20,7 @@ POLICY_TESTS = {
 }
 FD_MODES = ["missing", "denied", "managed", "trusted"]
 EXPECTED = {
+    "ambient": {f"ambient {m} {api}" for m in MODES for api in LAUNCH | MUTATORS | SATELLITE},
     "js": {f"emitted JS gate {x}" for x in ["missing", "restricted", "trusted", "conflict"]},
     "interpreter": {f"interpreter {x} (rc={y})" for x, y in
                     [("missing", 41), ("deny", 41), ("allow", 42), ("trusted", 42)]},

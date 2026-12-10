@@ -40,6 +40,7 @@ pub export fn sa_env_current_dir() u64 {
 }
 
 pub export fn sa_env_set_current_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     sio.changeCurDir(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
@@ -123,6 +124,7 @@ pub export fn sa_env_has(key_ptr: ?[*]const u8, key_len: u64) i32 {
 }
 
 pub export fn sa_env_set_var(key_ptr: ?[*]const u8, key_len: u64, value_ptr: ?[*]const u8, value_len: u64) i32 {
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const key = envKeyBytes(key_ptr, key_len) catch |err| return finishErr(err);
     const value = constBytes(value_ptr, value_len) catch |err| return finishErr(err);
     if (std.mem.indexOfScalar(u8, value, 0) != null) return finish(SA_STD_ERR_INVALID_ARGUMENT);
@@ -135,6 +137,7 @@ pub export fn sa_env_set_var(key_ptr: ?[*]const u8, key_len: u64, value_ptr: ?[*
 }
 
 pub export fn sa_env_remove_var(key_ptr: ?[*]const u8, key_len: u64) i32 {
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const key = envKeyBytes(key_ptr, key_len) catch |err| return finishErr(err);
     const key_z = std.heap.page_allocator.dupeSentinel(u8, key, 0) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(key_z);
