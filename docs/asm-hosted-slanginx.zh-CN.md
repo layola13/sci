@@ -81,3 +81,33 @@ wrk -t2 -c50 -d30s --latency "http://127.0.0.1:$PORT/hello.txt"
 ```
 
 至少 4 对 A/B 交替顺序（AB/BA），保留各次吞吐、p99、请求/状态/连接错误、日志完整性、CPU 时间/RSS、机器负载与绑核、完整命令和哈希。**每个工作负载**以其自身 LLVM 中位吞吐作分母：80% 达标、90% 优秀、100% 打平；p99、语义正确性、错误和资源消耗分开报告，不能用吞吐掩盖退化。构建耗时（冷热缓存、前端、后端、链接）另开窗口。此交接是功能门已过，**没有**由小流量烟测推出任何吞吐等级。
+
+### carrier × 客户端并发：不要混成一个参数
+
+SA 调度器的 carrier、slanginx 的应用 worker、操作系统线程数、客户端连接数是四个不同量。烟测先固定 nginx 原样的 merged/16 workers 和两臂相同的 CPU 掩码。改变 `SA_TASK_CARRIERS` 而不改客户端，或只改客户端；`default` 必须 **unset**，不能人为替换成 16。Linux 自身还有 main/计时线程，所以一 carrier 不是一条 OS 线程。若另测严格单核，再增加独立 lane，仅将服务端 `taskset -c <一个核>`，客户端绑其他核，不要混进同 carrier 的主对照。
+
+固定小流量每臂 12 格 HTTP：1/2/默认 carrier × 1/4 clients × 持久连接/逐次新建。持久连接检查同一个 socket，短连接要求新的 TCP 端点并明确 `Connection: close`。每客户端各 4 个普通响应；含就绪请求，日志恰为 5 或 17 行。Redis 每臂也是 12 格：1/2/默认 carrier × 1/4 clients × 默认 goroutine / 显式 poll；各自私有键的 PING/SET/GET/INCR/RPUSH/LRANGE 均校验具体值。本烟测 AOF/auth 关闭，不替代对应独立验收。
+
+```bash
+# 在真实额外运行中设置 REDIS_ASM / REDIS_LLVM（同一 slaredis SA 输入）。
+for arm in asm llvm; do
+    if test "$arm" = asm; then redis="$REDIS_ASM"; else redis="$REDIS_LLVM"; fi
+    for carriers in 1 2 default; do
+        if test "$carriers" = default; then unset SA_TASK_CARRIERS; else export SA_TASK_CARRIERS="$carriers"; fi
+        for clients in 1 4; do
+            for connections in keepalive churn; do
+                python3 "$SCI/scripts/check_slanginx_hosted_http.py" --project "$APP" \
+                    --binary "$W/out/slanginx-$arm" --work-dir "$W/tmp" \
+                    --clients "$clients" --connections "$connections"
+            done
+            for model in default poll; do
+                python3 "$SCI/scripts/check_slaredis_hosted_resp.py" --binary "$redis" \
+                    --work-dir "$W/tmp" --clients "$clients" --model "$model"
+            done
+        done
+    done
+done
+unset SA_TASK_CARRIERS
+```
+
+本轮公开 nginx 基线两臂 24/24 格通过；同一 CPU 掩码 0–8，1/2/默认 carrier 下进程实际观察到 3/4/11 条 OS 线程。Redis 已验 LLVM 对照 12/12；单线程 poll 服务在各 carrier 设置下都观察到 1 条 OS 线程，不能按设置宣称它获得了多线程并行。任何候选在启动、连接、状态、返回字节或日志完整性上失败，该格标记“未通过功能门，不得计性能”，不写 0 req/s，更不引用别的版本的 poll 成绩。按同一矩阵另开低/高并发性能窗口；HTTP 的 c50 和 Redis n100000/c50/P16 才能用于既有工作负载的阈值判断。
