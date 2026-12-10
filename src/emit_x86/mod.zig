@@ -1216,12 +1216,41 @@ fn isFloatOpLine(line: []const u8) bool {
         std.mem.startsWith(u8, rhs, "fneg ");
 }
 
+/// Only large, strictly scalar loop leaves amortize a dedicated register home.
+/// Reject unknown operations or ABI shapes rather than assuming caller-saved
+/// or scratch behavior. All selected homes remain distinct for the entire call.
+fn hostedScalarLoopLeaf(func: *const Func) bool {
+    if (!opt_config.hosted_heap or func.params.items.len > 6 or func.mir == null or
+        func.mir.?.back_edges == 0 or func.dyn_stack.count() != 0) return false;
+    var scalar_ops: usize = 0;
+    for (func.body.items) |raw| {
+        const line = stripComment(raw);
+        // Canonical hosted imports interleave source-location records with
+        // instructions. These lines are dropped by structural MIR and emission.
+        if (line.len == 0 or isOwnershipMarker(line) or std.mem.endsWith(u8, line, ":") or
+            std.mem.startsWith(u8, line, "#loc ") or std.mem.startsWith(u8, line, "#def ")) continue;
+        if (assignmentEquals(line)) |eq| {
+            const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
+            const op = firstWord(rhs);
+            if (!isOp(op, &.{ "add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "and", "or", "xor", "shl", "lshr", "ashr", "slt", "sle", "sgt", "sge", "ult", "ule", "ugt", "uge", "eq", "ne", "ptr_add", "load", "stack_alloc", "zext", "sext", "trunc", "bitcast", "select" })) {
+                const tail = std.mem.trim(u8, rhs[op.len..], " \t");
+                if (tail.len != 0 and !std.mem.startsWith(u8, tail, "as ")) return false;
+                if (!func.var_offsets.contains(plainName(op)) and immOf(parseOperand(op)) == null) return false;
+            }
+        } else if (!isOp(firstWord(line), &.{ "br", "br_null", "jmp", "return", "ret", "store" }) and
+            !std.mem.startsWith(u8, line, "panic(")) return false;
+        scalar_ops += 1;
+    }
+    return scalar_ops >= 48;
+}
+
 /// Assign callee-saved registers (`%rbx, %r12, %r13, %r14, %r15`) to the hottest
 /// non-pinned scalar variables. Because callee-saved registers survive `call`,
 /// `EXPAND`, and arbitrary loops untouched, this works on functions with
 /// branches, back-edges, calls, and intrinsics with zero spill/reload traffic.
 fn assignCalleeRegs(func: *Func) !void {
-    if (!use_linear_scan_ra or !ra_emission_allowed or func.dyn_stack.count() != 0) {
+    const hosted_leaf = !ra_emission_allowed and hostedScalarLoopLeaf(func);
+    if (!use_linear_scan_ra or (!ra_emission_allowed and !hosted_leaf) or func.dyn_stack.count() != 0) {
         lsra_fallback_count += 1;
         return;
     }
@@ -1358,6 +1387,17 @@ fn assignCalleeRegs(func: *Func) !void {
         }
     }.lessThan);
 
+    if (hosted_leaf) {
+        // No sharing by interval, no caller-saved register, no incoming stack
+        // argument: just place the most repeatedly used values in SysV homes.
+        // Others keep their original stack path; save/restore is already emitted.
+        for (cands.items[0..@min(cands.items.len, lsra.REG_COUNT)], 0..) |c, r| {
+            if (c.score < 3) break;
+            try func.reg_homes.put(c.name, lsra.reg_names[r]);
+            func.used_callee_regs[r] = true;
+        }
+        return;
+    }
     if (func.mir) |*m| {
         var is_param = try alloc.alloc(bool, m.slots.len);
         defer alloc.free(is_param);
@@ -8023,4 +8063,62 @@ test "SEG105 Phase 4: ctsel_mask fallback is branchless mask arithmetic" {
     try std.testing.expect(std.mem.indexOf(u8, out, "orq %rcx, %rdx") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "SA_CT_SELECT_MASK") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "cmov") == null);
+}
+
+test "hosted scalar loop homes honor metadata, address storage, and calling scope" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old_opts = opt_config;
+    const old_ra = ra_emission_allowed;
+    const old_master = use_linear_scan_ra;
+    defer {
+        opt_config = old_opts;
+        ra_emission_allowed = old_ra;
+        use_linear_scan_ra = old_master;
+    }
+    opt_config = .{ .emitter_roundtrip = true, .hosted_heap = true, .const_fold = true };
+    ra_emission_allowed = false;
+    use_linear_scan_ra = true;
+
+    // Four copies of the same ordinary checksum loop. Keep the typed source
+    // marker the real hosted import flattener inserts between operations.
+    var src: std.Io.Writer.Allocating = .init(a);
+    const names = [_][]const u8{ "checksum", "small", "seven_args", "makes_call" };
+    for (names, 0..) |name, ix| {
+        const extra = if (ix == 2) ", a: u64, b: u64, c: u64, d: u64, e: u64" else "";
+        try src.writer.print("@{s}(seed: u64, n: u64{s}) -> u64:\n", .{ name, extra });
+        try src.writer.writeAll("entry:\n cell = stack_alloc 8\n store cell+0, seed as u64\n acc = add seed, 0\n i = 0\n jmp head\nhead:\n more = ult i, n\n br more -> body, done\nbody:\n");
+        if (ix == 3) try src.writer.writeAll(" acc = call @opaque_step(acc)\n");
+        const rounds: usize = if (ix == 1) 1 else 16;
+        for (0..rounds) |j| {
+            try src.writer.print("#loc \"checksum.sla\" {d}\n acc = xor acc, i\n acc = mul acc, 3\n acc = add acc, {d}\n", .{ j + 1, j + 1 });
+        }
+        try src.writer.writeAll(" i = add i, 1\n jmp head\ndone:\n initial = load cell+0 as u64\n answer = xor initial, acc\n return answer\n");
+    }
+    const funcs = try parseFuncs(a, src.writer.buffered());
+    try std.testing.expectEqual(names.len, funcs.items.len);
+    for (funcs.items, 0..) |f, i| {
+        try std.testing.expect(f.mir.?.back_edges > 0);
+        if (i != 0) {
+            try std.testing.expectEqual(@as(usize, 0), f.reg_homes.count());
+            continue;
+        }
+        try std.testing.expect(f.reg_homes.count() > 0);
+        try std.testing.expect(!f.reg_homes.contains("cell"));
+        var used = std.StringHashMap(void).init(a);
+        var homes = f.reg_homes.valueIterator();
+        while (homes.next()) |home| {
+            var valid = false;
+            for (lsra.reg_names) |r| {
+                if (std.mem.eql(u8, home.*, r)) {
+                    valid = true;
+                    break;
+                }
+            }
+            try std.testing.expect(valid);
+            const slot = try used.getOrPut(home.*);
+            try std.testing.expect(!slot.found_existing);
+        }
+    }
 }
