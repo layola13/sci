@@ -17,7 +17,6 @@ pub fn policyAllows(resource: sa_policy.Resource) bool {
     // On wasm there is no ELF-constructor guarantee, so the first gated
     // call installs the policy lazily (policyBootstrap is idempotent).
     if (comptime is_wasm) policyBootstrap();
-    if (sa_policy.active_context == null) return true;
     const now_ns: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
     return sa_policy.gate(std.heap.page_allocator, resource, now_ns);
 }

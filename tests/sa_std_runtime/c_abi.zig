@@ -72,7 +72,7 @@ test "sa_std dynamic loading helpers are usable from C" {
     defer std.testing.allocator.free(build_demo_result.stderr);
     try expectSuccess(build_demo_result);
 
-    const run_result = try runCommand(std.testing.allocator, &.{"./sa_std_dl_demo"});
+    const run_result = try runCommand(std.testing.allocator, &.{ "env", "SA_POLICY_ALLOW_ALL=1", "./sa_std_dl_demo" });
     defer std.testing.allocator.free(run_result.stdout);
     defer std.testing.allocator.free(run_result.stderr);
     try expectSuccess(run_result);
