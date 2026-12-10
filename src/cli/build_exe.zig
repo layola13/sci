@@ -590,7 +590,7 @@ pub fn executeBuildAsm(
     };
     var aw: std.Io.Writer.Allocating = .init(a);
     defer aw.deinit();
-    emit_x86.emitSourceWithOpts(a, source, &aw.writer, !lib_mode, .{
+    emit_x86.emitSourceWithOpts(a, source, &aw.writer, !lib_mode and asm_driver != .hosted, .{
         // SEG70: the default `roundtrip` mode runs only the two stack
         // round-trip rules; the remaining seg-57 passes stay available via
         // `--asm-opt=basic` and `off` keeps the byte-identical baseline.

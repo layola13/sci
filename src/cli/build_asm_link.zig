@@ -15,12 +15,13 @@ const driver = @import("../driver/zigcc.zig");
 /// objects with `zig ld.lld`, using the exact linker flags the cc driver
 /// passes internally; it keeps the same inputs and archive but avoids the
 /// `zig cc` driver startup. The zigcc path remains available.
-pub const AsmDriver = enum { system, zigcc, lld };
+pub const AsmDriver = enum { system, zigcc, lld, hosted };
 
 pub fn parseAsmDriver(value: []const u8) !AsmDriver {
     if (std.mem.eql(u8, value, "system")) return .system;
     if (std.mem.eql(u8, value, "zigcc")) return .zigcc;
     if (std.mem.eql(u8, value, "lld")) return .lld;
+    if (std.mem.eql(u8, value, "hosted")) return .hosted;
     return error.InvalidAsmDriver;
 }
 
@@ -29,6 +30,7 @@ pub fn asmDriverName(value: AsmDriver) []const u8 {
         .system => "system",
         .zigcc => "zigcc",
         .lld => "lld",
+        .hosted => "hosted",
     };
 }
 
@@ -646,6 +648,9 @@ pub fn linkAsmExe(
     defer link_arena.deinit();
     const la = link_arena.allocator();
 
+    // Hosted startup belongs to the platform C runtime. An independently
+    // implemented stub for even one member of a handle family breaks ABI.
+    if (selected == .hosted) return linkHosted(la, asm_path, out_path, stderr);
     const entry_s = if (selected == .zigcc)
         try zigccStubPath(la, out_path, "entry_stub.s")
     else
@@ -665,10 +670,39 @@ pub fn linkAsmExe(
     try writeStub(runtime_s, runtime_src);
 
     return switch (selected) {
+        .hosted => unreachable,
         .system => try linkSystem(la, asm_path, out_path, entry_s, runtime_s, stderr),
         .zigcc => try linkZigcc(la, asm_path, out_path, entry_s, runtime_s, stderr),
         .lld => try linkLld(la, asm_path, out_path, entry_s, runtime_s, stderr),
     };
+}
+
+// Keep module implementations, native host services and platform startup
+// separate. Unlike the freestanding link route, no substitutes for host
+// functions, custom _start, symbol rewriting or duplicate symbols are used.
+fn linkHosted(allocator: std.mem.Allocator, asm_path: []const u8, out_path: []const u8, stderr: anytype) !bool {
+    if (comptime @import("builtin").os.tag != .linux or @import("builtin").cpu.arch != .x86_64) {
+        try stderr.writeAll("error[asm-link]: hosted asm currently supports Linux x86-64 only\n");
+        return false;
+    }
+    const host = try @import("compile.zig").saStdArchivePath(allocator);
+    const fallback = try std.fs.path.join(allocator, &.{ std.fs.path.dirname(build_options.sa_std_asm_archive_path) orelse ".", "libsa_std_asm_modules.a" });
+    const sibling = try std.fs.path.join(allocator, &.{ std.fs.path.dirname(host) orelse ".", "libsa_std_asm_modules.a" });
+    const preferred = if (sio.cwd().access(sibling, .{})) |_| sibling else |_| fallback;
+    const modules = envOr(allocator, "SA_ASM_MODULES_ARCHIVE", preferred);
+    for ([_][]const u8{ host, modules }) |path| {
+        sio.cwd().access(path, .{}) catch {
+            try stderr.print("error[asm-link]: missing hosted archive '{s}'; build sa-std-static and asm-std-archive\n", .{path});
+            return false;
+        };
+    }
+    const argv = [_][]const u8{ envOr(allocator, "CC", "cc"), "-no-pie", "-Wl,--gc-sections,-z,noexecstack", asm_path, "-Wl,--start-group", host, modules, "-Wl,--end-group", "-lpthread", "-lm", "-ldl", "-licuuc", "-licudata", "-o", out_path };
+    const result = driver.runProcess(allocator, &argv) catch |err| {
+        try stderr.print("error[asm-link]: cannot launch {s}: {s}\n", .{ argv[0], @errorName(err) });
+        return false;
+    };
+    if (!childOk(result)) try reportChildFailure(stderr, "hosted cc", &argv, result);
+    return childOk(result);
 }
 
 fn linkSystem(
@@ -788,7 +822,9 @@ fn linkLld(
     return true;
 }
 
-test "asm driver parsing accepts all three modes and rejects everything else" {
+test "asm driver parsing accepts four explicit modes and rejects everything else" {
+    try std.testing.expectEqual(AsmDriver.hosted, try parseAsmDriver("hosted"));
+    try std.testing.expectEqualStrings("hosted", asmDriverName(.hosted));
     try std.testing.expectEqual(AsmDriver.system, try parseAsmDriver("system"));
     try std.testing.expectEqual(AsmDriver.zigcc, try parseAsmDriver("zigcc"));
     try std.testing.expectEqual(AsmDriver.lld, try parseAsmDriver("lld"));

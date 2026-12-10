@@ -40,13 +40,19 @@ pub fn buildAsmStdArchive(ctx: *BuildCtx) void {
     const archive = b.path("artifacts/sa_std_asm/libsa_std_asm.a");
     const install_archive = b.addInstallFile(archive, "lib/libsa_std_asm.a");
     install_archive.step.dependOn(&prep.step);
+    const modules = b.path("artifacts/sa_std_asm/libsa_std_asm_modules.a");
+    const install_modules = b.addInstallFile(modules, "lib/libsa_std_asm_modules.a");
+    install_modules.step.dependOn(&prep.step);
     const sync_archive = b.addUpdateSourceFiles();
+    sync_archive.addCopyFileToSource(modules, "artifacts/sa_std/libsa_std_asm_modules.a");
     sync_archive.addCopyFileToSource(archive, targetSaStdAsmArchivePath());
     sync_archive.step.dependOn(&prep.step);
+    b.getInstallStep().dependOn(&install_modules.step);
     b.getInstallStep().dependOn(&install_archive.step);
     b.getInstallStep().dependOn(&sync_archive.step);
 
     const archive_step = b.step("asm-std-archive", "Build and install the asm route's std archive (libsa_std_asm.a)");
+    archive_step.dependOn(&install_modules.step);
     archive_step.dependOn(&install_archive.step);
     archive_step.dependOn(&sync_archive.step);
 }
