@@ -68,6 +68,8 @@ fn installPolicyTextWithTrust(allocator: std.mem.Allocator, text: []const u8, tr
         policyBootstrapFail("out of memory", 2);
     context.* = sa_policy.PolicyContext.init(allocator, 1, policy);
     context.trusted_native = trusted_native;
+    @import("fs_read_scope.zig").install(allocator, context) catch
+        policyBootstrapFail("cannot install filesystem metadata capability", 2);
     policy_context_storage = context;
     sa_policy.installContext(context);
 

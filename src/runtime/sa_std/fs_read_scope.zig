@@ -1,0 +1,133 @@
+//! Host-owned, read-only metadata capabilities. Only the three metadata
+//! observers are wired here. Never reopen the original grant pathname.
+const std = @import("std");
+const builtin = @import("builtin");
+const sa_policy = @import("../sa_policy.zig");
+const linux = std.os.linux;
+const Grant = struct { label: []const u8, fd: i32, directory: bool };
+const Scope = struct { grants: std.array_list.Managed(Grant) };
+const How = extern struct { flags: u64, mode: u64 = 0, resolve: u64 };
+// Linux UAPI openat2.h. Root acquisition may cross trusted mount boundaries;
+// descendant lookup may not cross a mount, follow links or escape its dirfd.
+const no_xdev: u64 = 0x01;
+const no_magic: u64 = 0x02;
+const no_symlinks: u64 = 0x04;
+const beneath: u64 = 0x08;
+
+fn callsafe(rc: usize) !usize {
+    return switch (linux.errno(rc)) {
+        .SUCCESS => rc,
+        .NOENT => error.FileNotFound,
+        .NOTDIR => error.NotDir,
+        .NOMEM => error.OutOfMemory,
+        .MFILE, .NFILE => error.ProcessFdQuotaExceeded,
+        // Kernel missing required constraints, unsuitable root or denied
+        // resolution: do not fall back to a fresh name-based ambient lookup.
+        else => error.PolicyDenied,
+    };
+}
+
+fn metaFd(dir: i32, name: []const u8, resolve: u64, a: std.mem.Allocator) !i32 {
+    const z = try a.dupeSentinel(u8, name, 0);
+    defer a.free(z);
+    const flags = linux.O{ .PATH = true, .CLOEXEC = true };
+    const how = How{ .flags = @as(u32, @bitCast(flags)), .resolve = resolve };
+    return @intCast(try callsafe(linux.syscall4(.openat2, @bitCast(@as(isize, dir)), @intFromPtr(z.ptr), @intFromPtr(&how), @sizeOf(How))));
+}
+
+fn fileInfo(fd: i32) !linux.Statx {
+    var st: linux.Statx = undefined;
+    _ = try callsafe(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .SIZE = true }, &st));
+    if (!st.mask.TYPE or !st.mask.SIZE) return error.PolicyDenied;
+    if (!linux.S.ISDIR(st.mode) and !linux.S.ISREG(st.mode)) return error.PolicyDenied;
+    return st;
+}
+
+fn release(a: std.mem.Allocator, object: *anyopaque) void {
+    const scope: *Scope = @ptrCast(@alignCast(object));
+    if (comptime builtin.os.tag == .linux) {
+        for (scope.grants.items) |g| _ = linux.close(g.fd);
+    }
+    scope.grants.deinit();
+    a.destroy(scope);
+}
+
+fn saneLabel(label: []const u8) bool {
+    if (label.len == 0 or std.mem.indexOfScalar(u8, label, 0) != null) return false;
+    var parts = std.mem.splitScalar(u8, label, '/');
+    while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return false;
+    return true;
+}
+
+fn rootKey(label: []const u8) []const u8 {
+    if (std.mem.eql(u8, label, "/")) return label;
+    return std.mem.trimEnd(u8, label, "/");
+}
+
+/// Trusted bootstrap only, before publication. Labels borrow from the
+/// context's immutable policy; the scope (including FDs) dies before it.
+pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
+    if (comptime builtin.os.tag != .linux) return;
+    if (ctx.policy.fs.mode != .allow_list) return;
+    if (ctx.native_metadata_scope != null) return error.AlreadyInstalled;
+    const scope = try a.create(Scope);
+    scope.* = .{ .grants = .init(a) };
+    errdefer release(a, scope);
+    for (ctx.policy.fs.read) |raw| {
+        const label = rootKey(raw);
+        if (!saneLabel(label)) continue;
+        // Unavailable roots grant nothing. Never bind a later request to a
+        // previously nonexistent or newly substituted root automatically.
+        const fd = metaFd(linux.AT.FDCWD, label, no_magic | no_symlinks, a) catch |err| switch (err) {
+            error.OutOfMemory, error.ProcessFdQuotaExceeded => return err,
+            else => continue,
+        };
+        errdefer _ = linux.close(fd);
+        const info = fileInfo(fd) catch {
+            _ = linux.close(fd);
+            continue;
+        };
+        try scope.grants.append(.{ .label = label, .fd = fd, .directory = linux.S.ISDIR(info.mode) });
+    }
+    ctx.native_metadata_scope = .{ .object = scope, .release = release };
+}
+
+fn suffix(label: []const u8, path: []const u8) ?[]const u8 {
+    if (std.mem.eql(u8, label, path)) return "";
+    if (std.mem.eql(u8, label, "/")) {
+        if (path.len != 0 and path[0] == '/') return path[1..];
+        return null;
+    }
+    if (path.len > label.len and path[label.len] == '/' and std.mem.startsWith(u8, path, label))
+        return path[label.len + 1 ..];
+    return null;
+}
+
+/// On Linux the checked object itself is stat'ed. A matching label alone is
+/// never enough, and a token with no matching installed object is not a path
+/// capability. The nearest explicitly granted root wins.
+pub fn boundSize(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8) !u64 {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    if (!saneLabel(path)) return error.PolicyDenied;
+    const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
+    const scope: *const Scope = @ptrCast(@alignCast(installed.object));
+    var best: ?Grant = null;
+    var tail: []const u8 = "";
+    for (scope.grants.items) |g| {
+        const rest = suffix(g.label, path) orelse continue;
+        if (best != null and best.?.label.len >= g.label.len) continue;
+        if (rest.len > 0 and !g.directory) continue;
+        best = g;
+        tail = rest;
+    }
+    const g = best orelse return error.PolicyDenied;
+    if (tail.len == 0) {
+        if (path.len > g.label.len and !g.directory) return error.NotDir;
+        return (try fileInfo(g.fd)).size;
+    }
+    // An absolute suffix or unsupported resolution is never ambient-authorized.
+    if (tail[0] == '/') return error.PolicyDenied;
+    const fd = try metaFd(g.fd, tail, beneath | no_magic | no_symlinks | no_xdev, a);
+    defer _ = linux.close(fd);
+    return (try fileInfo(fd)).size;
+}
