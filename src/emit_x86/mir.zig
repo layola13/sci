@@ -576,3 +576,22 @@ test "unsound variant without back edges is rejected" {
     try std.testing.expect(sound.intervals[n].live_at_backedge);
     try std.testing.expect(!unsound.intervals[n].live_at_backedge);
 }
+
+test "a later dead write still interferes with a live frame slot" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const body = [_][]const u8{
+        "L_ENTRY:",
+        "scratch = add 0, 6",
+        "call @observe(scratch)",
+        "saved = call @compute()",
+        "scratch = add 0, 9",
+        "return saved",
+    };
+    const slots = [_]SlotInput{ .{ .name = "scratch" }, .{ .name = "saved" } };
+    var m = try build(arena.allocator(), &body, &slots, .{});
+    const scratch = slotIdx(&m, "scratch");
+    const saved = slotIdx(&m, "saved");
+    try std.testing.expect(m.liveSetsDisjoint(scratch, saved));
+    try std.testing.expect(!m.regSetsDisjoint(scratch, saved));
+}
