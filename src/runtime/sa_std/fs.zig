@@ -560,19 +560,19 @@ pub export fn sa_fs_create_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode:
 
 pub export fn sa_fs_remove_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.cwd().deleteDir(path) catch |err| return finishErr(err);
+    @import("std_fs.zig").removePath(path, .empty_dir) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_remove_dir_all(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.cwd().deleteTree(path) catch |err| return finishErr(err);
+    @import("std_fs.zig").removePath(path, .recursive) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_remove_path(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.cwd().deleteTree(path) catch |err| return finishErr(err);
+    @import("std_fs.zig").removePath(path, .recursive) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 

@@ -60,20 +60,44 @@ pub export fn sa_std_fs_open_write(path_ptr: ?[*]const u8, path_len: u64, trunca
 
 pub export fn sa_std_fs_remove(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    sio.cwd().deleteFile(path) catch |err| return finishErr(err);
+    removePath(path, .file) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
+}
+
+pub const RemoveKind = enum { file, empty_dir, recursive };
+
+pub fn removePath(path: []const u8, kind: RemoveKind) !void {
+    const ctx = try fsPathContext(path, true);
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => switch (kind) {
+            .file => try sio.cwd().deleteFile(path),
+            .empty_dir => try sio.cwd().deleteDir(path),
+            .recursive => try sio.cwd().deleteTree(path),
+        },
+        else => {
+            // A cwd-based tree walker is not a directory capability. Refuse
+            // to broaden scoped grants until a descriptor-based walker exists.
+            if (kind == .recursive) return error.PolicyDenied;
+            try @import("fs_read_scope.zig").unlinkEntry(std.heap.page_allocator, ctx, path, kind == .empty_dir);
+        },
+    }
+}
+
+fn fsPathContext(path: []const u8, write: bool) !*@import("../sa_policy.zig").PolicyContext {
+    const p = @import("../sa_policy.zig");
+    if (comptime @import("builtin").cpu.arch.isWasm()) @import("policy.zig").policyBootstrap();
+    const ctx = p.active_context orelse return error.PolicyDenied;
+    const now: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
+    if (!p.gateInContext(ctx, std.heap.page_allocator, .{ .fs = .{ .path = path, .write = write } }, now))
+        return error.PolicyDenied;
+    return ctx;
 }
 
 // Returns metadata only for the authorized object. Global fs.allow/audit
 // deliberately remains an unconfined host grant, with its usual semantics.
 fn metadataSize(path: []const u8) !u64 {
-    const p = @import("../sa_policy.zig");
-    if (comptime @import("builtin").cpu.arch.isWasm()) @import("policy.zig").policyBootstrap();
-    const ctx = p.active_context orelse return error.PolicyDenied;
+    const ctx = try fsPathContext(path, false);
     const a = std.heap.page_allocator;
-    const now: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
-    if (!p.gateInContext(ctx, a, .{ .fs = .{ .path = path, .write = false } }, now))
-        return error.PolicyDenied;
     return switch (ctx.policy.fs.mode) {
         .allow, .audit => (try sio.cwd().statFile(path)).size,
         else => @import("fs_read_scope.zig").boundSize(a, ctx, path),

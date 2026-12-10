@@ -1,11 +1,12 @@
-//! Host-owned, read-only metadata capabilities. Only the three metadata
-//! observers are wired here. Never reopen the original grant pathname.
+//! Host-owned path capabilities for metadata and single-entry removal.
+//! Never reopen the original grant pathname for a scoped operation.
 const std = @import("std");
 const builtin = @import("builtin");
 const sa_policy = @import("../sa_policy.zig");
 const linux = std.os.linux;
 const Grant = struct { label: []const u8, fd: i32, directory: bool };
-const Scope = struct { grants: std.array_list.Managed(Grant) };
+const Grants = std.array_list.Managed(Grant);
+const Scope = struct { grants: Grants, write_dirs: Grants };
 const How = extern struct { flags: u64, mode: u64 = 0, resolve: u64 };
 // Linux UAPI openat2.h. Root acquisition may cross trusted mount boundaries;
 // descendant lookup may not cross a mount, follow links or escape its dirfd.
@@ -47,8 +48,10 @@ fn release(a: std.mem.Allocator, object: *anyopaque) void {
     const scope: *Scope = @ptrCast(@alignCast(object));
     if (comptime builtin.os.tag == .linux) {
         for (scope.grants.items) |g| _ = linux.close(g.fd);
+        for (scope.write_dirs.items) |g| _ = linux.close(g.fd);
     }
     scope.grants.deinit();
+    scope.write_dirs.deinit();
     a.destroy(scope);
 }
 
@@ -71,9 +74,15 @@ pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
     if (ctx.policy.fs.mode != .allow_list) return;
     if (ctx.native_metadata_scope != null) return error.AlreadyInstalled;
     const scope = try a.create(Scope);
-    scope.* = .{ .grants = .init(a) };
+    scope.* = .{ .grants = .init(a), .write_dirs = .init(a) };
     errdefer release(a, scope);
-    for (ctx.policy.fs.read) |raw| {
+    try bindList(a, &scope.grants, ctx.policy.fs.read, false);
+    try bindList(a, &scope.write_dirs, ctx.policy.fs.write, true);
+    ctx.native_metadata_scope = .{ .object = scope, .release = release };
+}
+
+fn bindList(a: std.mem.Allocator, grants: *Grants, labels: []const []const u8, directories_only: bool) !void {
+    for (labels) |raw| {
         const label = rootKey(raw);
         if (!saneLabel(label)) continue;
         // Unavailable roots grant nothing. Never bind a later request to a
@@ -87,9 +96,13 @@ pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
             _ = linux.close(fd);
             continue;
         };
-        try scope.grants.append(.{ .label = label, .fd = fd, .directory = linux.S.ISDIR(info.mode) });
+        const directory = linux.S.ISDIR(info.mode);
+        if (directories_only and !directory) {
+            _ = linux.close(fd);
+            continue;
+        }
+        try grants.append(.{ .label = label, .fd = fd, .directory = directory });
     }
-    ctx.native_metadata_scope = .{ .object = scope, .release = release };
 }
 
 fn suffix(label: []const u8, path: []const u8) ?[]const u8 {
@@ -130,4 +143,47 @@ pub fn boundSize(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []co
     const fd = try metaFd(g.fd, tail, beneath | no_magic | no_symlinks | no_xdev, a);
     defer _ = linux.close(fd);
     return (try fileInfo(fd)).size;
+}
+
+/// Remove one named entry in an authorized directory, never the grant itself.
+/// Authorization is on the directory/child-name pair, not the target inode.
+/// unlinkat does not follow the leaf and the parent never comes from cwd.
+pub fn unlinkEntry(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, empty_directory: bool) !void {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    if (!saneLabel(path)) return error.PolicyDenied;
+    const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
+    const scope: *const Scope = @ptrCast(@alignCast(installed.object));
+    var best: ?Grant = null;
+    var tail: []const u8 = "";
+    for (scope.write_dirs.items) |g| {
+        const rest = suffix(g.label, path) orelse continue;
+        if (best != null and best.?.label.len >= g.label.len) continue;
+        best = g;
+        tail = rest;
+    }
+    const anchor = best orelse return error.PolicyDenied;
+    if (tail.len == 0 or tail[0] == '/' or tail[tail.len - 1] == '/') return error.PolicyDenied;
+    const slash = std.mem.lastIndexOfScalar(u8, tail, '/');
+    const leaf = if (slash) |i| tail[i + 1 ..] else tail;
+    if (std.mem.eql(u8, leaf, ".")) return error.PolicyDenied;
+    const parent = if (slash) |i|
+        try metaFd(anchor.fd, tail[0..i], beneath | no_magic | no_symlinks | no_xdev, a)
+    else
+        anchor.fd;
+    defer if (slash != null) {
+        _ = linux.close(parent);
+    };
+    if (!linux.S.ISDIR((try fileInfo(parent)).mode)) return error.NotDir;
+    const component = try a.dupeSentinel(u8, leaf, 0);
+    defer a.free(component);
+    const rc = linux.unlinkat(parent, component.ptr, if (empty_directory) linux.AT.REMOVEDIR else 0);
+    switch (linux.errno(rc)) {
+        .SUCCESS => {},
+        .NOENT => return error.FileNotFound,
+        .NOTDIR => return error.NotDir,
+        .ISDIR => return error.IsDir,
+        .NOTEMPTY => return error.DirNotEmpty,
+        .ACCES, .PERM => return error.AccessDenied,
+        else => return error.InputOutput,
+    }
 }
