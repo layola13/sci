@@ -1,0 +1,10 @@
+@import "sa_std/string.sa"
+@import "sa_std/core/slice.sa"
+@const WORD = utf8:"A\0"
+@main() -> i32:
+    n = 1
+    word = stack_alloc Slice_SIZE
+    EXPAND SLICE_NEW word, &WORD, n
+    EXPAND STR_PTR p, word
+    b = load p+0 as u8
+    return b

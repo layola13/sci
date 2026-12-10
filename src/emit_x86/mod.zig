@@ -5149,6 +5149,19 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "THREAD_JOIN_STATUS", &[_][]const u8{ "%out_status", "%handle", "%out_ptr" }, &[_][]const u8{"    %out_status = call @sa_pthread_join(%handle, %out_ptr)"});
     if (std.mem.indexOf(u8, source, "EXPAND THREAD_DROP ") != null)
         try addBuiltinMacro(allocator, &macros, "THREAD_DROP", &[_][]const u8{"%handle"}, &[_][]const u8{"    call @pthread_drop(%handle)"});
+    // Same import blindness for the string/slice facade (clxxiv STR_PTR,
+    // muse 45652): STR_PTR lives in sa_std/string/string/string.sa and
+    // SLICE_NEW in sa_std/core/slice/slice.sa, both reached only via
+    // @import, so the EXPAND lines were dropped and the dest never got a
+    // slot: value uses read offset 0 (%rbp) and address-of-dest fell through to
+    // the global-label path (leaq tmp_N(%rip), undefined at link; 6 such
+    // in slaredis main.sa, the other 402 STR_PTR value uses silently
+    // wrong). Mirror the sa_std bodies; SLICE_NEW is seeded with it
+    // because every real STR_PTR site builds its slice with SLICE_NEW.
+    if (std.mem.indexOf(u8, source, "EXPAND SLICE_NEW ") != null)
+        try addBuiltinMacro(allocator, &macros, "SLICE_NEW", &[_][]const u8{ "%slice_reg", "%data_ptr", "%length" }, &[_][]const u8{ "    store %slice_reg+Slice_ptr, %data_ptr as ptr", "    store %slice_reg+Slice_len, %length as u64" });
+    if (std.mem.indexOf(u8, source, "EXPAND STR_PTR ") != null)
+        try addBuiltinMacro(allocator, &macros, "STR_PTR", &[_][]const u8{ "%out_ptr", "%slice_reg" }, &[_][]const u8{"    %out_ptr = load %slice_reg+Slice_ptr as ptr"});
     return macros;
 }
 
@@ -6122,6 +6135,33 @@ test "emits string Slice macros from rosetta 15" {
     try std.testing.expect(std.mem.indexOf(u8, out, "leaq WORD(%rip), %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movq $4, 8(%r10)") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movq 8(%r10), %rax") != null);
+}
+
+test "EXPAND STR_PTR and SLICE_NEW resolve without imports (clxxiv)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@const WORD = utf8:"A"
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    n = 1
+        \\    word = stack_alloc Slice_SIZE
+        \\    EXPAND SLICE_NEW word, &WORD, n
+        \\    EXPAND STR_PTR p, word
+        \\    b = load p+0 as u8
+        \\    return b
+        \\
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    // SLICE_NEW stores the const address into the slice; STR_PTR loads it
+    // back. Before the builtin seeding both EXPANDs were dropped, p had
+    // no slot, and address-of-p emitted leaq p(%rip) (undefined at link).
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq WORD(%rip), %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "leaq p(%rip)") == null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "EXPAND") == null);
 }
 
 test "emits sitofp f32 with float32 rounding" {
