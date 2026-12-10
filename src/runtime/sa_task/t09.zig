@@ -1,5 +1,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
+const sink_fixture = @import("t04.zig");
+const reader_fixture = @import("t08.zig");
 const ERR_INVALID = @import("t01.zig").ERR_INVALID;
 const ERR_INVALID_HANDLE = @import("t01.zig").ERR_INVALID_HANDLE;
 const SA_TASK_NET_READ = @import("t07.zig").SA_TASK_NET_READ;
@@ -9,9 +11,6 @@ const SA_TASK_TRAP_CLOSE_OF_CLOSED = @import("t04.zig").SA_TASK_TRAP_CLOSE_OF_CL
 const SA_TASK_TRAP_SEND_ON_CLOSED = @import("t01.zig").SA_TASK_TRAP_SEND_ON_CLOSED;
 const SA_TASK_TRAP_WAITGROUP_NEGATIVE = @import("t01.zig").SA_TASK_TRAP_WAITGROUP_NEGATIVE;
 const Slot = @import("t01.zig").Slot;
-const c_readers_max = @import("t08.zig").c_readers_max;
-const c_readers_now = @import("t08.zig").c_readers_now;
-const c_rwlock_handle = @import("t08.zig").c_rwlock_handle;
 const countingWorker = @import("t04.zig").countingWorker;
 const monotonicNs = @import("t01.zig").monotonicNs;
 const readerWorker = @import("t08.zig").readerWorker;
@@ -44,41 +43,40 @@ const sa_task_trap_info = @import("t03.zig").sa_task_trap_info;
 const sa_task_yield = @import("t04.zig").sa_task_yield;
 const setPollHook = @import("t07.zig").setPollHook;
 const setTrapSink = @import("t03.zig").setTrapSink;
-const sink_seen_code = @import("t04.zig").sink_seen_code;
 const supported = @import("t01.zig").supported;
 const testing = @import("t04.zig").testing;
 
 test "sa_task.test.sync: rwlock readers overlap, writer excludes" {
     if (!supported) return error.SkipZigTest;
-    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_new(&c_rwlock_handle));
-    c_readers_now.store(0, .seq_cst);
-    c_readers_max.store(0, .seq_cst);
+    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_new(&reader_fixture.c_rwlock_handle));
+    reader_fixture.c_readers_now.store(0, .seq_cst);
+    reader_fixture.c_readers_max.store(0, .seq_cst);
     // Main holds a read lock; goroutine readers must still enter.
-    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_rlock(c_rwlock_handle));
+    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_rlock(reader_fixture.c_rwlock_handle));
     var hs: [3]u64 = undefined;
     for (&hs) |*h| try testing.expectEqual(SA_TASK_OK, sa_task_spawn(&readerWorker, null, h));
     for (hs) |h| try testing.expectEqual(SA_TASK_OK, sa_task_join(h));
-    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_runlock(c_rwlock_handle));
-    try testing.expect(c_readers_max.load(.seq_cst) >= 2);
+    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_runlock(reader_fixture.c_rwlock_handle));
+    try testing.expect(reader_fixture.c_readers_max.load(.seq_cst) >= 2);
     // Writer excludes readers.
     var entered: std.atomic.Value(bool) = .init(false);
     const ReaderFlag = struct {
         fn run(arg: ?*anyopaque) callconv(.c) void {
             const flag: *std.atomic.Value(bool) = @ptrCast(@alignCast(arg.?));
-            _ = sa_sync_rwlock_rlock(c_rwlock_handle);
+            _ = sa_sync_rwlock_rlock(reader_fixture.c_rwlock_handle);
             flag.store(true, .release);
-            _ = sa_sync_rwlock_runlock(c_rwlock_handle);
+            _ = sa_sync_rwlock_runlock(reader_fixture.c_rwlock_handle);
         }
     };
-    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_lock(c_rwlock_handle));
+    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_lock(reader_fixture.c_rwlock_handle));
     var rh: u64 = 0;
     try testing.expectEqual(SA_TASK_OK, sa_task_spawn(&ReaderFlag.run, &entered, &rh));
     _ = sa_task_sleep_ms(60);
     try testing.expect(!entered.load(.acquire));
-    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_unlock(c_rwlock_handle));
+    try testing.expectEqual(SA_TASK_OK, sa_sync_rwlock_unlock(reader_fixture.c_rwlock_handle));
     try testing.expectEqual(SA_TASK_OK, sa_task_join(rh));
     try testing.expect(entered.load(.acquire));
-    try testing.expectEqual(SA_TASK_OK, sa_sync_destroy(c_rwlock_handle));
+    try testing.expectEqual(SA_TASK_OK, sa_sync_destroy(reader_fixture.c_rwlock_handle));
 }
 
 pub var c_wg_handle: u64 = 0;
@@ -297,11 +295,11 @@ test "sa_task.companion: supervised clean exit leaves no record" {
 
 test "sa_task.companion: custom sink invoked at the boundary" {
     if (!supported) return error.SkipZigTest;
-    sink_seen_code.store(0, .release);
+    sink_fixture.sink_seen_code.store(0, .release);
     var h: u64 = 0;
     try testing.expectEqual(SA_TASK_OK, sa_task_spawn_supervised(&supervisedTrapWorker, null, &recordingSink, null, &h));
     try testing.expectEqual(SA_TASK_TRAPPED, sa_task_join(h));
-    try testing.expectEqual(SA_TASK_TRAP_CLOSE_OF_CLOSED, sink_seen_code.load(.acquire));
+    try testing.expectEqual(SA_TASK_TRAP_CLOSE_OF_CLOSED, sink_fixture.sink_seen_code.load(.acquire));
     var code: i32 = 0;
     var msg_ptr: ?*const u8 = null;
     var msg_len: u64 = 0;
