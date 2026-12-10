@@ -2846,10 +2846,34 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         return error.UnsupportedSysExit;
     }
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
-    const cleanup = try emitStackArgs(writer, func, args);
-    for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
-        try evalOperand(writer, func, parseOperand(arg), argregs[i]);
-    }
+    // The native formatting exports use the SysV ABI. Their first argument
+    // is f64 in xmm0, and the remaining arguments start in rdi. Keep internal
+    // SA calls on the existing all-GPR convention.
+    const fp_fmt_arity: usize = if (std.mem.eql(u8, callee, "sa_fmt_f64_into"))
+        5
+    else if (std.mem.eql(u8, callee, "sa_fmt_f64_shortest_into"))
+        4
+    else if (std.mem.eql(u8, callee, "sa_fmt_f64"))
+        2
+    else if (std.mem.eql(u8, callee, "sa_fmt_f64_shortest"))
+        1
+    else
+        0;
+    const cleanup = if (fp_fmt_arity != 0) blk: {
+        if (args.items.len != fp_fmt_arity) return error.BadCall;
+        try evalOperand(writer, func, parseOperand(args.items[0]), "rax");
+        try writer.writeAll("    movq %rax, %xmm0\n");
+        for (args.items[1..], 0..) |arg, i| {
+            try evalOperand(writer, func, parseOperand(arg), argregs[i]);
+        }
+        break :blk 0;
+    } else blk: {
+        const stack_cleanup = try emitStackArgs(writer, func, args);
+        for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
+            try evalOperand(writer, func, parseOperand(arg), argregs[i]);
+        }
+        break :blk stack_cleanup;
+    };
     func.r11_var = null;
     try encoder.line(writer, "    call {s}", .{plainName(callee)});
     if (cleanup != 0) try encoder.line(writer, "    addq ${d}, %rsp", .{cleanup});

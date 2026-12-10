@@ -1,0 +1,26 @@
+// Native SysV boundary regression. Emit with --lib, then use the native
+// C startup and sa_std runtime to link (not the freestanding stub).
+@main() -> i32:
+L_ENTRY:
+    buf = stack_alloc 16
+    len = stack_alloc 8
+    store len+0, 0 as u64
+    status = call @sa_fmt_f64_into(2.5, 1, buf, 16, &len)
+    n = load len+0 as u64
+    a = load buf+0 as u8
+    dot = load buf+1 as u8
+    b = load buf+2 as u8
+    ok0 = eq status, 0
+    ok1 = eq n, 3
+    ok2 = eq a, 50
+    ok3 = eq dot, 46
+    ok4 = eq b, 53
+    pair0 = and ok0, ok1
+    pair1 = and ok2, ok3
+    before_last = and pair0, pair1
+    ok = and before_last, ok4
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
