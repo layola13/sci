@@ -1867,19 +1867,38 @@ fn separatePointerParamHomes(func: *Func) !void {
     }
 }
 
+fn signatureReturnsPtr(tail: []const u8) bool {
+    const arrow = std.mem.lastIndexOf(u8, tail, "->") orelse return false;
+    const rt = std.mem.trim(u8, std.mem.trimEnd(u8, tail[arrow + 2 ..], ":!"), " \t^*&");
+    return std.mem.eql(u8, rt, "ptr");
+}
+
 fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.Managed(Func) {
+    var declared_ptr_returns = std.StringHashMap(void).init(allocator);
+    defer declared_ptr_returns.deinit();
     var funcs = std.array_list.Managed(Func).init(allocator);
     var current: ?Func = null;
     var lines = std.mem.splitScalar(u8, source, '\n');
     while (lines.next()) |raw| {
         const line = stripComment(raw);
         if (line.len == 0) continue;
+        // An extern has no emitted body but carries the same result type as
+        // a definition. Gather it even when declared after the call.
+        if (std.mem.startsWith(u8, line, "@extern ") and !std.mem.endsWith(u8, line, ":")) {
+            const open = std.mem.indexOfScalar(u8, line, '(') orelse continue;
+            const close = std.mem.lastIndexOfScalar(u8, line, ')') orelse continue;
+            if (close > open and signatureReturnsPtr(line[close + 1 ..])) {
+                const name = std.mem.trim(u8, line["@extern ".len..open], " \t");
+                if (name.len > 0) try declared_ptr_returns.put(name, {});
+            }
+            continue;
+        }
         if (std.mem.startsWith(u8, line, "@") and std.mem.endsWith(u8, line, ":")) {
             if (current) |f| try funcs.append(f);
             const paren = std.mem.indexOfScalar(u8, line, '(') orelse return error.BadFunctionHeader;
             var head = std.mem.trim(u8, line[1..paren], " \t");
             // Declaration-kind prefixes are not part of the symbol name
-            // (ebnf_cn.md:20-24). @extern without a trailing ':' is ignored.
+            // (ebnf_cn.md:20-24). Bodyless externs were collected above.
             const prefixes = [_][]const u8{ "export ", "ffi_wrapper ", "test ", "gpu ", "extern " };
             var exported = false;
             for (prefixes) |p| {
@@ -1919,11 +1938,7 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
                 try params.append(p);
                 if (is_ptr) try ptr_params.append(p);
             }
-            const ret_ptr = blk: {
-                const arrow = std.mem.lastIndexOf(u8, line[close..], "->") orelse break :blk false;
-                const rt = std.mem.trim(u8, std.mem.trimEnd(u8, line[close + arrow + 2 ..], ":!"), " \t^*&");
-                break :blk std.mem.eql(u8, rt, "ptr");
-            };
+            const ret_ptr = signatureReturnsPtr(line[close + 1 ..]);
             current = .{
                 .name = name,
                 .exported = exported,
@@ -1954,8 +1969,6 @@ fn parseFuncs(allocator: std.mem.Allocator, source: []const u8) !std.array_list.
     }
     // Resolve forward calls before classifying local slots. A pointer returned by
     // a defined function must be used as an address, independent of its name.
-    var declared_ptr_returns = std.StringHashMap(void).init(allocator);
-    defer declared_ptr_returns.deinit();
     for (funcs.items) |*f| {
         if (f.returns_ptr) try declared_ptr_returns.put(f.name, {});
     }
@@ -6490,6 +6503,24 @@ test "uses a forward-declared pointer result as a memory base" {
     try emitSource(arena.allocator(), src, &aw.writer);
     const out = aw.writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, out, "call example") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "movslq (%r10), %rax") != null);
+}
+
+test "uses an external pointer result declared after its caller" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const src =
+        \\@main() -> i32:
+        \\    buf = call @owned_buffer(7)
+        \\    value = load buf+0 as i32
+        \\    return value
+        \\@extern owned_buffer(handle: u64) -> ptr
+    ;
+    var aw: std.Io.Writer.Allocating = .init(arena.allocator());
+    defer aw.deinit();
+    try emitSource(arena.allocator(), src, &aw.writer);
+    const out = aw.writer.buffered();
+    try std.testing.expect(std.mem.indexOf(u8, out, "call owned_buffer") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "movslq (%r10), %rax") != null);
 }
 
