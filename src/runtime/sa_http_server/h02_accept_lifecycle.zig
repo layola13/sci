@@ -13,6 +13,7 @@ const HttpServeHandlerFn = @import("h01.zig").HttpServeHandlerFn;
 const HttpServer = @import("h02.zig").HttpServer;
 const NetworkStatus = @import("h01.zig").NetworkStatus;
 const PollOutcome = @import("h01.zig").PollOutcome;
+const pollStream = @import("h01.zig").pollStream;
 const PooledSnapshot = @import("h01.zig").PooledSnapshot;
 const ReadyConn = @import("h01.zig").ReadyConn;
 const ThreadPool = @import("h01.zig").ThreadPool;
@@ -114,10 +115,14 @@ pub fn HttpServer_acceptWorker(self: *HttpServer, stopping: *const std.atomic.Va
             const pr = self.pollAcceptEx(1000);
             switch (pr.status) {
                 .ok => {
+                    const fresh_first = self.admission.freshFirst(pr.listener_ready, pr.recycled_ready);
+                    if (fresh_first) {
+                        if (try self.acceptFresh(self.max_body_len, worker_head_parse_timeout_ms, null, true)) |req| return req;
+                    }
                     if (pr.recycled_ready) {
                         if (self.claimRecycled(self.max_body_len, null)) |req| return req;
                     }
-                    if (pr.listener_ready) {
+                    if (pr.listener_ready and !fresh_first) {
                         if (try self.acceptFresh(self.max_body_len, worker_head_parse_timeout_ms, null, true)) |req| return req;
                     }
                 },
@@ -203,8 +208,10 @@ pub fn HttpServer_posixRead(fd: std.posix.fd_t, buf: []u8) !usize {
 
 pub fn HttpServer_pollAcceptEx(self: *HttpServer, timeout_ms: u32) PollOutcome {
         const bad = PollOutcome{ .status = .invalid, .recycled_ready = false, .listener_ready = false };
-        var fds: [max_recycled_conns + 2]std.posix.pollfd = undefined;        var nfds: usize = 0;
+        var fds: [max_recycled_conns + 2]std.posix.pollfd = undefined;
+        var nfds: usize = 0;
         var nrec: usize = 0;
+        var buffered: ?ReadyConn = null;
         {
             self.recycled_mutex.lockUncancelable(sio.io());
             defer self.recycled_mutex.unlock(sio.io());
@@ -215,10 +222,8 @@ pub fn HttpServer_pollAcceptEx(self: *HttpServer, timeout_ms: u32) PollOutcome {
                 // Pipelined bytes already buffered: no need to poll.
                 if (conn.read_len > conn.request_start) {
                     if (conn.queued_since_us == 0) conn.queued_since_us = nowMicros();
-                    var out = PollOutcome{ .status = .ok, .recycled_ready = true, .listener_ready = false };
-                    out.ready[0] = .{ .conn = conn, .revents = 0, .has_buffered = true, .stamp_us = conn.queued_since_us };
-                    out.n_ready = 1;
-                    return out;
+                    buffered = .{ .conn = conn, .revents = 0, .has_buffered = true, .stamp_us = conn.queued_since_us };
+                    break;
                 }
                 fds[nfds] = .{
                     .fd = conn.stream.socket.handle,
@@ -240,6 +245,15 @@ pub fn HttpServer_pollAcceptEx(self: *HttpServer, timeout_ms: u32) PollOutcome {
             } else {
                 return bad;
             }
+        }
+        if (buffered) |entry| {
+            // Buffered application bytes should not make the listener
+            // invisible. Probe only that fd, outside the pool mutex.
+            const fd = fds[nfds - 1].fd;
+            var out = PollOutcome{ .status = .ok, .recycled_ready = true, .listener_ready = pollStream(fd, std.posix.POLL.IN, 0, null) == .ok };
+            out.ready[0] = entry;
+            out.n_ready = 1;
+            return out;
         }
         const ready = std.posix.poll(fds[0..nfds], timeoutMillis(timeout_ms)) catch
             return .{ .status = .io_error, .recycled_ready = false, .listener_ready = false };
@@ -323,13 +337,20 @@ pub fn HttpServer_acceptConfigured(self: *HttpServer, max_body_len: usize, recei
             const pr = self.pollAcceptEx(60_000);
             switch (pr.status) {
                 .ok => {
+                    const fresh_first = self.admission.freshFirst(pr.listener_ready, pr.recycled_ready);
+                    if (fresh_first) {
+                        if (try self.acceptFresh(max_body_len, null, null, true)) |req| {
+                            self.histServed(accept_t0);
+                            return req;
+                        }
+                    }
                     if (pr.recycled_ready) {
                         if (self.claimFromOutcome(&pr, max_body_len, null)) |req| {
                             self.histServed(accept_t0);
                             return req;
                         }
                     }
-                    if (pr.listener_ready) {
+                    if (pr.listener_ready and !fresh_first) {
                         if (try self.acceptFresh(max_body_len, null, null, true)) |req| {
                             self.histServed(accept_t0);
                             return req;
@@ -358,13 +379,20 @@ pub fn HttpServer_acceptBounded(self: *HttpServer, max_body_len: usize, timeout_
             const pr = self.pollAcceptEx(remaining);
             switch (pr.status) {
                 .ok => {
+                    const fresh_first = self.admission.freshFirst(pr.listener_ready, pr.recycled_ready);
+                    if (fresh_first) {
+                        if (try self.acceptFresh(max_body_len, remaining, timeout_ms, true)) |req| {
+                            self.histServed(accept_t0);
+                            return req;
+                        }
+                    }
                     if (pr.recycled_ready) {
                         if (self.claimFromOutcome(&pr, max_body_len, timeout_ms)) |req| {
                             self.histServed(accept_t0);
                             return req;
                         }
                     }
-                    if (pr.listener_ready) {
+                    if (pr.listener_ready and !fresh_first) {
                         if (try self.acceptFresh(max_body_len, remaining, timeout_ms, true)) |req| {
                             self.histServed(accept_t0);
                             return req;
