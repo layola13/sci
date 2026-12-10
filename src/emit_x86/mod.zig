@@ -2,6 +2,7 @@ const std = @import("std");
 const encoder = @import("encoder.zig");
 const peephole = @import("peephole.zig");
 const rotate_idiom = @import("rotate_idiom.zig");
+const fresh_zero = @import("fresh_zero.zig");
 const mir = @import("mir.zig");
 const lsra = @import("lsra.zig");
 const unsigned_div = @import("unsigned_div.zig");
@@ -3531,7 +3532,12 @@ fn castConstVal(val: i64, size: []const u8) ?i64 {
     return null;
 }
 
+// The proof in fresh_zero.zig and the actual allocation sequence below use
+// this same provider choice. Additional providers must not inherit its contract.
+const HeapProvider = enum { freestanding_bump, checked_libc_calloc };
+
 fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
+    const heap_provider: HeapProvider = if (opt_config.hosted_heap) .checked_libc_calloc else .freestanding_bump;
     func.const_vals.clearRetainingCapacity();
     func.r11_var = null;
     try encoder.label(writer, func.name);
@@ -3573,6 +3579,12 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
     else
         rotate_idiom.Actions.init(func.var_offsets.allocator);
     defer rotations.deinit();
+    // Only the driver's checked calloc(1,N) path establishes these zero bytes.
+    var zero_stores = if (heap_provider == .checked_libc_calloc and opt_config.const_fold and opt_config.emitter_roundtrip)
+        try fresh_zero.plan(func.var_offsets.allocator, func, stripComment, isOwnershipMarker)
+    else
+        fresh_zero.Marked.init(func.var_offsets.allocator);
+    defer zero_stores.deinit();
     var cond_stack = std.array_list.Managed(bool).init(func.var_offsets.allocator);
     var skip_idx: ?usize = null;
     for (func.body.items, 0..) |raw, body_idx| {
@@ -3613,6 +3625,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             // Preprocessor location markers / leftover #def lines: metadata only.
             continue;
         }
+        if (zero_stores.contains(body_idx)) continue;
         if (rotations.get(body_idx)) |step| {
             switch (step) {
                 .skip => {},
@@ -5096,7 +5109,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             }
             if (std.mem.startsWith(u8, rhs, "alloc ")) {
                 const amount = std.mem.trim(u8, rhs[6..], " \t");
-                if (opt_config.hosted_heap) {
+                if (heap_provider == .checked_libc_calloc) {
                     // Native Vec growth uses realloc and sa_mem_free uses
                     // libc free. Give every owner in a hosted module a block
                     // from that same family. Dynamic sizes are real values,
@@ -8280,5 +8293,34 @@ test "hosted rotate requires complementary logical shifts of the same live 64-bi
         const selected = std.mem.indexOf(u8, out.written(), "rolq $13, %rax") != null;
         if (selected != c.ok) std.debug.print("case {s}: selected {} expected {}\n", .{ c.name, selected, c.ok });
         try std.testing.expectEqual(c.ok, selected);
+    }
+}
+
+test "fresh heap elision is local to a checked native allocation with no alias or control effect" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const saved = opt_config;
+    defer opt_config = saved;
+    opt_config = .{ .hosted_heap = true, .const_fold = true, .emitter_roundtrip = true, .mir_basic_passes = true };
+    const cases = [_]struct { name: []const u8, setup: []const u8, body: []const u8, count: usize }{
+        .{ .name = "yes", .setup = "p = alloc 32", .body = " z = 0\n t = z as u64\n#loc \"x.sla\" 8\n store p+0, t as u64\n store p+8, t as u64\n", .count = 2 },
+        .{ .name = "used", .setup = "p = alloc 32", .body = " k = load p+8 as u64\n store p+8, 0 as u64\n", .count = 0 },
+        .{ .name = "alias", .setup = "p = alloc 32", .body = " a = p\n store a+0, 7 as u64\n store p+0, 0 as u64\n", .count = 0 },
+        .{ .name = "call_case", .setup = "p = alloc 32", .body = " call @observer(p)\n store p+8, 0 as u64\n", .count = 0 },
+        .{ .name = "owned_write", .setup = "p = alloc 32", .body = " store p+8, 9 as u64\n store p+8, 0 as u64\n", .count = 0 },
+        .{ .name = "branch", .setup = "p = alloc 32", .body = " br flag -> a, b\na:\n jmp b\nb:\n store p+8, 0 as u64\n", .count = 0 },
+        .{ .name = "opaque", .setup = "p = call @make_storage(32)", .body = " store p+8, 0 as u64\n", .count = 0 },
+        .{ .name = "dynamic", .setup = "p = alloc flag", .body = " store p+8, 0 as u64\n", .count = 0 },
+        .{ .name = "atomic", .setup = "p = alloc 32", .body = " atomic_store p+8, 0 as u64\n store p+8, 0 as u64\n", .count = 0 },
+    };
+    for (cases) |c| {
+        const src = try std.fmt.allocPrint(a, "@{s}(flag: u64) -> ptr:\nentry:\n {s}\n{s} return p\n", .{ c.name, c.setup, c.body });
+        const fs = try parseFuncs(a, src);
+        try std.testing.expectEqual(@as(usize, 1), fs.items.len);
+        var marked = try fresh_zero.plan(a, &fs.items[0], stripComment, isOwnershipMarker);
+        defer marked.deinit();
+        if (marked.count() != c.count) std.debug.print("case {s}: expected {d}, got {d}\n", .{ c.name, c.count, marked.count() });
+        try std.testing.expectEqual(c.count, marked.count());
     }
 }
