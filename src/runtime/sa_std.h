@@ -173,6 +173,9 @@ uint64_t sa_io_stdin(void);
 uint64_t sa_io_stdout(void);
 uint64_t sa_io_stderr(void);
 
+/* On Linux, public raw-fd transfer, borrow, duplication and close are trusted
+   host interop. The handle-to-handle sa_std_fd_dup and ordinary sa_std_close
+   keep their managed semantics; policy denial never transfers ownership. */
 int32_t sa_std_fd_as_raw(uint64_t handle, int32_t *out_fd);
 int32_t sa_std_fd_dup(uint64_t handle, uint64_t *out_handle);
 int32_t sa_std_fd_dup_raw(int32_t fd, uint64_t *out_handle);

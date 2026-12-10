@@ -597,6 +597,7 @@ pub export fn sa_std_pidfd_send_signal(handle: u64, signum: i32) i32 {
 pub export fn sa_std_fd_into_raw(handle: u64, out_fd: ?*i32) i32 {
     const fd_ptr = out_fd orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     fd_ptr.* = -1;
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     while (!sa_std.registry_mutex.tryLock()) {
         std.Thread.yield() catch {};
     }
