@@ -610,7 +610,10 @@ pub fn executeBuildAsm(
         .retpoline = asm_retpoline.enabled(),
         .cet_endbr64 = asm_cet.enabled(),
     }) catch |err| {
-        try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
+        try stderr.print("error: asm backend emit failed: {s}", .{@errorName(err)});
+        if (emit_x86.last_asm_func.len != 0) try stderr.print(" in {s}", .{emit_x86.last_asm_func});
+        if (emit_x86.last_asm_inst.len != 0) try stderr.print(": {s}", .{std.mem.trim(u8, emit_x86.last_asm_inst, " \t\r\n")});
+        try stderr.writeAll("\n");
         return 1;
     };
     try ensureParentDir(asm_path);

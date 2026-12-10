@@ -358,6 +358,7 @@ test "sa_std io and process interfaces match native resource ABI" {
     try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_std_process_run(&argv: ptr, argv_len: u64, &out_handle: ptr) -> i32"));
     try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_std_process_id() -> u32"));
     try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_std_process_abort() -> void"));
+    try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_sys_exit(code: i32) -> void"));
     try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_std_process_child_id(handle: u64, &out_pid: ptr) -> i32"));
     try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_std_process_wait(handle: u64, &out_code: ptr) -> i32"));
     try std.testing.expect(std.mem.containsAtLeast(u8, process_iface, 1, "@extern sa_std_process_try_wait(handle: u64, &out_ready: ptr, &out_code: ptr) -> i32"));

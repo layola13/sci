@@ -558,6 +558,12 @@ pub fn emitCallInstruction(writer: anytype, allocator: std.mem.Allocator, symbol
         try writer.print("  __sa_trap(\"unsupported call_indirect: {s}\");\n", .{std.mem.trim(u8, base.raw_text, " \t\r\n")});
         return;
     }
+    // clxxi A-case (muse 45177): @sys_exit has no JS lowering. Fail at
+    // emit time with a named diagnostic instead of emitting a call to
+    // the undefined sys_exit function (a runtime ReferenceError).
+    if (std.mem.eql(u8, parsed.callee, "sys_exit") or std.mem.eql(u8, parsed.callee, "@sys_exit")) {
+        return JsEmitError.UnsupportedSysExit;
+    }
     if (parsed.dest) |_| {
         const slot = (try callDestSlot(symbols, fsig, use_global, base, parsed)) orelse return JsEmitError.InvalidOperand;
         // Fresh blocks from allocator shims and proven callees keep base

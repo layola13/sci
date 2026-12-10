@@ -30,6 +30,10 @@
 @extern sa_std_process_user_id() -> u32
 @extern sa_std_process_group_id() -> u32
 @extern sa_std_process_abort() -> void
+// sa_sys_exit exits the process with the given code (truncated to u8,
+// noreturn), mirroring the @sys_exit builtin. clxxi A-case (muse 45177)
+// declares the surface only; the Zig implementation lands separately.
+@extern sa_sys_exit(code: i32) -> void
 @extern sa_std_process_child_id(handle: u64, &out_pid: ptr) -> i32
 @extern sa_std_process_pidfd(handle: u64, &out_pidfd: ptr) -> i32
 @extern sa_std_process_into_pidfd(handle: u64, &out_pidfd: ptr) -> i32

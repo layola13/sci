@@ -78,6 +78,35 @@ pub fn executeBuildWasm(allocator: std.mem.Allocator, source_path: []const u8, o
             var owned = ok;
             defer owned.deinit(allocator);
             rejectNpmBindsUnlessJs("sa build-wasm", &owned.flat, stderr) catch return 1;
+            // clxxi A-case (muse 45834): @sys_exit has no wasm lowering;
+            // reject with the same named diagnostic as asm/C/JS instead
+            // of emitting a call that only fails (or silently links) at
+            // wasm link time. Checked here, before either emit route
+            // (LLVM wasm_compat or the no-LLVM C fallback), so both
+            // routes reject identically.
+            {
+                var cur_func: []const u8 = "";
+                for (owned.flat.instructions) |ins| {
+                    if (ins.kind == .func_decl or ins.kind == .ffi_wrapper_decl) {
+                        // Bare function name, matching the asm/C/JS
+                        // diagnostic ("in probe: call @sys_exit(42)").
+                        const decl = std.mem.trim(u8, ins.raw_text, " \t\r\n");
+                        const paren = std.mem.indexOfScalar(u8, decl, '(') orelse decl.len;
+                        var name = decl[0..paren];
+                        if (std.mem.lastIndexOfScalar(u8, name, ' ')) |sp| name = name[sp + 1 ..];
+                        if (std.mem.lastIndexOfScalar(u8, name, '@')) |at| name = name[at + 1 ..];
+                        cur_func = name;
+                    } else if (ins.kind == .call and
+                        (std.mem.indexOf(u8, ins.raw_text, "@sys_exit(") != null or
+                            std.mem.indexOf(u8, ins.raw_text, " sys_exit(") != null))
+                    {
+                        try stderr.print("error: wasm backend emit failed: UnsupportedSysExit", .{});
+                        if (cur_func.len != 0) try stderr.print(" in {s}", .{cur_func});
+                        try stderr.print(": {s}\n", .{std.mem.trim(u8, ins.raw_text, " \t\r\n")});
+                        return 1;
+                    }
+                }
+            }
             if (comptime !build_options.llvm_enabled) {
                 // LLVM-C is unavailable in this build. Reuse the pure-Zig C
                 // backend and let `zig cc` lower the portable C to wasm, so

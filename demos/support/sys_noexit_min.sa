@@ -1,0 +1,8 @@
+// clxxi A-case false-rejection probe (muse 45177): a program that never
+// calls @sys_exit must still build on asm/C/JS after the diagnostic.
+@ffi_wrapper probe() -> i32:
+    return 0
+
+@main() -> i32:
+    probe_result = call @probe()
+    return probe_result

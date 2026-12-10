@@ -283,6 +283,12 @@ pub fn emitLinearInstruction(writer: anytype, allocator: std.mem.Allocator, symb
                 }
                 if (dest_dead) try writer.writeAll("));\n") else try writer.writeAll(");\n");
             } else {
+                // clxxi A-case (muse 45177): @sys_exit has no C lowering.
+                // Fail at emit time with a named diagnostic instead of
+                // emitting a call to the undefined sa_fn_sys_exit symbol.
+                if (std.mem.eql(u8, parsed.callee, "sys_exit") or std.mem.eql(u8, parsed.callee, "@sys_exit")) {
+                    return CEmitError.UnsupportedSysExit;
+                }
                 // known host shims map to runtime helpers
                 if (std.mem.eql(u8, parsed.callee, "sa_print_bytes") or std.mem.eql(u8, parsed.callee, "@sa_print_bytes")) {
                     try writer.writeAll("sa_print_bytes(");

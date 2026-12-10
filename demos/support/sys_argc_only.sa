@@ -1,0 +1,10 @@
+// clxxi A-case scope-boundary probe (muse 45177): calls @sys_argc but
+// never @sys_exit, so the new diagnostic must not fire; asm must still
+// reach ld and report undefined sys_argc as before this case.
+@ffi_wrapper probe() -> i32:
+    argc = call @sys_argc()
+    return argc
+
+@main() -> i32:
+    probe_result = call @probe()
+    return probe_result

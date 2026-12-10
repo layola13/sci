@@ -7,7 +7,7 @@ const call = @import("referee/call.zig");
 const const_decl = @import("common/const_decl.zig");
 
 pub const EmitOptions = emit_options.EmitOptions;
-pub const CEmitError = error{ Failed, InvalidOperand, UnknownFunction, UnsupportedInstruction, UnsupportedVariadic, OutOfMemory };
+pub const CEmitError = error{ Failed, InvalidOperand, UnknownFunction, UnsupportedInstruction, UnsupportedVariadic, UnsupportedSysExit, OutOfMemory };
 
 /// Last instruction raw text seen by the emitter (diagnostics only).
 pub threadlocal var last_c_inst: []const u8 = "";
