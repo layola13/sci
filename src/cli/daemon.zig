@@ -33,9 +33,15 @@ pub fn handleDaemonConnection(allocator: std.mem.Allocator, stream: std.Io.net.S
     var request_line: []const u8 = &.{};
     var sock_rbuf: [4096]u8 = undefined;
     var sock_reader = stream.reader(sio.io(), &sock_rbuf);
+    // Read delimited by newline: use a genuine short read. In Zig 0.17,
+    // `readSliceShort` fills the whole destination buffer and only returns
+    // short on EOF, so a normal ~150 B request would block here forever
+    // waiting for 4096 bytes. `readVec` returns whatever arrived in one
+    // recvmsg, and this loop stops at the first '\n' below.
     while (true) {
-        const n = sock_reader.interface.readSliceShort(read_buf[0..]) catch return;
-        if (n == 0) return;
+        var bufs: [1][]u8 = .{read_buf[0..]};
+        const n = sock_reader.interface.readVec(&bufs) catch return;
+        if (n == 0) continue;
         if (request_buf.items.len > daemon_client.MAX_REQUEST_BYTES - n) {
             daemonWrite(stream, "{\"status\":\"error\",\"message\":\"request too large\"}\n");
             return;
