@@ -390,6 +390,13 @@ pub const ConnState = struct {
     /// connection readable but served another connection instead.
     /// Recorded into the missed-rounds histogram when claimed.
     missed_rounds: std.atomic.Value(u32) = std.atomic.Value(u32).init(0),
+    /// seg2: socket is already in blocking mode (set at accept, and
+    /// never switched to non-blocking while pooled). When true, the
+    /// per-request setBlocking() before head parse is redundant and
+    /// skipped (saves 2 fcntl + 1 setsockopt per request). The
+    /// RCVTIMEO clear inside setBlocking is also redundant there
+    /// because setReceiveTimeout(probe) overwrites it immediately.
+    sock_blocking: bool = false,
 };
 
 /// Cap on idle keep-alive connections held in the pool (each pins an 8KB

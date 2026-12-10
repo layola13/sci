@@ -509,11 +509,18 @@ pub fn HttpServer_claimRecycled(self: *HttpServer, max_body_len: usize, post_par
             if (!entry.has_buffered) {
                 // Readable: give the head parse a short bounded wait so a
                 // head+body split across TCP segments still completes.
-                setBlocking(stream) catch {
-                    self.removeFromPool(conn);
-                    self.destroyConn(conn, true);
-                    continue;
-                };
+                // seg2: pooled sockets are already blocking (set at
+                // accept); skip the redundant setBlocking() — the
+                // RCVTIMEO clear is overwritten by setReceiveTimeout
+                // immediately below.
+                if (!conn.sock_blocking) {
+                    setBlocking(stream) catch {
+                        self.removeFromPool(conn);
+                        self.destroyConn(conn, true);
+                        continue;
+                    };
+                    conn.sock_blocking = true;
+                }
                 setReceiveTimeout(stream, probe_parse_timeout_ms) catch {
                     self.removeFromPool(conn);
                     self.destroyConn(conn, true);

@@ -84,11 +84,18 @@ pub fn HttpServer_claimRecycledFrom(self: *HttpServer, pr: *const PollOutcome, m
                     }
                     continue;
                 }
-                setBlocking(stream) catch {
-                    self.removeFromPool(conn);
-                    self.destroyConn(conn, true);
-                    continue;
-                };
+                // seg2: pooled sockets are already blocking (set at
+                // accept); skip the redundant setBlocking() — the
+                // RCVTIMEO clear is overwritten by setReceiveTimeout
+                // immediately below.
+                if (!conn.sock_blocking) {
+                    setBlocking(stream) catch {
+                        self.removeFromPool(conn);
+                        self.destroyConn(conn, true);
+                        continue;
+                    };
+                    conn.sock_blocking = true;
+                }
                 setReceiveTimeout(stream, probe_parse_timeout_ms) catch {
                     self.removeFromPool(conn);
                     self.destroyConn(conn, true);
@@ -160,6 +167,9 @@ pub fn HttpServer_acceptFresh(
             errdefer accepted.close(sio.io());
             break :blk try self.newConn(accepted);
         };
+        // seg2: accept4 returns a blocking socket; mark it so the
+        // per-request claim path can skip the redundant setBlocking().
+        conn.sock_blocking = true;
         errdefer self.destroyConn(conn, true);
         const stream = conn.stream;
         // Bound the head parse: v1 (parse_timeout == null) gets a generous
