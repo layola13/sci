@@ -1,22 +1,31 @@
-# schema 1: named families fs/net/dl/fd only; not blanket runtime coverage
+# schema 2: selected families fs/net/dl/fd/env/deno/process/pty/pidfd; not blanket runtime coverage
 # evidence	f8bcd83e22eb625d26ac524183537fe47dd969d77cb1908c1a4e2eb84640fb1e	src/emit_js/runtime_policy.zig
 # evidence	80cfe30829ee90a9b9aa9dd38a3f9eb0df55cfcb2776835e691307a93db5290c	src/interp/installpolicyfromenv.zig
-# evidence	2dd4a10d671f4fecdbaf4571ceb89c3fb5b571ac5bcd9f3a7d903d92a259efc1	src/runtime/sa_policy.zig
+# evidence	0c9a7c371c51836803db9217bfbbd0e07be0f5fa7bf0810c81ead397029ef2fd	src/runtime/sa_policy.zig
+# evidence	ed842103f28465d285b09b0fc1fb13f8a1820f621ce59ca6e710af91dc722a76	src/runtime/sa_pty.zig
 # evidence	5e1d3ea2c8bc25c3e080f70638c2ff4f87071b18e20bb7667bd7cfaa3b28670d	src/runtime/sa_std/core_export.zig
 # evidence	8d76843aafdb1dca7811b04991fa3f0b015a94fa1a3bcb81129481cb4d64c497	src/runtime/sa_std/core_misc.zig
+# evidence	45f5ce8e333d170bc29544905f89a89954efa6a7d5cd34cda1ffe52b5f56b2fe	src/runtime/sa_std/core_misc3.zig
+# evidence	037c9dbf4d25061a8cf7f24676ec9a0f46b12e5867ff2552330297060bf0a86a	src/runtime/sa_std/deno.zig
 # evidence	a278fc32c54acc579309a902a0657fc40f4c01cde2634953fa89a07a18a6b8b3	src/runtime/sa_std/dlopen.zig
+# evidence	bc729b7a838ef8c828ee26ce404b8d8a573b1f78dfd12e383df7543d85476a85	src/runtime/sa_std/env.zig
 # evidence	ef766dff0763036be4c6cb3b14e38582b65d5e27eb61c2f118d4c22bca57ab9e	src/runtime/sa_std/fd_core.zig
-# evidence	a7bde1cdf7d3877dd4851839c8c35ec7de6b9ac5c4f1870963284cb7239aa3c7	src/runtime/sa_std/fs.zig
+# evidence	00e2f97ff3f6d35d32ad38b0814e5140da9889b1d2f57299f2226ffd588fd85c	src/runtime/sa_std/fs.zig
 # evidence	c2509ab235ad32a77d7fded94f74874f97cb5bff10cedb344a4dc900198ae1fa	src/runtime/sa_std/fs_read_scope.zig
 # evidence	537cd0ae9ad8195b8a73fae948016ba95e86c3f8e510cea36b3379309454cde5	src/runtime/sa_std/hub.zig
 # evidence	1b29db9adac194ce5afa9fe5e8302e857b751279d430cfe3423bdc1b7a1fb7ed	src/runtime/sa_std/policy.zig
-# evidence	ef1a1bf3888dc1dbd507911474d4fdf4fe156cf532536918e5b3c63a2066ecc7	src/runtime/sa_std/spawn.zig
+# evidence	9a1b6c2653116b1a8165acc28f207648dd488c90ce1c9365688ff787f6746119	src/runtime/sa_std/spawn.zig
 # evidence	41ff66573d4de04251fef041cf09295179cc1f4e2bc01c89e5cbf03817d797cc	src/runtime/sa_std/std_fs.zig
 # evidence	c21dfcb6d4b8ed465bb57d59b3a91713989ed1f4e86969232eeba7b64bb79132	src/runtime/sa_std/std_net_tcp.zig
 # evidence	8ba977af167abbe92505835523c68908d861c80c6d2034b922f8f9db34b1c561	src/runtime/sa_std/std_net_tcp_stream.zig
 # evidence	b2a92d5a60d183ae187b4063765c837a44275b00b0993197c447eaa3f745edfd	src/runtime/sa_std/std_net_udp.zig
 # evidence	c303e8508c463a1e788a91c0e7fab95f3a7798167ca85887d4f4cae972bbc48f	src/runtime/sa_std/std_net_unix.zig
 # evidence	811fcd6255711317c4fe5ab7756c22c228d274213357ef637c6886c7e62f02ce	src/runtime/sa_std/std_net_unix_dgram.zig
+# evidence	c589f6170898d5f17056255bea89ae07baa7eeb8a12caea3f9fea76519e08ab9	src/runtime/sa_std/std_process.zig
+# evidence	feeeb9b2e9bcf4868b39cb9cd4fcf4133ee609893e627df931e1358814d068ac	src/runtime/sa_std/std_process_spawn.zig
+# evidence	a15ee3f1558b32743c2fbd972d0a755395572a6b7dde51e4cdb4a01492315c44	tools/policy/ambient-abi.c
+# evidence	36087e4e55c0fb8281fa1bbfec52921f01e00d45c09e6f4cfa1c12f164f2c6c5	tools/policy/ambient-abi.py
+# evidence	811d5601d767108d7c95e05377afa7bf65f8415fbf6359aa2cdd13ca9ca59cee	tools/policy/ambient_cases.py
 # evidence	9941818a2cb72b5f45aad42682eab19cc25bbe0d8b007c764c3b436a7b46e421	tools/policy/content-scope.c
 # evidence	6275a35b71c600cdf0642a9eed71adb9eb43eb0aba77af82c97348d91b464504	tools/policy/content-scope.py
 # evidence	b9495de4f509b75a49aeb16c9f4d9d4b537c570757d211d2791c7949eef75891	tools/policy/fd-generic.c
@@ -27,12 +36,72 @@
 # evidence	b4ddcea4be5fcbbb39803befc84399e9f6606ee6041d01e500605bdba3ce42b2	tools/policy/remove-scope.c
 # evidence	fc0550fe939321656bf7b5b33dcb3ed34435036cf1f8b5fed2c4ce59f4dc50f6	tools/policy/remove-scope.sh
 symbol	header	runtime_source	windows_source	linux_stage	fixture
+sa_deno_args_json	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_atob	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_btoa	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_build_json	yes	sa_std/deno.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_deno_build_os	yes	sa_std/deno.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_deno_build_platform_family	yes	sa_std/deno.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_deno_chat_json_to_responses	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_chat_sse_to_responses	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_chdir	yes	sa_std/deno.zig	sa_std_windows/w04.zig	host-process-mutation-tested	ambient-abi.py
+sa_deno_cwd	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_date_now_iso	yes	sa_std/deno.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_deno_env_delete	yes	sa_std/deno.zig	sa_std_windows/w04.zig	host-process-mutation-tested	ambient-abi.py
+sa_deno_env_set	yes	sa_std/deno.zig	sa_std_windows/w04.zig	host-process-mutation-tested	ambient-abi.py
+sa_deno_exec_path	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_gid	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_hostname	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_jsonrpc_params_string_literal	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_loadavg	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_make_temp_dir	no	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_make_temp_file	no	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_memory_usage	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_network_interfaces	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_os_release	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_os_uptime	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_pid	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_ppid	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_random_uuid	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_responses_chat_fallback_request	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_responses_json_normalize	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_responses_request_normalize	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_responses_sse_normalize	yes	sa_std/deno.zig	-	unreviewed	-
+sa_deno_system_memory_info	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_text_decode	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_text_encode	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_uid	no	sa_std/deno.zig	-	unreviewed	-
+sa_deno_version_deno	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
+sa_deno_version_json	yes	sa_std/deno.zig	sa_std_windows/w04.zig	unreviewed	-
 sa_dl_close	yes	sa_std/spawn.zig	sa_std_windows/w10.zig	cleanup-tested	normal-authorization.sh
 sa_dl_error	yes	sa_std/dlopen.zig	sa_std_windows/w10.zig	unreviewed	-
 sa_dl_open	yes	sa_std/dlopen.zig	sa_std_windows/w10.zig	host-gate-tested	normal-authorization.sh
 sa_dl_sym	yes	sa_std/dlopen.zig	sa_std_windows/w10.zig	host-gate-tested	normal-authorization.sh
+sa_env_argc	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_args_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_buffer_data	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_buffer_free	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_buffer_len	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_current_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_current_exe	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_get	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_has	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_join_paths_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_remove_var	yes	sa_std/env.zig	sa_std_windows/w05.zig	host-process-mutation-tested	ambient-abi.py
+sa_env_set_current_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	host-process-mutation-tested	ambient-abi.py
+sa_env_set_var	yes	sa_std/env.zig	sa_std_windows/w05.zig	host-process-mutation-tested	ambient-abi.py
+sa_env_split_paths_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_temp_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_vars_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_xdg_cache_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_xdg_config_dirs	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_xdg_config_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_xdg_data_dirs	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_xdg_data_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_xdg_state_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_fs_chown	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
-sa_fs_chroot	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
+sa_fs_chroot	yes	sa_std/fs.zig	sa_std_windows/w06.zig	host-only-deny-and-os-error-tested	ambient-abi.py
 sa_fs_copy_file	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
 sa_fs_create_dir	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
 sa_fs_create_dir_mode	yes	sa_std/fs.zig	sa_std_windows/w06.zig	unreviewed	-
@@ -192,6 +261,16 @@ sa_net_unix_addr_is_unnamed	yes	sa_std/net.zig	-	unreviewed	-
 sa_net_unix_addr_kind	yes	sa_std/net.zig	-	unreviewed	-
 sa_net_unix_addr_path_len	yes	sa_std/net.zig	-	unreviewed	-
 sa_net_unix_addr_path_ptr	yes	sa_std/net.zig	-	unreviewed	-
+sa_pty_close	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_kill	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_pid	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_poll	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_read	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_resize	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_spawn	yes	sa_pty.zig	-	host-child-launch-tested	ambient-abi.py
+sa_pty_try_wait	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_winsize	yes	sa_pty.zig	-	unreviewed	-
+sa_pty_write	yes	sa_pty.zig	-	unreviewed	-
 sa_std_fd_as_raw	yes	sa_std/fd_core.zig	sa_std_windows/w10.zig	host-gate-tested	fd-import.sh
 sa_std_fd_close_raw	yes	sa_std/core_export.zig	sa_std_windows/w10.zig	host-gate-tested	fd-import.sh
 sa_std_fd_dup	yes	sa_std/fd_core.zig	sa_std_windows/w10.zig	managed-ownership-tested	fd-import.sh
@@ -391,3 +470,59 @@ sa_std_net_unix_stream_peer_cred	yes	sa_std/std_net_unix.zig	sa_std_windows/w13.
 sa_std_net_unix_stream_set_mark	yes	sa_std/std_net_unix.zig	sa_std_windows/w13.zig	unreviewed	-
 sa_std_net_unix_stream_set_passcred	yes	sa_std/std_net_unix.zig	sa_std_windows/w13.zig	unreviewed	-
 sa_std_net_unix_stream_try_clone	yes	sa_std/std_net_unix.zig	sa_std_windows/w13.zig	unreviewed	-
+sa_std_pidfd_kill	yes	sa_std/spawn.zig	sa_std_windows/w14.zig	unreviewed	-
+sa_std_pidfd_send_signal	yes	sa_std/spawn.zig	sa_std_windows/w14.zig	unreviewed	-
+sa_std_pidfd_try_wait	yes	sa_std/proc_wait.zig	sa_std_windows/w14.zig	unreviewed	-
+sa_std_pidfd_try_wait_raw	yes	sa_std/proc_wait.zig	sa_std_windows/w14.zig	unreviewed	-
+sa_std_pidfd_wait	yes	sa_std/proc_wait.zig	sa_std_windows/w14.zig	unreviewed	-
+sa_std_pidfd_wait_raw	yes	sa_std/proc_wait.zig	sa_std_windows/w14.zig	unreviewed	-
+sa_std_process_abort	yes	sa_std/std_process.zig	-	unreviewed	-
+sa_std_process_child_id	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	unreviewed	-
+sa_std_process_close	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_exec_capture	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_exec_capture_cwd	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_exec_command_ext	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_exit_status_code	yes	sa_std/std_process.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_std_process_exit_status_continued	yes	sa_std/std_process.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_std_process_exit_status_core_dumped	yes	sa_std/std_process.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_std_process_exit_status_signal	yes	sa_std/std_process.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_std_process_exit_status_stopped_signal	yes	sa_std/std_process.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_std_process_group_id	yes	sa_std/std_process.zig	sa_std_windows/w08.zig	unreviewed	-
+sa_std_process_id	yes	sa_std/std_process.zig	sa_std_windows/w08.zig	unreviewed	-
+sa_std_process_into_pidfd	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_kill	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	unreviewed	-
+sa_std_process_kill_process_group	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_parent_id	yes	sa_std/std_process.zig	sa_std_windows/w08.zig	unreviewed	-
+sa_std_process_pidfd	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_read_stderr	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_read_stdout	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_run	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_run_command_ext	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_run_command_ext_chroot	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_run_command_ext_groups	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_run_command_ext_pidfd	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_run_command_ext_uid_gid	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_run_cwd	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_send_process_group_signal	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_send_signal	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_spawn	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_bidi	yes	sa_std/std_process_spawn.zig	-	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_bidi_cwd	yes	sa_std/std_process_spawn.zig	-	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_command_ext	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_command_ext_chroot	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_command_ext_groups	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_command_ext_pidfd	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_command_ext_uid_gid	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_cwd	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream_command_ext	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream_command_ext_chroot	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream_command_ext_groups	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream_command_ext_pidfd	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream_command_ext_uid_gid	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_spawn_stream_cwd	yes	sa_std/std_process_spawn.zig	sa_std_windows/w09.zig	host-child-launch-tested	ambient-abi.py
+sa_std_process_try_wait	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	unreviewed	-
+sa_std_process_try_wait_raw	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-
+sa_std_process_user_id	yes	sa_std/std_process.zig	sa_std_windows/w08.zig	unreviewed	-
+sa_std_process_wait	yes	sa_std/std_process.zig	sa_std_windows/w09.zig	unreviewed	-
+sa_std_process_wait_raw	yes	sa_std/std_process.zig	sa_std_windows/w10.zig	unreviewed	-

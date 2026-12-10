@@ -180,6 +180,9 @@ pub export fn sa_std_process_exec_command_ext(argv_ptr: ?[*]const SaProcessArgv,
     const argv = argvFromEntries(std.heap.page_allocator, argv_ptr, argv_len) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(argv);
     if (argv.len == 0) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    // Separate non-forking path: authorize before changing this process or
+    // preparing an inherited environment, not merely just before exec.
+    if (!sa_std.saStdPolicyAllowsRun(argv[0])) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const cwd = if (has_cwd != 0) pathBytes(cwd_ptr, cwd_len) catch |err| return finishErr(err) else null;
     const config = processCommandExtConfig(arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, 0, uid, has_uid, gid, has_gid, groups_ptr, groups_len, has_groups, chroot_ptr, chroot_len, has_chroot) catch |err| return finishErr(err);
     if (config.arg0) |arg0| {

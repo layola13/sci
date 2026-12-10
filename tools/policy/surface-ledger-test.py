@@ -55,6 +55,22 @@ class CoverageDiscipline(unittest.TestCase):
         (l.ROOT / "tools/policy/fixture.sh").write_text("echo another-fixture\n")
         self.assertNotEqual(changed, l.materialize(*l.scan()))
 
+    def test_new_ambient_entry_is_visible_and_unreviewed(self):
+        for name in ("sa_deno_env_example", "sa_std_process_example", "sa_pty_example", "sa_std_pidfd_example"):
+            with self.header.open("a") as f: f.write(f"int {name}(void);\n")
+            with self.native.open("a") as f: f.write(f"pub export fn {name}() i32 {{return 0;}}\n")
+        fresh = l.materialize(*l.scan())
+        for name in ("sa_deno_env_example", "sa_std_process_example", "sa_pty_example", "sa_std_pidfd_example"):
+            self.assertIn(name + "\tyes\tfs.zig\t-\tunreviewed", fresh)
+
+    def test_known_unheaded_exception_is_exact_and_never_hides_a_missing_symbol(self):
+        public = {"sa_env_example"}
+        full = public | l.KNOWN_LINUX_UNHEADED
+        self.assertTrue(l.matches_known_linux_gap(public, full, full))
+        self.assertFalse(l.matches_known_linux_gap(public, full, full-public))
+        self.assertFalse(l.matches_known_linux_gap(public, full-{"sa_deno_pid"}, full-{"sa_deno_pid"}))
+        self.assertFalse(l.matches_known_linux_gap(public, full|{"sa_env_extra"}, full|{"sa_env_extra"}))
+
     def test_nonexistent_claim_is_rejected(self):
         l.claim("host-gate-tested", "fixture.sh", "sa_std_fs_unknown")
         with self.assertRaisesRegex(ValueError, "missing reviewed"):
