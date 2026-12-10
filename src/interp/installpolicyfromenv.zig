@@ -61,10 +61,17 @@ fn policyEnvFlag(allocator: std.mem.Allocator, name: []const u8) bool {
 }
 
 fn installRunPolicy(allocator: std.mem.Allocator, policy: sa_policy.Policy) !void {
-    const context = try allocator.create(sa_policy.PolicyContext);
+    const context = allocator.create(sa_policy.PolicyContext) catch |err| {
+        var owned = policy;
+        owned.deinit(allocator);
+        return err;
+    };
     context.* = sa_policy.PolicyContext.init(allocator, 1, policy);
+    errdefer {
+        context.deinit(allocator);
+        allocator.destroy(context);
+    }
     try @import("../runtime/sa_std/fs_read_scope.zig").install(allocator, context);
-    sa_policy.installContext(context);
     var audit_path: ?[]u8 = policyEnvOwned(allocator, "SA_AUDIT_FILE");
     if (audit_path == null) {
         if (policy.audit_sink) |sink| {
@@ -73,6 +80,8 @@ fn installRunPolicy(allocator: std.mem.Allocator, policy: sa_policy.Policy) !voi
             }
         }
     }
+    // Publish only after all fallible preparation has finished.
+    sa_policy.installContext(context);
     if (audit_path) |path| {
         run_audit_path = path;
         sa_policy.installAuditSink(runPolicyAuditSink);
@@ -84,7 +93,10 @@ fn installParsedPolicy(allocator: std.mem.Allocator, stderr: anytype, text: []co
         stderr.print("[sa-policy] {s}\n", .{@errorName(err)}) catch {};
         return error.InvalidPolicy;
     };
-    installRunPolicy(allocator, policy) catch return error.OutOfMemory;
+    installRunPolicy(allocator, policy) catch |err| {
+        stderr.print("[sa-policy] cannot install scoped filesystem authority: {s}\n", .{@errorName(err)}) catch {};
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidPolicy;
+    };
 }
 
 /// Mints SA_POLICY_TOKENS_JSON specs into the installed context
@@ -148,6 +160,11 @@ pub fn installPolicyFromEnv(allocator: std.mem.Allocator, stderr: anytype) !void
         try installParsedPolicy(allocator, stderr, text);
         try mintEnvTokens(allocator, stderr);
         return;
+    }
+    if (policyEnvOwned(allocator, "SA_POLICY_READ_FDS")) |v| {
+        allocator.free(v);
+        stderr.writeAll("[sa-policy] SA_POLICY_READ_FDS requires a scoped filesystem policy\n") catch {};
+        return error.InvalidPolicy;
     }
     if (policyEnvFlag(allocator, "SA_POLICY_REQUIRED")) {
         stderr.writeAll("[sa-policy] SA_POLICY_REQUIRED is set but no policy was provided (set SA_POLICY_JSON, SA_POLICY_FILE, or SA_POLICY_ALLOW_ALL=1)\n") catch {};

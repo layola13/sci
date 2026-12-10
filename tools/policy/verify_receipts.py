@@ -23,6 +23,11 @@ EXPECTED = {
     "interpreter": {f"interpreter {x} (rc={y})" for x, y in
                     [("missing", 41), ("deny", 41), ("allow", 42), ("trusted", 42)]},
     "authority": {"missing", "deny", "read", "managed", "trusted", "conflicting configuration rejected at startup"},
+    "content": {f"content {m} {api}" for m in ["missing", "deny", "unbound", "scoped", "managed", "trusted"]
+                for api in ["bytes", "text", "base64", "out-bytes", "out-text", "out-base64"]}
+               | {f"content {m} independent-cursor-and-limit" for m in ["scoped", "managed", "trusted"]}
+               | {"content scoped unbound-resources-preserved", "content scoped second-file-multichunk", "content wrong-object startup-rejected",
+                  "content unconfigured startup-rejected"},
     "metadata": {f"metadata {x}" for x in ["none", "deny", "all", "scoped"]},
     "removal": {f"{x} {y}" for x in ["missing", "denied", "read-only", "scoped", "managed-all", "trusted"]
                 for y in ["file", "nested-file-alias", "empty-dir", "recursive-dir", "recursive-path", "other-file", "exact-file"]}

@@ -183,3 +183,49 @@ had **zero** matching symbols (330 names in separate Windows source files;
 ordinary `sa_std_fs_exists` reference. This is a target/build blocker, not a
 claim about all distributions or Windows runtime behavior. Do not expose
 untested capability-bearing entrypoints merely to make the name count green.
+
+## RT-02: bounded whole-file content reads on Linux
+
+The byte, UTF-8 and Base64 whole-file reads and their three out-handle
+wrappers use the same host context snapshot as the object gate. Missing or
+denied policy yields the permission error and no handle. Explicit unrestricted
+fs (including audit) keeps ordinary read behavior and byte caps. For a *scoped*
+caller this stage supports an exact authorized regular file whose readable
+description is supplied by the trusted launcher. The launcher opens that
+ordinary file read-only, passes the descriptor across exec, and supplies its
+decimal number in `SA_POLICY_READ_FDS` alongside a scoped fs read policy
+that names the exact file. Multiple numbers are comma-separated (at most 32);
+standard input/output/error are not accepted as broker slots. This is a host
+bootstrap setting, not an API allowing guest code to import an arbitrary fd.
+
+Bootstrap privately duplicates each readable descriptor close-on-exec, compares
+device, mount ID and inode to the *live* O_PATH-pinned grant, and marks the
+launcher's original descriptor close-on-exec too. Only regular files with an
+explicitly readable descriptor qualify. Wrong objects or incompatible trusted/
+unconfigured modes fail startup. A missing reader for a scoped request denies;
+a directory grant alone is not a whole-file content broker. Pass the broker
+setting only to the intended process, not to its descendants. The bytes come
+from positional reads on the pinned object, never through the caller's pathname
+or a procfs reopen. Repeated reads begin at zero without moving the launcher's
+offset; later content changes to that same filesystem object remain visible.
+Eventual enforcement for other pathname/stream APIs, general descendants,
+FFI/cache and other operating systems is separate work.
+
+`python3 tools/policy/content-scope.py ARCHIVE ICU_LIBDIR WORKDIR` checks actual
+payloads across all six APIs, repeated reads from the same renamed file, byte
+limits, missing/denied/unbound scopes, explicitly authorized and managed-all/
+trusted paths. Only tiny, self-created regular files are used.
+
+### Stage evidence (source, build and behavior are independent)
+
+The source key identifies the actual material reviewed; a source or archive
+count is not a passing authorization check. Local Git and published commit
+metadata can differ even when their complete trees agree.
+
+| Source key | Platform and ABI | Observed | Not established |
+|---|---|---|---|
+| Published `b50104c17e24883b573cc7bb5343ead7a7357673`, tree `d1ea203cfe5fdf9186a46b28c355bd68a975457d` | Linux x86-64 native C, emitted JS and interpreter subsets | Built and runtime-checked: bounded host/library, metadata, removal and descriptor gates above | Not all API families, external native libraries, caches or other targets |
+| Inventory `fa81296115d83963c57986e944cd964c52c2b6bf` | Linux x86-64 static C ABI, emitted JS, interpreter | 364/364 declared family symbols linked; 117 named runtime passes, four explicit Unix-listener fixture skips | 339 symbols had no individual runtime claim at this stage |
+| Same inventory source | Windows x86-64 GNU ABI; wasm32-WASI | Both cross-built. Windows: 0/364 symbols in the resulting archive and ordinary client link failed. WASI: 364/364 names in the archive index | Neither target executed the C authorization witnesses; an archive index alone does not prove a WASI link |
+| Whole-file stage: runtime subtree `65fdb1e907cef108232f2d9377af624b9574b4ae`, interpreter subtree `bd152867c44e37841836b1d436a1b58b63858b3d` | Linux x86-64 native C + rebuilt interpreter; emitted JS regression | Built and runtime-checked: 43/43 new content checks, including a multi-block file, two independently bound readers and retained caller offsets. Entire stage: 160 named runtime passes plus six ledger tests | Four pre-existing Unix-listener fixture skips. Exact regular files only; 333 other family symbols remain unreviewed |
+| Source inspection at published `b50104c1`: env, Deno, spawn and direct-exec implementations | Shared native source, Linux-oriented ABI | Static only: process-global environment/CWD mutation and ambient child launch identified for follow-up | Not evidence of an end-to-end incident or of a completed managed-child boundary |

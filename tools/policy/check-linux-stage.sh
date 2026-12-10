@@ -10,6 +10,7 @@ repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 mkdir -p "$work"
 export TMPDIR="$work"
 export PYTHONDONTWRITEBYTECODE=1
+unset SA_POLICY_READ_FDS
 cd "$repo"
 receipts=$(mktemp -d "$work/receipt.XXXXXXXX")
 echo "Receipts: $receipts"
@@ -25,7 +26,12 @@ run() {
 }
 {
     uname -srmo
-    git rev-parse 'HEAD^{tree}'
+    printf 'checkout_commit '; git rev-parse HEAD
+    printf 'checkout_tree '; git rev-parse 'HEAD^{tree}'
+    # A development run may include work not represented by HEAD.
+    echo 'working state (empty below means clean):'
+    git status --porcelain -- src tools/policy
+    sha256sum tools/policy/surface-ledger.tsv
     sha256sum "$archive" "$cli"
 } >"$receipts/inputs.txt"
 run ledger-tests python3 tools/policy/surface-ledger-test.py -v
@@ -35,6 +41,7 @@ run js python3 tools/policy/js-gate.py
 run interpreter tools/policy/interpreter-clock.sh "$cli" "$work"
 run authority tools/policy/normal-authorization.sh "$archive" "$libdir" "$work"
 run metadata tools/policy/metadata-scope.sh "$archive" "$libdir" "$work"
+run content python3 tools/policy/content-scope.py "$archive" "$libdir" "$work"
 run removal tools/policy/remove-scope.sh "$archive" "$libdir" "$work"
 run descriptor tools/policy/fd-import.sh "$archive" "$libdir" "$work"
 if [ "${FD_ALLOW_UNAVAILABLE:-0}" = 1 ]; then

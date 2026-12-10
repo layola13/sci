@@ -6,7 +6,14 @@ const sa_policy = @import("../sa_policy.zig");
 const linux = std.os.linux;
 const Grant = struct { label: []const u8, fd: i32, directory: bool };
 const Grants = std.array_list.Managed(Grant);
-const Scope = struct { grants: Grants, write_dirs: Grants };
+const Reader = struct { fd: i32, identity: Identity };
+const Scope = struct { grants: Grants, write_dirs: Grants, readers: std.array_list.Managed(Reader) };
+const Identity = struct {
+    dev_major: u32,
+    dev_minor: u32,
+    mount: u64,
+    inode: u64,
+};
 const How = extern struct { flags: u64, mode: u64 = 0, resolve: u64 };
 // Linux UAPI openat2.h. Root acquisition may cross trusted mount boundaries;
 // descendant lookup may not cross a mount, follow links or escape its dirfd.
@@ -49,9 +56,11 @@ fn release(a: std.mem.Allocator, object: *anyopaque) void {
     if (comptime builtin.os.tag == .linux) {
         for (scope.grants.items) |g| _ = linux.close(g.fd);
         for (scope.write_dirs.items) |g| _ = linux.close(g.fd);
+        for (scope.readers.items) |r| _ = linux.close(r.fd);
     }
     scope.grants.deinit();
     scope.write_dirs.deinit();
+    scope.readers.deinit();
     a.destroy(scope);
 }
 
@@ -70,14 +79,26 @@ fn rootKey(label: []const u8) []const u8 {
 /// Trusted bootstrap only, before publication. Labels borrow from the
 /// context's immutable policy; the scope (including FDs) dies before it.
 pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
-    if (comptime builtin.os.tag != .linux) return;
-    if (ctx.policy.fs.mode != .allow_list) return;
+    const host_fds = @import("sio").getEnvVarOwned(a, "SA_POLICY_READ_FDS") catch |err| switch (err) {
+        error.EnvironmentVariableNotFound => null,
+        else => return err,
+    };
+    defer if (host_fds) |v| a.free(v);
+    if (comptime builtin.os.tag != .linux) {
+        if (host_fds != null) return error.HostReadersRequireScopedLinux;
+        return;
+    }
+    if (ctx.policy.fs.mode != .allow_list) {
+        if (host_fds != null) return error.HostReadersRequireScopedLinux;
+        return;
+    }
     if (ctx.native_metadata_scope != null) return error.AlreadyInstalled;
     const scope = try a.create(Scope);
-    scope.* = .{ .grants = .init(a), .write_dirs = .init(a) };
+    scope.* = .{ .grants = .init(a), .write_dirs = .init(a), .readers = .init(a) };
     errdefer release(a, scope);
     try bindList(a, &scope.grants, ctx.policy.fs.read, false);
     try bindList(a, &scope.write_dirs, ctx.policy.fs.write, true);
+    if (host_fds) |list| try bindHostReaders(scope, list);
     ctx.native_metadata_scope = .{ .object = scope, .release = release };
 }
 
@@ -186,4 +207,80 @@ pub fn unlinkEntry(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []
         .ACCES, .PERM => return error.AccessDenied,
         else => return error.InputOutput,
     }
+}
+
+fn regularIdentity(fd: i32) !Identity {
+    var st: linux.Statx = undefined;
+    _ = try callsafe(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .INO = true, .MNT_ID = true }, &st));
+    if (!st.mask.TYPE or !st.mask.INO or !st.mask.MNT_ID or !linux.S.ISREG(st.mode))
+        return error.PolicyDenied;
+    return .{ .dev_major = st.dev_major, .dev_minor = st.dev_minor, .mount = st.mnt_id, .inode = st.ino };
+}
+
+/// The trusted launcher passes ordinary readable files explicitly. An integer
+/// alone is not authorization: the two live FDs must identify the same exact
+/// already authorized regular file. Guest code cannot call this bootstrap.
+fn bindHostReaders(scope: *Scope, raw: []const u8) !void {
+    if (raw.len == 0 or raw.len > 384) return error.InvalidHostReadFds;
+    var parts = std.mem.splitScalar(u8, raw, ',');
+    var count: usize = 0;
+    while (parts.next()) |part| {
+        if (part.len == 0 or count >= 32) return error.InvalidHostReadFds;
+        for (part) |ch| if (ch < '0' or ch > '9') return error.InvalidHostReadFds;
+        const source = std.fmt.parseInt(i32, part, 10) catch return error.InvalidHostReadFds;
+        if (source < 3) return error.InvalidHostReadFds;
+        const fd: i32 = @intCast(try callsafe(linux.fcntl(source, linux.F.DUPFD_CLOEXEC, 3)));
+        errdefer _ = linux.close(fd);
+        const fl: linux.O = @bitCast(@as(u32, @truncate(try callsafe(linux.fcntl(fd, linux.F.GETFL, 0)))));
+        if (fl.PATH or fl.ACCMODE != .RDONLY) return error.InvalidHostReadFds;
+        const id = try regularIdentity(fd);
+        var permitted = false;
+        for (scope.grants.items) |g| {
+            if (g.directory) continue;
+            const other = regularIdentity(g.fd) catch continue;
+            if (std.meta.eql(other, id)) {
+                permitted = true;
+                break;
+            }
+        }
+        if (!permitted) return error.InvalidHostReadFds;
+        for (scope.readers.items) |r| if (std.meta.eql(r.identity, id)) return error.InvalidHostReadFds;
+        // The launcher keeps its own FD and offset; do not leak it across exec.
+        _ = try callsafe(linux.fcntl(source, linux.F.SETFD, linux.FD_CLOEXEC));
+        try scope.readers.append(.{ .fd = fd, .identity = id });
+        count += 1;
+    }
+}
+
+pub fn readBoundBytes(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, cap: usize) ![]u8 {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
+    const scope: *const Scope = @ptrCast(@alignCast(installed.object));
+    const fd = found: {
+        for (scope.grants.items) |g| {
+            if (g.directory or !std.mem.eql(u8, g.label, path)) continue;
+            const id = try regularIdentity(g.fd);
+            for (scope.readers.items) |reader| {
+                if (std.meta.eql(id, reader.identity)) break :found reader.fd;
+            }
+        }
+        return error.PolicyDenied;
+    };
+    // Use explicit offsets: reading does not mutate the broker's open-file
+    // description or cause two independent whole-file requests to share a cursor.
+    var result = std.array_list.Managed(u8).init(a);
+    errdefer result.deinit();
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const remaining = cap - result.items.len;
+        const want = if (remaining == 0) 1 else @min(buf.len, remaining);
+        const pos = std.math.cast(linux.off_t, result.items.len) orelse return error.StreamTooLong;
+        const rc = linux.pread(fd, &buf, want, pos);
+        if (linux.errno(rc) == .INTR) continue;
+        const n = try callsafe(rc);
+        if (n == 0) break;
+        if (n > remaining) return error.StreamTooLong;
+        try result.appendSlice(buf[0..n]);
+    }
+    return result.toOwnedSlice();
 }

@@ -34,6 +34,9 @@ def claim(state, fixture, names):
 claim("host-gate-tested", "normal-authorization.sh", "sa_dl_open sa_dl_sym")
 claim("cleanup-tested", "normal-authorization.sh", "sa_dl_close")
 claim("policy-only-not-object-bound", "normal-authorization.sh", "sa_std_fs_open_read")
+claim("brokered-exact-read-tested", "content-scope.py",
+      """sa_fs_read_file sa_fs_read_to_string sa_fs_read_file_base64
+      sa_std_fs_read_file sa_std_fs_read_to_string sa_std_fs_read_file_base64""")
 claim("object-tested", "metadata-scope.sh", "sa_std_fs_exists sa_std_fs_try_exists sa_std_fs_len")
 claim("host-gate-tested", "fd-import.sh",
       """sa_std_fs_file_from_raw_fd sa_std_net_tcp_listener_from_raw_fd
@@ -51,6 +54,8 @@ claim("scoped-deny-only", "remove-scope.sh", "sa_fs_remove_dir_all sa_fs_remove_
 EVIDENCE = [
     "src/runtime/sa_policy.zig", "src/runtime/sa_std/hub.zig",
     "src/runtime/sa_std/policy.zig", "src/runtime/sa_std/fs_read_scope.zig",
+    "src/runtime/sa_std/core_misc.zig", "src/interp/installpolicyfromenv.zig", "src/emit_js/runtime_policy.zig",
+    "tools/policy/content-scope.c",
     "tools/policy/fd-generic.c", "tools/policy/fd-import.c", "tools/policy/remove-scope.c",
 ]
 
