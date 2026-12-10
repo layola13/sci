@@ -132,6 +132,31 @@ fn isIdentChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '%' or c == '$';
 }
 
+// Recognize an assignment only when the left side is a comma-separated
+// list of identifiers. An '=' in a statement operand is not a definition.
+fn assignmentEquals(line: []const u8) ?usize {
+    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return null;
+    var dests = std.mem.splitScalar(u8, line[0..eq], ',');
+    while (dests.next()) |part| {
+        const dest = std.mem.trim(u8, part, " \t");
+        if (dest.len == 0 or std.ascii.isDigit(dest[0])) return null;
+        for (dest) |c| if (!isIdentChar(c)) return null;
+    }
+    return eq;
+}
+
+fn hasHeadWord(line: []const u8, word: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, word)) return false;
+    return line.len == word.len or line[word.len] == ' ' or line[word.len] == '\t';
+}
+
+test "text line classification recognizes identifier lists, not arbitrary equals" {
+    try std.testing.expectEqual(@as(?usize, 9), assignmentEquals("value, b = item"));
+    try std.testing.expectEqual(@as(?usize, null), assignmentEquals("op value, utf8:\"a=b\""));
+    try std.testing.expectEqual(@as(?usize, null), assignmentEquals("value, = item"));
+    try std.testing.expect(!hasHeadWord("return_value", "return"));
+}
+
 fn stripComment(raw: []const u8) []const u8 {
     const line = std.mem.trim(u8, raw, " \t\r");
     // `//` inside a string literal is data, not a comment: real corpora use
@@ -746,7 +771,8 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
         } else if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
         return;
     }
-    if (std.mem.startsWith(u8, line, "store ")) {
+    const assignment = assignmentEquals(line);
+    if (assignment == null and std.mem.startsWith(u8, line, "store ")) {
         const rest = line[6..];
         if (std.mem.indexOfScalar(u8, rest, ',')) |comma| {
             const target = parseOperand(rest[0..comma]);
@@ -754,7 +780,7 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
         }
         return;
     }
-    if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+    if (assignment) |eq| {
         const dests = std.mem.trim(u8, line[0..eq], " \t");
         const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
         const stack_expr: ?[]const u8 = if (std.mem.startsWith(u8, rhs, "stack_alloc"))
@@ -842,11 +868,11 @@ fn collectBackEdges(func: *Func, allocator: std.mem.Allocator) !std.array_list.M
 
     for (func.body.items, 0..) |raw, idx| {
         const line = stripComment(raw);
-        if (line.len == 0) continue;
+        if (line.len == 0 or assignmentEquals(line) != null) continue;
         var branch_targets: []const u8 = undefined;
-        if (std.mem.startsWith(u8, line, "jmp")) {
+        if (hasHeadWord(line, "jmp")) {
             branch_targets = line[3..];
-        } else if (std.mem.startsWith(u8, line, "br_null")) {
+        } else if (hasHeadWord(line, "br_null")) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse continue;
             branch_targets = line[arrow + 2 ..];
         } else if (isBranch(line)) {
@@ -1191,8 +1217,8 @@ fn assignCalleeRegs(func: *Func) !void {
                 st.weighted_refs += weight;
             }
         }
-        if (isBranch(line) or std.mem.startsWith(u8, line, "br_null") or std.mem.startsWith(u8, line, "jmp") or
-            std.mem.startsWith(u8, line, "return") or std.mem.eql(u8, line, "ret"))
+        if (assignmentEquals(line) == null and (isBranch(line) or hasHeadWord(line, "br_null") or
+            hasHeadWord(line, "jmp") or hasHeadWord(line, "return") or std.mem.eql(u8, line, "ret")))
         {
             cur_block += 1;
         }
@@ -1974,7 +2000,7 @@ fn targetMem(writer: *std.Io.Writer, func: *Func, target: Operand) ![]const u8 {
 }
 
 fn recordWidth(func: *Func, line: []const u8) !void {
-    const eq = std.mem.indexOfScalar(u8, line, '=') orelse return;
+    const eq = assignmentEquals(line) orelse return;
     const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
     if (dest.len == 0 or !isIdentChar(dest[0])) return;
     const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
@@ -4228,6 +4254,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.label(writer, try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_{s}", .{ func.name, std.mem.trimEnd(u8, line, ":") }));
             continue;
         }
+        const assignment = assignmentEquals(line);
         // E3: allocate a runtime-sized stack region at the point the SA
         // statement executes.
         if (std.mem.indexOf(u8, line, "= stack_alloc")) |eq| {
@@ -4241,7 +4268,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 continue;
             }
         }
-        if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
+        if ((assignment == null and hasHeadWord(line, "stack_alloc")) or std.mem.startsWith(u8, line, "@")) continue;
         if (line.len >= 2 and line[0] == '$' and line[line.len - 1] == '$') {
             func.const_vals.clearRetainingCapacity();
             func.r11_var = null;
@@ -4264,7 +4291,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try emitEpilogue(writer, func);
             continue;
         }
-        if (std.mem.startsWith(u8, line, "return")) {
+        if (assignment == null and hasHeadWord(line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");
             if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
             func.const_vals.clearRetainingCapacity();
@@ -4279,14 +4306,14 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try emitEpilogue(writer, func);
             continue;
         }
-        if (std.mem.startsWith(u8, line, "jmp")) {
+        if (assignment == null and hasHeadWord(line, "jmp")) {
             const target = try resolveForwardTarget(func, line[3..]);
             func.const_vals.clearRetainingCapacity();
             func.r11_var = null;
             try encoder.line(writer, "    jmp {s}", .{target});
             continue;
         }
-        if (std.mem.startsWith(u8, line, "br_null")) {
+        if (assignment == null and hasHeadWord(line, "br_null")) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
             const cond = std.mem.trim(u8, line[7..arrow], " \t");
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
@@ -4306,7 +4333,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jmp {s}", .{t1});
             continue;
         }
-        if (isBranch(line)) {
+        if (assignment == null and isBranch(line)) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
             const cond = std.mem.trim(u8, line[2..arrow], " \t");
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
@@ -4326,7 +4353,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jmp {s}", .{t1});
             continue;
         }
-        if (std.mem.startsWith(u8, line, "atomic_store ")) {
+        if (assignment == null and std.mem.startsWith(u8, line, "atomic_store ")) {
             const rest = line[13..];
             const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
             const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
@@ -4347,7 +4374,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // emitter's frame-slot dead-store pass nor the peephole's movq
         // store/load forwarding can remove them. The SA_WIPE_STORE marker
         // makes the guarantee machine-checkable by the emitted-shape gate.
-        if (std.mem.startsWith(u8, line, "wipe ")) {
+        if (assignment == null and std.mem.startsWith(u8, line, "wipe ")) {
             const args = try splitOperandList(line[5..], func.var_offsets.allocator);
             if (args.items.len != 2) return error.BadWipe;
             const ptr_text = std.mem.trim(u8, args.items[0], " \t");
@@ -4420,7 +4447,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // Bulk byte-copy primitive: emit one inline rep movsb block instead
         // of a per-byte store loop. dst->rdi, src->rsi, count->rcx are all
         // scratch registers in the frame layout used by this backend.
-        if (std.mem.startsWith(u8, line, "memcpy ")) {
+        if (assignment == null and std.mem.startsWith(u8, line, "memcpy ")) {
             const args = try splitOperandList(line[7..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
@@ -4432,7 +4459,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // Bulk byte-fill primitive: emit one inline rep stosb block instead
         // of a per-byte store loop. al = val, rdi = dst, rcx = count are all
         // scratch registers in the frame layout used by this backend.
-        if (std.mem.startsWith(u8, line, "memset ")) {
+        if (assignment == null and std.mem.startsWith(u8, line, "memset ")) {
             const args = try splitOperandList(line[7..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
@@ -4447,7 +4474,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // movsb; dst>src AND overlapping (dst < src+n) -> std + rep movsb
         // (backward) then cld. A leading cld guarantees DF=0 on every exit
         // path, including n==0 (DF discipline matches seg-50 memcpy).
-        if (std.mem.startsWith(u8, line, "memmove ")) {
+        if (assignment == null and std.mem.startsWith(u8, line, "memmove ")) {
             const args = try splitOperandList(line[8..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
@@ -4478,7 +4505,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.label(writer, end_label);
             continue;
         }
-        if (std.mem.startsWith(u8, line, "store ")) {
+        if (assignment == null and std.mem.startsWith(u8, line, "store ")) {
             const rest = line[6..];
             const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
             const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
@@ -4521,7 +4548,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try storeReg(writer, mem, size);
             continue;
         }
-        if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
+        if (assignment) |eq| {
             const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
             var rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
             if (std.mem.startsWith(u8, rhs, "atomic_load ")) rhs = rhs["atomic_".len..];
