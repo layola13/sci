@@ -3,6 +3,7 @@ const encoder = @import("encoder.zig");
 const peephole = @import("peephole.zig");
 const mir = @import("mir.zig");
 const lsra = @import("lsra.zig");
+const unsigned_div = @import("unsigned_div.zig");
 
 pub const Buffer = encoder.Buffer;
 
@@ -2530,6 +2531,39 @@ fn foldConstBinary(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_nam
     return true;
 }
 
+/// Keep hardware division whenever width, sign, or the reciprocal is not
+/// proved. Only baseline division scratch registers (rax, rcx, rdx) are
+/// touched; the original numerator is still evaluated, even for remainder 1.
+fn foldHostedUnsignedDiv(writer: *std.Io.Writer, func: *Func, dest: []const u8, lhs: Operand, divisor: i64, remainder: bool) !bool {
+    if (!opt_config.hosted_heap or divisor <= 0 or (remainder and divisor > std.math.maxInt(i32))) return false;
+    const d: u64 = @intCast(divisor);
+    const plan = unsigned_div.forDivisor(d) orelse return false;
+    try evalOperand(writer, func, lhs, "rax");
+    switch (plan) {
+        .shift => |s| {
+            if (remainder) {
+                try encoder.line(writer, "    andq ${d}, %rax", .{d - 1});
+            } else if (s != 0) {
+                try encoder.line(writer, "    shrq ${d}, %rax", .{s});
+            }
+        },
+        .high_product => |p| {
+            if (remainder) try writer.writeAll("    movq %rax, %rcx\n");
+            if (p.pre != 0) try encoder.line(writer, "    shrq ${d}, %rax", .{p.pre});
+            try encoder.line(writer, "    movabsq $0x{x}, %rdx", .{p.multiplier});
+            try writer.writeAll("    mulq %rdx\n");
+            if (p.post != 0) try encoder.line(writer, "    shrq ${d}, %rdx", .{p.post});
+            if (remainder) {
+                try encoder.line(writer, "    imulq ${d}, %rdx", .{d});
+                try writer.writeAll("    subq %rdx, %rcx\n    movq %rcx, %rax\n");
+            } else try writer.writeAll("    movq %rdx, %rax\n");
+        },
+    }
+    invalidateVar(func, dest);
+    try storeResult(writer, func, dest);
+    return true;
+}
+
 /// Propagate a literal operand directly into an ALU instruction instead of
 /// first materializing it in %rcx. Only immediate forms the assembler can
 /// encode (imm32 for ALU, imm8 for shifts) are used.
@@ -2679,6 +2713,7 @@ fn foldImmOperand(writer: *std.Io.Writer, func: *Func, dest: []const u8, op_name
     }
 
     const b = imm1 orelse return false;
+    if (isOp(op_name, &.{ "udiv", "urem" }) and try foldHostedUnsignedDiv(writer, func, dest, op0, b, std.mem.eql(u8, op_name, "urem"))) return true;
     if (isOp(op_name, &.{ "add", "sub", "and", "or", "xor" })) {
         if (b < -2147483648 or b > 2147483647) return false;
         try evalOperand(writer, func, op0, "rax");
@@ -3352,7 +3387,10 @@ fn dropDeadStores(allocator: std.mem.Allocator, writer: *std.Io.Writer, text: []
         if (std.mem.indexOf(u8, t, "rax") != null or std.mem.indexOf(u8, t, "eax") != null or
             std.mem.indexOf(u8, t, "ax") != null or std.mem.indexOf(u8, t, "al") != null or
             std.mem.indexOf(u8, t, "cqto") != null or std.mem.indexOf(u8, t, "idiv") != null or
-            std.mem.indexOf(u8, t, "divq") != null)
+            std.mem.indexOf(u8, t, "divq") != null or
+            // One-operand unsigned MUL reads rax and produces rdx:rax.
+            // Its input is live even when only the high product is used.
+            std.mem.startsWith(u8, t, "mulq "))
         {
             rax_live = true;
         }
@@ -8121,4 +8159,21 @@ test "hosted scalar loop homes honor metadata, address storage, and calling scop
             try std.testing.expect(!slot.found_existing);
         }
     }
+}
+
+test "hosted high product preserves its implicit numerator in the cleanup pass" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const old = opt_config;
+    defer opt_config = old;
+    opt_config = .{};
+    const funcs = try parseFuncs(a, "@sum(x: u64) -> u64:\nentry:\n    return x\n");
+    var w: std.Io.Writer.Allocating = .init(a);
+    // A previous unrelated numerator may die; the one consumed by MUL may not.
+    const code = "    movq %r10, %rax\n    movq %r12, %rax\n" ++
+        "    movabsq $0xcccccccccccccccd, %rdx\n    mulq %rdx\n    movq %rdx, %rax\n    ret\n";
+    try dropDeadStores(a, &w.writer, code, &funcs.items[0]);
+    try std.testing.expect(std.mem.indexOf(u8, w.writer.buffered(), "movq %r12, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, w.writer.buffered(), "movq %r10, %rax") == null);
 }
