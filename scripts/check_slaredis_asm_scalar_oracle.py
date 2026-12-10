@@ -25,7 +25,7 @@ def extract(text, symbol):
     return text[start:step + end.start()]
 
 
-def check(before, candidate, work_dir, cc):
+def check(before, candidate, work_dir, cc, before_has_homes=False):
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         raise SystemExit("requires Linux x86-64; not a passing test on other targets")
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -37,8 +37,8 @@ def check(before, candidate, work_dir, cc):
             for symbol in FUNCTIONS:
                 body = extract(text, symbol)
                 pushes = re.findall(r"^    pushq %(rbx|r1[2-5])$", body, re.MULTILINE)
-                if ((tag == "before" and pushes) or (tag == "after" and
-                        (not pushes or len(set(pushes)) != len(pushes)))):
+                expect_homes = tag == "after" or before_has_homes
+                if bool(pushes) != expect_homes or len(set(pushes)) != len(pushes):
                     raise ValueError(f"{tag}/{symbol}: unexpected preserved register prologue {pushes}")
                 print(f"{tag}/{symbol}: frame references={body.count('(%rbp)')}, register homes={len(pushes)}", flush=True)
                 name = f"{tag}_{symbol}"
@@ -56,5 +56,7 @@ if __name__ == "__main__":
     for arg in ("--before", "--candidate", "--work-dir"):
         p.add_argument(arg, type=Path, required=True)
     p.add_argument("--cc", default=os.getenv("CC", "cc"))
+    p.add_argument("--before-has-homes",action="store_true",
+                   help="the pinned control already uses verified nonvolatile register homes")
     opts = p.parse_args()
-    check(opts.before, opts.candidate, opts.work_dir, opts.cc)
+    check(opts.before, opts.candidate, opts.work_dir, opts.cc, opts.before_has_homes)
