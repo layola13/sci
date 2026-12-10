@@ -737,19 +737,31 @@ fn parseOperand(tok_in: []const u8) Operand {
     if (tok.len > 1 and (tok[0] == '^' or tok[0] == '*')) tok = std.mem.trim(u8, tok[1..], " \t");
     if (tok.len == 0) return .{ .imm = 0 };
     if (tok[0] == '&') return .{ .addr = plainName(std.mem.trim(u8, tok[1..], " \t")) };
+    // A stand-alone signed field displacement (+0, +8) is an integer
+    // operand. Standard layout declarations intentionally use that spelling.
+    // Only a remaining name+offset expression is a frame-address operand.
+    if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
+    // SA u64 literals above i64::max keep their full bit pattern.
+    if (std.fmt.parseInt(u64, tok, 10)) |value| return .{ .imm = @bitCast(value) } else |_| {}
     if (std.mem.indexOfScalar(u8, tok, '+')) |plus| {
         const name = std.mem.trim(u8, tok[0..plus], " \t");
         const off_text = std.mem.trim(u8, tok[plus + 1 ..], " \t");
         const off = std.fmt.parseInt(i64, off_text, 10) catch fieldOffset(off_text) orelse 0;
         return .{ .slot = .{ .name = name, .off = off } };
     }
-    if (std.fmt.parseInt(i64, tok, 10)) |value| return .{ .imm = value } else |_| {}
-    // SA u64 literals above i64::max keep their full bit pattern.
-    if (std.fmt.parseInt(u64, tok, 10)) |value| return .{ .imm = @bitCast(value) } else |_| {}
     if (std.mem.indexOfAny(u8, tok, ".eE") != null) {
         if (std.fmt.parseFloat(f64, tok)) |value| return .{ .float = value } else |_| {}
     }
     return .{ .variable = tok };
+}
+
+test "asm operands distinguish a signed literal from a named slot displacement" {
+    try std.testing.expectEqual(@as(i64, 0), parseOperand("+0").imm);
+    try std.testing.expectEqual(@as(i64, 8), parseOperand("+8").imm);
+    try std.testing.expectEqual(@as(i64, -8), parseOperand("-8").imm);
+    try std.testing.expectEqual(@as(i64, -1), parseOperand("18446744073709551615").imm);
+    try std.testing.expectEqualStrings("pair", parseOperand("pair+8").slot.name);
+    try std.testing.expectEqual(@as(i64, 8), parseOperand("pair++8").slot.off);
 }
 
 /// Resolve `stack_alloc`/`alloc` size. Numeric literals arrive through #def
