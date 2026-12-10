@@ -5217,6 +5217,17 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_PUSH", &[_][]const u8{ "%vec_reg", "%value", "%elem_size" }, &[_][]const u8{"    %vec_reg = call @sa_vec_push(^%vec_reg, %value, %elem_size)"});
     if (std.mem.indexOf(u8, source, "EXPAND VEC_FREE") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_FREE", &[_][]const u8{"%vec_reg"}, &[_][]const u8{"    call @sa_vec_free(^%vec_reg)"});
+    // Match the imported sa_std/core/memory/raw.sa Box definitions.
+    // The source definition, when present, takes precedence.
+    if (std.mem.indexOf(u8, source, "EXPAND BOX_NEW ") != null)
+        try addBuiltinMacro(allocator, &macros, "BOX_NEW", &.{ "%out_box", "%value" }, &.{
+            "    %out_box = alloc 8",
+            "    store %out_box+Box_value, %value as u64",
+        });
+    if (std.mem.indexOf(u8, source, "EXPAND BOX_INTO_RAW ") != null)
+        try addBuiltinMacro(allocator, &macros, "BOX_INTO_RAW", &.{ "%out_ptr", "%box_reg" }, &.{"    %out_ptr = ptr_add %box_reg, 0"});
+    if (std.mem.indexOf(u8, source, "EXPAND BOX_FROM_RAW ") != null)
+        try addBuiltinMacro(allocator, &macros, "BOX_FROM_RAW", &.{ "%out_box", "%raw_ptr" }, &.{"    %out_box = ptr_add %raw_ptr, 0"});
     // Same import blindness for the thread facade: `@import "sa_std/thread.sa"`
     // defines THREAD_SPAWN / THREAD_JOIN_STATUS / THREAD_DROP, but this
     // backend never resolves imports, so the EXPAND lines were dropped by
