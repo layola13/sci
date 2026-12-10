@@ -386,6 +386,9 @@ pub const ConnState = struct {
     /// 0 = not queued. Written under the pool lock (poll stamp,
     /// pushRecycled) or by the claim owner; read by the claim owner.
     queued_since_us: i64 = 0,
+    /// Unique within this server for one stay in the pool. Read/write under
+    /// recycled_mutex only; distinguishes reinsertions and reused addresses.
+    pool_generation: u64 = 0,
     /// Tail-fix instrumentation: claim sweeps that saw this
     /// connection readable but served another connection instead.
     /// Recorded into the missed-rounds histogram when claimed.
@@ -420,6 +423,7 @@ pub const probe_parse_timeout_ms: u32 = 50;
 /// solely after a claim or a locked presence re-check.
 pub const PooledSnapshot = struct {
     conn: *ConnState,
+    generation: u64,
     fd: std.posix.fd_t,
     has_buffered: bool,
 };
@@ -430,6 +434,7 @@ pub const PooledSnapshot = struct {
 /// must be re-verified by tryClaimPooled before dereferencing.
 pub const ReadyConn = struct {
     conn: *ConnState,
+    generation: u64,
     revents: i16,
     has_buffered: bool,
     /// Queue stamp copied at collection time (under the pool

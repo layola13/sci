@@ -13,6 +13,7 @@ const HttpServeHandlerFn = @import("h01.zig").HttpServeHandlerFn;
 const HttpServer = @import("h02.zig").HttpServer;
 const NetworkStatus = @import("h01.zig").NetworkStatus;
 const PollOutcome = @import("h01.zig").PollOutcome;
+const findCurrent = @import("h02_pool_key.zig").findCurrent;
 const pollStream = @import("h01.zig").pollStream;
 const PooledSnapshot = @import("h01.zig").PooledSnapshot;
 const ReadyConn = @import("h01.zig").ReadyConn;
@@ -210,6 +211,7 @@ pub fn HttpServer_pollAcceptEx(self: *HttpServer, timeout_ms: u32) PollOutcome {
         const bad = PollOutcome{ .status = .invalid, .recycled_ready = false, .listener_ready = false };
         var fds: [max_recycled_conns + 2]std.posix.pollfd = undefined;
         var nfds: usize = 0;
+        var identities: [max_recycled_conns]struct { conn: *ConnState, generation: u64 } = undefined;
         var nrec: usize = 0;
         var buffered: ?ReadyConn = null;
         {
@@ -222,9 +224,10 @@ pub fn HttpServer_pollAcceptEx(self: *HttpServer, timeout_ms: u32) PollOutcome {
                 // Pipelined bytes already buffered: no need to poll.
                 if (conn.read_len > conn.request_start) {
                     if (conn.queued_since_us == 0) conn.queued_since_us = nowMicros();
-                    buffered = .{ .conn = conn, .revents = 0, .has_buffered = true, .stamp_us = conn.queued_since_us };
+                    buffered = .{ .conn = conn, .generation = conn.pool_generation, .revents = 0, .has_buffered = true, .stamp_us = conn.queued_since_us };
                     break;
                 }
+                identities[nfds] = .{ .conn = conn, .generation = conn.pool_generation };
                 fds[nfds] = .{
                     .fd = conn.stream.socket.handle,
                     .events = std.posix.POLL.IN,
@@ -282,29 +285,21 @@ pub fn HttpServer_pollAcceptEx(self: *HttpServer, timeout_ms: u32) PollOutcome {
         }
         var out = PollOutcome{ .status = .ok, .recycled_ready = recycled_ready, .listener_ready = false };
         if (recycled_ready) {
-            // Delivery-histogram stamps + ready-set collection:
-            // record when each ready pooled connection was first
-            // observed, and carry the ready set into the claim.
-            // Re-walk the pool under the lock and match poll slots
-            // in build order (unclaimed connections only) so no
-            // pointer from the unlocked poll set is dereferenced;
-            // a pool change mid-poll can shift a stamp to a
-            // neighbour, which only blurs this instrumentation,
-            // never the service path (claims re-verify presence).
+            // Pool membership and swapRemove order can change while poll
+            // sleeps. Apply each event only to the very same pooled stay;
+            // a slot index is not the identity of a connection.
             const stamp_us = nowMicros();
             self.recycled_mutex.lockUncancelable(sio.io());
             defer self.recycled_mutex.unlock(sio.io());
-            var fi: usize = 0;
-            for (self.recycled.items) |conn| {
+            const live = self.recycled.items;
+            for (fds[0..nrec], 0..) |item, fi| {
+                if (item.revents == 0) continue;
+                const key = identities[fi];
+                const conn = findCurrent(ConnState, live, fi, key.conn, key.generation) orelse continue;
                 if (conn.claimed.load(.acquire)) continue;
-                if (fi >= nrec) break;
-                const rev = fds[fi].revents;
-                fi += 1;
-                if (rev != 0) {
-                    if (conn.queued_since_us == 0) conn.queued_since_us = stamp_us;
-                    out.ready[out.n_ready] = .{ .conn = conn, .revents = rev, .has_buffered = false, .stamp_us = conn.queued_since_us };
-                    out.n_ready += 1;
-                }
+                if (conn.queued_since_us == 0) conn.queued_since_us = stamp_us;
+                out.ready[out.n_ready] = .{ .conn = conn, .generation = key.generation, .revents = item.revents, .has_buffered = false, .stamp_us = conn.queued_since_us };
+                out.n_ready += 1;
             }
         }
         const levents = fds[nfds - 1].revents;
@@ -429,7 +424,7 @@ pub fn HttpServer_finishClaim(self: *HttpServer, conn: *ConnState, accounting: [
         for (accounting) |entry| {
             if (entry.conn == conn) continue;
             for (self.recycled.items) |item| {
-                if (item == entry.conn) {
+                if (item == entry.conn and item.pool_generation == entry.generation) {
                     if (!item.claimed.load(.acquire)) {
                         _ = item.missed_rounds.fetchAdd(1, .monotonic);
                     }
@@ -449,18 +444,12 @@ pub fn HttpServer_completeClaim(self: *HttpServer, conn: *ConnState, accounting:
         self.finishClaim(conn, accounting);
     }
 
-pub fn HttpServer_tryClaimPooled(self: *HttpServer, conn: *ConnState) bool {
+pub fn HttpServer_tryClaimPooled(self: *HttpServer, conn: *ConnState, generation: u64) bool {
         self.recycled_mutex.lockUncancelable(sio.io());
         defer self.recycled_mutex.unlock(sio.io());
-        var present = false;
-        for (self.recycled.items) |item| {
-            if (item == conn) {
-                present = true;
-                break;
-            }
-        }
-        if (!present) return false;
-        return conn.claimed.cmpxchgStrong(false, true, .acquire, .monotonic) == null;
+        const live = self.recycled.items;
+        const current = findCurrent(ConnState, live, live.len, conn, generation) orelse return false;
+        return current.claimed.cmpxchgStrong(false, true, .acquire, .monotonic) == null;
     }
 
 pub fn HttpServer_claimRecycled(self: *HttpServer, max_body_len: usize, post_parse_timeout: ?u32) ?*HttpRequest {
@@ -471,8 +460,10 @@ pub fn HttpServer_claimRecycled(self: *HttpServer, max_body_len: usize, post_par
             self.recycled_mutex.lockUncancelable(sio.io());
             defer self.recycled_mutex.unlock(sio.io());
             for (self.recycled.items) |conn| {
+                if (conn.claimed.load(.acquire)) continue;
                 snap[nsnap] = .{
                     .conn = conn,
+                    .generation = conn.pool_generation,
                     .fd = conn.stream.socket.handle,
                     .has_buffered = conn.read_len > conn.request_start,
                 };
@@ -503,7 +494,7 @@ pub fn HttpServer_claimRecycled(self: *HttpServer, max_body_len: usize, post_par
             const rev: i16 = pfds[i].revents;
             const dead = rev & (std.posix.POLL.ERR | std.posix.POLL.NVAL) != 0;
             if (!dead and (entry.has_buffered or (rev & std.posix.POLL.IN) != 0)) {
-                accounting[nacc] = .{ .conn = entry.conn, .revents = rev, .has_buffered = entry.has_buffered, .stamp_us = 0 };
+                accounting[nacc] = .{ .conn = entry.conn, .generation = entry.generation, .revents = rev, .has_buffered = entry.has_buffered, .stamp_us = 0 };
                 nacc += 1;
             }
         }
@@ -518,14 +509,14 @@ pub fn HttpServer_claimRecycled(self: *HttpServer, max_body_len: usize, post_par
                 if (dead or (rev & std.posix.POLL.HUP) != 0) {
                     // Reap a dead pooled connection; the claim keeps
                     // a peer sweep from double-freeing it.
-                    if (self.tryClaimPooled(entry.conn)) {
+                    if (self.tryClaimPooled(entry.conn, entry.generation)) {
                         self.removeFromPool(entry.conn);
                         self.destroyConn(entry.conn, true);
                     }
                 }
                 continue;
             }
-            if (!self.tryClaimPooled(entry.conn)) {
+            if (!self.tryClaimPooled(entry.conn, entry.generation)) {
                 // A peer acceptor owns this one (or it left the
                 // pool); try the next.
                 continue;

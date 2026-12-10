@@ -49,7 +49,7 @@ pub fn HttpServer_claimRecycledFrom(self: *HttpServer, pr: *const PollOutcome, m
             const readable = !dead and (entry.has_buffered or (rev & std.posix.POLL.IN) != 0);
             if (!readable) {
                 if (dead or (rev & std.posix.POLL.HUP) != 0) {
-                    if (self.tryClaimPooled(entry.conn)) {
+                    if (self.tryClaimPooled(entry.conn, entry.generation)) {
                         self.removeFromPool(entry.conn);
                         self.destroyConn(entry.conn, true);
                     }
@@ -58,7 +58,7 @@ pub fn HttpServer_claimRecycledFrom(self: *HttpServer, pr: *const PollOutcome, m
             }
             accounting[nacc] = entry;
             nacc += 1;
-            if (!self.tryClaimPooled(entry.conn)) continue;
+            if (!self.tryClaimPooled(entry.conn, entry.generation)) continue;
             const conn = entry.conn;
             const stream = conn.stream;
             if (!(conn.read_len > conn.request_start)) {
@@ -384,6 +384,8 @@ pub fn HttpServer_pushRecycled(self: *HttpServer, conn: *ConnState) void {
             // The pushing thread exclusively owns the connection
             // here; clear any claim before it becomes visible in
             // the pool.
+            self.next_pool_generation +%= 1;
+            conn.pool_generation = self.next_pool_generation;
             conn.claimed.store(false, .release);
             // A request pipelined into the buffer is already
             // queued at recycle time: stamp it for the delivery
