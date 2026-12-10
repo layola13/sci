@@ -89,6 +89,7 @@ pub const HttpServer = struct {
     /// tens of us per handoff, which lands directly in the accept
     /// path. The futex form parks instead of burning scheduler slots.
     recycled_mutex: std.Io.Mutex = .init,
+    admission: @import("h02_admission.zig").Admission = .{},
     /// Self-pipe: pushRecycled writes a byte so an accept loop blocked in
     /// poll() wakes up immediately. Recycling is asynchronous (handler
     /// threads recycle after the accept loop snapshotted the pool), so
