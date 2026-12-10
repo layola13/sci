@@ -1,0 +1,37 @@
+// Exercise the imported VEC_EXTEND facade used by the application's
+// owned argument parser: append an interior byte range to nonempty data.
+@const WORD = utf8:"xSETABCDEFGHIJKLy"
+@main() -> i32:
+L_ENTRY:
+    EXPAND VEC_NEW args
+    EXPAND VEC_PUSH args, 33, 1
+    src = ptr_add &WORD, 1
+    EXPAND VEC_EXTEND args, src, 15, 1
+    EXPAND VEC_NEW neighbor
+    EXPAND VEC_PUSH neighbor, 99, 1
+    EXPAND VEC_EXTEND args, src, 0, 1
+    len = load args+Vec_len as u64
+    data = load args+Vec_ptr as ptr
+    prefix = load data+0 as u8
+    a = load data+1 as u8
+    b = load data+2 as u8
+    c = load data+3 as u8
+    tail = load data+15 as u8
+    tail_ok = eq tail, 76
+    correct_len = eq len, 16
+    correct_prefix = eq prefix, 33
+    correct_a = eq a, 83
+    correct_b = eq b, 69
+    correct_c = eq c, 84
+    first = and correct_len, correct_prefix
+    last = and correct_b, correct_c
+    payload = and correct_a, last
+    probe = and first, payload
+    ok = and probe, tail_ok
+    EXPAND VEC_FREE neighbor
+    EXPAND VEC_FREE args
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1

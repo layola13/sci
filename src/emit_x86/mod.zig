@@ -5424,6 +5424,10 @@ fn collectMacros(allocator: std.mem.Allocator, source: []const u8) !std.StringHa
         try addBuiltinMacro(allocator, &macros, "VEC_RESERVE_GROW", &.{ "%vec", "%count", "%size" }, &.{
             "    %vec = call @sa_vec_reserve_grow(^%vec, %count, %size)",
         });
+    if (std.mem.indexOf(u8, source, "EXPAND VEC_EXTEND ") != null)
+        try addBuiltinMacro(allocator, &macros, "VEC_EXTEND", &.{ "%vec", "%src", "%count", "%size" }, &.{
+            "    %vec = call @sa_vec_extend(^%vec, %src, %count, %size)",
+        });
     if (std.mem.indexOf(u8, source, "EXPAND VEC_SET_LEN ") != null)
         try addBuiltinMacro(allocator, &macros, "VEC_SET_LEN", &.{ "%vec", "%len" }, &.{
             "    store %vec+Vec_len, %len as u64",
