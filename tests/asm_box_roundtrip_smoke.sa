@@ -1,0 +1,19 @@
+// An aggregate pointer survives boxing, raw conversion, and reconstruction.
+@main() -> i32:
+L_ENTRY:
+    payload = alloc 16
+    store payload+0, 19 as u64
+    store payload+8, 23 as u64
+    EXPAND BOX_NEW boxed, payload
+    EXPAND BOX_INTO_RAW raw, boxed
+    EXPAND BOX_FROM_RAW rebuilt, raw
+    ptr_value = load rebuilt+0 as ptr
+    first = load ptr_value+0 as u64
+    second = load ptr_value+8 as u64
+    sum = add first, second
+    ok = eq sum, 42
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
