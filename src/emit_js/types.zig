@@ -3,7 +3,7 @@ const emit_options = @import("../emit_options.zig");
 const inst = @import("../common/instruction.zig");
 const sig = @import("../common/signature.zig");
 
-pub const JsEmitError = error{ Failed, InvalidOperand, UnknownFunction, UnsupportedInstruction, UnsupportedVariadic, UnsupportedNpmBinding, UnsupportedDtsType, OutOfMemory };
+pub const JsEmitError = error{ Failed, InvalidOperand, UnknownFunction, UnsupportedInstruction, UnsupportedVariadic, UnsupportedNpmBinding, UnsupportedDtsType, UnsupportedSysExit, OutOfMemory };
 
 pub const JsFormat = enum {
     esm,

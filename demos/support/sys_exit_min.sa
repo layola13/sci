@@ -1,0 +1,11 @@
+// clxxi A-case minimal probe (muse 45177): a program that only calls
+// @sys_exit(42). Ground truth: LLVM route builds and exits 42;
+// interpreter exits 42; asm/C/JS routes must fail at emit time with
+// a named @sys_exit diagnostic instead of an undefined symbol.
+@ffi_wrapper probe() -> i32:
+    call @sys_exit(42)
+    return 0
+
+@main() -> i32:
+    probe_result = call @probe()
+    return probe_result

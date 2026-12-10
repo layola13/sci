@@ -17,6 +17,12 @@ threadlocal var opt_config: peephole.Options = .{};
 /// `emitSourceWithOpts` entry, like `opt_config`.
 threadlocal var cet_targets: ?*const std.StringHashMap(void) = null;
 
+/// clxxi A-case: last emitted asm function/instruction, mirroring the C
+/// (emit_c.last_c_*) and JS (emit_js_types.last_js_*) context threadlocals
+/// so an asm backend emit failure can name the failing call.
+pub threadlocal var last_asm_func: []const u8 = "";
+pub threadlocal var last_asm_inst: []const u8 = "";
+
 /// SEG91 step 2 master switch. Step 1's byte-identical assignment is
 /// preserved in commit a65c67f5; setting this to false re-enables it here.
 pub var use_precise_slot_assignment: bool = true;
@@ -2671,6 +2677,14 @@ fn emitCall(writer: *std.Io.Writer, func: *Func, dest: ?[]const u8, text: []cons
         // its bump record.)
         return;
     }
+    if (std.mem.eql(u8, callee, "sys_exit")) {
+        // clxxi A-case (muse 45177): @sys_exit has no asm lowering. Fail
+        // at emit time with a named diagnostic instead of emitting
+        // `call sys_exit` and dying later in ld with an undefined
+        // reference. (sys_argc/sys_argv/sys_print/sys_write_file/
+        // sys_read_file are separate follow-ups, not diagnosed here.)
+        return error.UnsupportedSysExit;
+    }
     const argregs = [_][]const u8{ "rdi", "rsi", "rdx", "rcx", "r8", "r9" };
     const cleanup = try emitStackArgs(writer, func, args);
     for (args.items[0..@min(args.items.len, argregs.len)], 0..) |arg, i| {
@@ -3206,6 +3220,8 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             }
         }
         const line = stripComment(raw);
+        last_asm_func = func.name;
+        last_asm_inst = line;
         if (line.len == 0 or isOwnershipMarker(line) or isMacroDecl(line)) continue;
         if (std.mem.startsWith(u8, line, "[IF ")) {
             const close = std.mem.lastIndexOfScalar(u8, line, ']') orelse continue;
@@ -5265,6 +5281,8 @@ pub fn emitSourceWithOpts(
     opts: peephole.Options,
 ) !void {
     cet_targets = null;
+    last_asm_func = "";
+    last_asm_inst = "";
     opt_config = .{
         .retpoline = opts.retpoline,
         .cet_endbr64 = opts.cet_endbr64,

@@ -1,0 +1,9 @@
+// clxxi A-case truncation probe (muse 45177): @sys_exit(300) must exit
+// 44 (300 truncated to u8), on LLVM and on the interpreter.
+@ffi_wrapper probe() -> i32:
+    call @sys_exit(300)
+    return 0
+
+@main() -> i32:
+    probe_result = call @probe()
+    return probe_result
