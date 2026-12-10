@@ -1,0 +1,10 @@
+// PTR_MEMSET_BLOCK minim: fill 4 bytes with 65, return byte 3.
+// Truth (memset contract): exit 65. If the macro is not registered
+// (missing [END_MACRO]) the EXPAND is dropped and exit is 0.
+@import "sa_std/ptr.sa"
+@main() -> i32:
+    buf = stack_alloc 8
+    store buf+0, 0 as u64
+    EXPAND PTR_MEMSET_BLOCK buf, 65, 4
+    b = load buf+3 as u8
+    return b
