@@ -32,6 +32,10 @@ pub fn policyEnvFlag(allocator: std.mem.Allocator, name: []const u8) bool {
 }
 
 pub fn installPolicyText(allocator: std.mem.Allocator, text: []const u8) void {
+    installPolicyTextWithTrust(allocator, text, false);
+}
+
+fn installPolicyTextWithTrust(allocator: std.mem.Allocator, text: []const u8, trusted_native: bool) void {
     const policy = sa_policy.parsePolicyJson(allocator, text) catch |err|
         policyBootstrapFail(@errorName(err), 2);
 
@@ -63,6 +67,7 @@ pub fn installPolicyText(allocator: std.mem.Allocator, text: []const u8) void {
     const context = allocator.create(sa_policy.PolicyContext) catch
         policyBootstrapFail("out of memory", 2);
     context.* = sa_policy.PolicyContext.init(allocator, 1, policy);
+    context.trusted_native = trusted_native;
     policy_context_storage = context;
     sa_policy.installContext(context);
 
@@ -116,7 +121,14 @@ pub fn policyBootstrap() callconv(.c) void {
     const allocator = std.heap.page_allocator;
 
     if (policyEnvFlag(allocator, "SA_POLICY_ALLOW_ALL")) {
-        installPolicyText(allocator, "{\"permissions\":{\"net\":{\"mode\":\"allow\"},\"fs\":{\"mode\":\"allow\"},\"env\":{\"mode\":\"allow\"},\"run\":{\"mode\":\"allow\"},\"time\":{\"mode\":\"allow\"},\"random\":{\"mode\":\"allow\"}}}");
+        // Do not silently replace a scoped host policy with a stale broad flag.
+        for ([_][]const u8{ "SA_POLICY_JSON", "SA_POLICY_FILE" }) |name| {
+            if (policyEnvOwned(allocator, name)) |value| {
+                allocator.free(value);
+                policyBootstrapFail("explicit trusted mode conflicts with a supplied policy", 2);
+            }
+        }
+        installPolicyTextWithTrust(allocator, "{\"permissions\":{\"net\":{\"mode\":\"allow\"},\"fs\":{\"mode\":\"allow\"},\"env\":{\"mode\":\"allow\"},\"run\":{\"mode\":\"allow\"},\"time\":{\"mode\":\"allow\"},\"random\":{\"mode\":\"allow\"}}}", true);
         policyBootstrapWriteStderr("[sa-policy] allow-all policy engaged via SA_POLICY_ALLOW_ALL (audit trace)\n");
         if (sa_std.policy_audit_fd != null) {
             const now_ns: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());

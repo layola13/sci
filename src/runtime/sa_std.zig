@@ -320,10 +320,9 @@ pub const sa_time_utc_now = @import("sa_std/time.zig").sa_time_utc_now; pub cons
 //   SA_AUDIT_FILE       audit JSONL destination; otherwise the
 //                       policy's audit.sink file:// path; otherwise
 //                       audit events are dropped
-// With nothing set, no context is installed and the process runs in
-// legacy mode; SA_POLICY_REQUIRED is how a deployment closes that
-// door. A policy that is present but unreadable or invalid is a hard
-// startup failure, never a silent fallback to legacy mode.
+// With nothing set the process may start, but gated acquisitions deny.
+// SA_POLICY_REQUIRED also rejects startup. Trusted legacy tools must opt in
+// explicitly; mixed allow-all and scoped policy settings are rejected.
 
 pub var policy_audit_fd: ?std.posix.fd_t = null;
 

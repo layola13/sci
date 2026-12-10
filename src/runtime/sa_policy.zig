@@ -366,6 +366,9 @@ pub const default_token_ttl_ns: i64 = 120 * std.time.ns_per_s;
 
 pub const PolicyContext = struct {
     id: u64,
+    /// Set by the trusted host only; a parsed policy, derived child or token
+    /// does not implicitly authorize unconstrained in-process native code.
+    trusted_native: bool = false,
     policy: Policy,
     tokens: std.array_list.Managed(Token),
 
@@ -440,12 +443,9 @@ pub const PolicyContext = struct {
 // Runtime gate state
 //
 // The host installs at most one active context (the deployment's
-// current policy context) plus an audit sink. With no context
-// installed the gate allows everything: the standard library alone
-// cannot refuse to run, so the "no policy, no start" rule is
-// enforced by the host surface that installs contexts. Context
-// switching is the host's job; the gate reads whichever context is
-// active at the acquisition point.
+// current policy context) plus an audit sink. No installed context is
+// uninitialized, not a trusted principal. Only the host may install a
+// policy; clearing a context revokes authority for subsequent acquisitions.
 
 pub var active_context: ?*PolicyContext = null;
 pub var audit_sink: ?*const fn (line: []const u8) void = null;
@@ -456,6 +456,18 @@ pub fn installContext(context: *PolicyContext) void {
 
 pub fn clearContext() void {
     active_context = null;
+}
+
+/// Unconstrained native libraries are not confined by individual fs/net/run
+/// allow-lists. Only an explicitly attested, fully unconfined host may open
+/// one or resolve its symbols. This is not a new guest ABI or policy field.
+pub fn allowsNativeCode() bool {
+    const context = active_context orelse return false;
+    if (!context.trusted_native) return false;
+    inline for (.{ Category.net, .fs, .env, .run, .time, .random }) |category| {
+        if (context.policy.categoryPolicyConst(category).mode != .allow) return false;
+    }
+    return true;
 }
 
 pub fn installAuditSink(sink: ?*const fn (line: []const u8) void) void {
@@ -482,7 +494,7 @@ fn emitAudit(allocator: std.mem.Allocator, context: *const PolicyContext, resour
 /// Emits audit events for denials, audited allows, unhandled asks,
 /// and token consumption; plain policy allows stay silent.
 pub fn gate(allocator: std.mem.Allocator, resource: Resource, now_ns: i64) bool {
-    const context = active_context orelse return true;
+    const context = active_context orelse return false;
     const base = decide(&context.policy, resource);
     switch (base) {
         .allow => return true,
@@ -876,10 +888,39 @@ fn captureAuditLine(line: []const u8) void {
     captured_audit.append(captured_allocator.dupe(u8, line) catch return) catch {};
 }
 
-test "policy gate: no context installed allows everything" {
+test "policy gate: missing context grants no category" {
     clearContext();
+    defer clearContext();
     installAuditSink(null);
-    try std.testing.expect(gate(std.testing.allocator, .{ .env = "ANYTHING" }, 0));
+    const ops = [_]Resource{
+        .{ .net = .{ .host = "127.0.0.1", .port = 1234 } },
+        .{ .fs = .{ .path = "fixture.txt", .write = false } },
+        .{ .env = "LANG" }, .{ .run = "fixture" }, .time, .random,
+    };
+    for (ops) |op| try std.testing.expect(!gate(std.testing.allocator, op, 0));
+    try std.testing.expect(!allowsNativeCode());
+}
+
+test "policy gate: native code needs explicit host authority and it does not flow to a child" {
+    const allocator = std.testing.allocator;
+    const policy = try parsePolicyJson(allocator,
+        \\{"permissions":{"net":{"mode":"allow"},"fs":{"mode":"allow"},"env":{"mode":"allow"},"run":{"mode":"allow"},"time":{"mode":"allow"},"random":{"mode":"allow"}}}
+    );
+    var parent = PolicyContext.init(allocator, 10, policy);
+    defer parent.deinit(allocator);
+    installContext(&parent);
+    defer clearContext();
+    try std.testing.expect(!allowsNativeCode());
+    parent.trusted_native = true;
+    try std.testing.expect(allowsNativeCode());
+    var child = try parent.deriveChild(allocator, 11, try parent.policy.clone(allocator));
+    defer child.deinit(allocator);
+    try std.testing.expect(!child.trusted_native);
+    installContext(&child);
+    try std.testing.expect(!allowsNativeCode());
+    child.trusted_native = true;
+    child.policy.net.mode = .deny;
+    try std.testing.expect(!allowsNativeCode());
 }
 
 test "policy gate: denial is audited, token allows exactly once, base allow keeps token" {

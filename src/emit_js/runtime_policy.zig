@@ -5,7 +5,7 @@ pub const policy_runtime_js =
     \\// Same policy JSON, same SA_POLICY_* env vars, same audit JSONL shape
     \\// and decision semantics as the native runtime. Lazily initialized on
     \\// first gated call; with no policy configured the backend stays in
-    \\// legacy mode (everything allowed), exactly like the native default.
+    \\// an uninitialized state; gated operations deny, as on native.
     \\const __sa_policy = (() => {
     \\  let state = null;
     \\  const CATS = ['net', 'fs', 'env', 'run', 'time', 'random'];
@@ -83,6 +83,7 @@ pub const policy_runtime_js =
     \\  function init() {
     \\    if (state !== null) return state;
     \\    if (env('SA_POLICY_ALLOW_ALL') === '1') {
+    \\      if (env('SA_POLICY_JSON') !== null || env('SA_POLICY_FILE') !== null) fail('explicit trusted mode conflicts with a supplied policy', 2);
     \\      const allowAll = { audit_sink: null };
     \\      for (const c of CATS) allowAll[c] = { mode: 'allow', allow: [], read: [], write: [] };
     \\      state = { policy: allowAll, auditPath: auditPathOf(null) };
@@ -176,7 +177,7 @@ pub const policy_runtime_js =
     \\  }
     \\  function check(category, resource) {
     \\    const st = init();
-    \\    if (st.policy === null) return true;
+    \\    if (st.policy === null) return false;
     \\    const d = decide(category, resource);
     \\    if (d === 'allow') return true;
     \\    if (d === 'allow_audit') { audit(category, resourceKey(category, resource), 'allow', 'policy-audit'); return true; }

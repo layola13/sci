@@ -20,7 +20,7 @@ extern "C" {
 #define SA_STD_ERR_NET 7
 #define SA_STD_ERR_UNSUPPORTED 8
 #define SA_STD_ERR_TRUNCATED 9
-/* 10 is SA_STD_ERR_PERMISSION_DENIED (runtime policy; Zig-side define). */
+#define SA_STD_ERR_PERMISSION_DENIED 10 /* runtime authorization denied */
 #define SA_STD_ERR_ALREADY_EXISTS 11
 /* 12 is the PostgreSQL server-error status: the server answered an
  * ErrorResponse; see sa_pg_last_sqlstate / sa_pg_last_error. */

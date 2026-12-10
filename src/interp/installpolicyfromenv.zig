@@ -106,6 +106,13 @@ fn mintEnvTokens(allocator: std.mem.Allocator, stderr: anytype) !void {
 
 pub fn installPolicyFromEnv(allocator: std.mem.Allocator, stderr: anytype) !void {
     if (policyEnvFlag(allocator, "SA_POLICY_ALLOW_ALL")) {
+        for ([_][]const u8{ "SA_POLICY_JSON", "SA_POLICY_FILE" }) |name| {
+            if (policyEnvOwned(allocator, name)) |value| {
+                allocator.free(value);
+                stderr.writeAll("[sa-policy] explicit trusted mode conflicts with a supplied policy\n") catch {};
+                return error.InvalidPolicy;
+            }
+        }
         try installParsedPolicy(allocator, stderr, "{\"permissions\":{\"net\":{\"mode\":\"allow\"},\"fs\":{\"mode\":\"allow\"},\"env\":{\"mode\":\"allow\"},\"run\":{\"mode\":\"allow\"},\"time\":{\"mode\":\"allow\"},\"random\":{\"mode\":\"allow\"}}}");
         stderr.writeAll("[sa-policy] allow-all policy engaged via SA_POLICY_ALLOW_ALL (audit trace)\n") catch {};
         if (run_audit_path != null) {
@@ -153,7 +160,6 @@ pub fn installPolicyFromEnv(allocator: std.mem.Allocator, stderr: anytype) !void
 }
 
 pub fn policyGateAllows(allocator: std.mem.Allocator, resource: sa_policy.Resource) bool {
-    if (sa_policy.active_context == null) return true;
     const now_ns: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
     return sa_policy.gate(allocator, resource, now_ns);
 }
