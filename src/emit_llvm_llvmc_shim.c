@@ -2499,10 +2499,10 @@ if (reg_store(e, regs, reg_count, in->dst, LLVMBuildCall2(e->builder, LLVMGlobal
     LLVMSetCurrentDebugLocation2(e->builder, NULL);
     if (!current_has_terminator(e)) {
         if (f->return_fallible) {
-            LLVMValueRef zero = LLVMConstInt(type_of(e, f->ret_ty), 0, 0);
+            LLVMValueRef zero = default_value_of(e, f->ret_ty);
             LLVMBuildRet(e->builder, build_fallible_ok(e, f->ret_ty, zero, f->ret_ty));
         } else if (f->ret_ty == SA_T_VOID) LLVMBuildRetVoid(e->builder);
-        else LLVMBuildRet(e->builder, LLVMConstInt(type_of(e, f->ret_ty), 0, 0));
+        else LLVMBuildRet(e->builder, default_value_of(e, f->ret_ty));
     }
     free(regs);
     free(labels);
