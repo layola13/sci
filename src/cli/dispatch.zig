@@ -592,9 +592,14 @@ pub fn executeWithWritersAndOptionsImpl(
             var out_path: ?[]const u8 = null;
             var lib_mode = false;
             var asm_driver: ?build_asm_link.AsmDriver = null;
+            var hosted_module = false;
             var i: usize = 2;
             while (i < args.len) : (i += 1) {
                 if (try consumeCompileOption(args[i], args, &i, &compile_options)) continue;
+                if (std.mem.eql(u8, args[i], "--asm-hosted-module")) {
+                    hosted_module = true;
+                    continue;
+                }
                 if (std.mem.startsWith(u8, args[i], "--asm-driver=")) {
                     // Unknown values must fail loudly — no silent fallback to
                     // the system toolchain.
@@ -629,7 +634,7 @@ pub fn executeWithWritersAndOptionsImpl(
             const owned_out = if (out_path) |p| p else try deriveOutputPath(allocator, final_source_path, if (asm_driver != null) ".exe" else ".s");
             defer if (out_path == null) allocator.free(owned_out);
             configureCompileDiagnostics(&compile_options, json_mode);
-            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, asm_driver, compile_options.asm_opt, compile_options.asm_retpoline, compile_options.asm_cet_endbr64, stderr, if (json_mode) .json else .human);
+            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, hosted_module, asm_driver, compile_options.asm_opt, compile_options.asm_retpoline, compile_options.asm_cet_endbr64, stderr, if (json_mode) .json else .human);
         },
         .bc2sa => {
             if (args.len < 3) return error.MissingSourcePath;

@@ -8,6 +8,9 @@ libraries used by the native SA runtime (including ICU on Linux) are required.
     zig build sa-std-static asm-std-archive
     sa build-asm path/to/app.sa --asm-driver=hosted -o app
 
+Compile additional hand-linked SA modules with `--lib --asm-hosted-module`:
+freestanding and hosted modules use different allocation ABIs and must not be
+mixed. The standard-library preparation step builds the right pair automatically.
 The C runtime supplies process startup. A single native SA runtime supplies
 host services and owns their handles. The SA std modules are assembled with
 the SA compiler into a separate archive, containing no freestanding substitute

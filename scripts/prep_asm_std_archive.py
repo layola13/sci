@@ -35,6 +35,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -91,8 +92,17 @@ def build_into(root, exp, sa, out, work, env, args):
             raise SystemExit("compile %s: %s" % (c, p.stderr.decode()[:500]))
         libs.append(o)
 
-    first_module = len(libs)
+    hosted_libs = []
     files = sorted((root / "sa_std").rglob("*.sa"))
+
+    # The textual asm emitter does not flatten @import layout declarations.
+    # Use the checked-in standard library's numeric size definitions for
+    # its own hosted module objects, never a guessed width. Local #def wins.
+    sizes = {}
+    for header in sorted((root / "sa_std").rglob("*.sal")):
+        for name, value in re.findall(r"^\s*#def\s+(\w+_SIZE)\s*=\s*(\d+)\b",
+                                      header.read_text(), re.MULTILINE):
+            sizes.setdefault(name, set()).add(int(value))
 
     def build_one(f):
         stem = str(f.relative_to(root)).replace("/", "__")[:-3]
@@ -108,13 +118,37 @@ def build_into(root, exp, sa, out, work, env, args):
         if a.returncode != 0:
             return (f, "as rc=%d: %s" % (a.returncode,
                                          a.stderr.decode()[:200]))
-        return (f, o_out)
+        # A hosted module must use the same allocator as its executable.
+        # Mixing a freestanding bump pointer with native free/realloc is invalid.
+        hs, ho = work / ("host_" + stem + ".s"), work / ("host_" + stem + ".o")
+        text = f.read_text()
+        local = set(re.findall(r"^\s*#def\s+(\w+_SIZE)\s*=", text, re.MULTILINE))
+        used = set(re.findall(r"\b(?:stack_)?alloc\s+(\w+_SIZE)\b", text))
+        prelude = []
+        for name in sorted((used - local) & sizes.keys()):
+            if len(sizes[name]) != 1:
+                raise ValueError("conflicting std layout size " + name)
+            prelude.append("#def %s = %d" % (name, next(iter(sizes[name]))))
+        if prelude:
+            source = work / ("host_" + stem + ".sa")
+            source.write_text("\n".join(prelude) + "\n" + text)
+        else:
+            source = f
+        e = run([str(sa), "build-asm", str(source), "--lib", "--asm-hosted-module",
+                 "-o", str(hs)], env, root)
+        if e.returncode != 0:
+            raise RuntimeError("hosted emit %s: %s" % (f, e.stderr.decode()[:400]))
+        a = run([args.as_bin, "--64", "-o", str(ho), str(hs)], env, root)
+        if a.returncode != 0:
+            raise RuntimeError("hosted assemble %s: %s" % (f, a.stderr.decode()[:400]))
+        return (f, (o_out, ho))
 
     skipped = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
         for f, res in ex.map(build_one, files):
-            if isinstance(res, Path):
-                libs.append(res)
+            if isinstance(res, tuple):
+                libs.append(res[0])
+                hosted_libs.append(res[1])
             else:
                 skipped.append((f, res))
     tmp_arc = work / "libsa_std_asm.a"
@@ -127,7 +161,7 @@ def build_into(root, exp, sa, out, work, env, args):
     # into that link: similarly named handles are not interchangeable.
     hosted = work / "libsa_std_asm_modules.a"
     hr = run([args.ar, "rcs", str(hosted)] +
-             [str(p) for p in libs[first_module:]], env, root)
+             [str(p) for p in hosted_libs], env, root)
     if hr.returncode != 0:
         raise SystemExit("module archive failed: " + hr.stderr.decode()[:500])
     os.replace(hosted, out / hosted.name)
