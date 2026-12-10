@@ -2143,9 +2143,24 @@ fn recordWidth(func: *Func, line: []const u8) !void {
     const dest = firstWord(std.mem.trim(u8, line[0..eq], " \t"));
     if (dest.len == 0 or !isIdentChar(dest[0])) return;
     const rhs = std.mem.trim(u8, line[eq + 1 ..], " \t");
-    const as_idx = std.mem.indexOf(u8, rhs, " as ") orelse return;
-    const width = firstWord(std.mem.trim(u8, rhs[as_idx + 4 ..], " \t"));
-    if (width.len != 0) try func.var_width.put(dest, width);
+    if (std.mem.indexOf(u8, rhs, " as ")) |as_idx| {
+        const width = firstWord(std.mem.trim(u8, rhs[as_idx + 4 ..], " \t"));
+        if (width.len != 0) try func.var_width.put(dest, width);
+        return;
+    }
+    if (isOp(firstWord(rhs), &.{ "fadd", "fsub", "fmul", "fdiv", "fneg", "uitofp", "sitofp", "fpext" })) {
+        try func.var_width.put(dest, "f64");
+        return;
+    }
+    if (std.mem.indexOfAny(u8, rhs, " \t") == null) {
+        switch (parseOperand(rhs)) {
+            .float => try func.var_width.put(dest, "f64"),
+            .variable => |src| {
+                if (func.var_width.get(src)) |width| try func.var_width.put(dest, width);
+            },
+            else => {},
+        }
+    }
 }
 
 fn operandWidth(func: *Func, text: []const u8) []const u8 {
@@ -2264,8 +2279,46 @@ fn emitUnaryKind(writer: *std.Io.Writer, func: *Func, dest: []const u8, kind: []
     try storeRegToVar(writer, func, dest, "rax", true);
 }
 
-fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: []const u8) !void {
-    try evalOperand(writer, func, parseOperand(value_text), "rax");
+fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: []const u8) !bool {
+    const op = parseOperand(value_text);
+    const from = if (op == .float) "f64" else operandWidth(func, value_text);
+    const to_f64 = std.mem.eql(u8, size, "f64");
+    const from_f64 = std.mem.eql(u8, from, "f64");
+    const int_dest = isOp(size, &.{ "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64" });
+    const int_src = isOp(from, &.{ "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "i1" });
+    try evalOperand(writer, func, op, "rax");
+    if (to_f64 and int_src) {
+        if (std.mem.eql(u8, from, "u64")) {
+            // Fold the low bit into the half before conversion, so rounding
+            // is done once even above the signed integer range.
+            const label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_cast_u64_{d}", .{ func.name, func.ui_seq });
+            func.ui_seq += 1;
+            try writer.writeAll("    testq %rax, %rax\n");
+            try encoder.line(writer, "    jns {s}_small", .{label});
+            try writer.writeAll("    movq %rax, %rcx\n    andq $1, %rax\n    shrq $1, %rcx\n    orq %rax, %rcx\n    cvtsi2sdq %rcx, %xmm0\n    addsd %xmm0, %xmm0\n");
+            try encoder.line(writer, "    jmp {s}_done", .{label});
+            try encoder.line(writer, "{s}_small:", .{label});
+            try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+            try encoder.line(writer, "{s}_done:", .{label});
+        } else try writer.writeAll("    cvtsi2sdq %rax, %xmm0\n");
+        try writer.writeAll("    movq %xmm0, %rax\n");
+        return true;
+    }
+    if (from_f64 and int_dest) {
+        try writer.writeAll("    movq %rax, %xmm0\n");
+        if (std.mem.eql(u8, size, "u64")) {
+            const label = try std.fmt.allocPrint(func.var_offsets.allocator, "{s}_cast_f64_{d}", .{ func.name, func.ui_seq });
+            func.ui_seq += 1;
+            try writer.writeAll("    movabsq $4890909195324358656, %rcx\n    movq %rcx, %xmm1\n    ucomisd %xmm1, %xmm0\n");
+            try encoder.line(writer, "    jb {s}_small", .{label});
+            try writer.writeAll("    subsd %xmm1, %xmm0\n    cvttsd2siq %xmm0, %rax\n    btsq $63, %rax\n");
+            try encoder.line(writer, "    jmp {s}_done", .{label});
+            try encoder.line(writer, "{s}_small:", .{label});
+            try writer.writeAll("    cvttsd2siq %xmm0, %rax\n");
+            try encoder.line(writer, "{s}_done:", .{label});
+        } else try writer.writeAll("    cvttsd2siq %xmm0, %rax\n");
+    }
+
     if (std.mem.eql(u8, size, "i8"))
         try writer.writeAll("    movsbq %al, %rax\n")
     else if (std.mem.eql(u8, size, "u8"))
@@ -2278,6 +2331,7 @@ fn emitCast(writer: *std.Io.Writer, func: *Func, value_text: []const u8, size: [
         try writer.writeAll("    movslq %eax, %rax\n")
     else if (std.mem.eql(u8, size, "u32"))
         try writer.writeAll("    movl %eax, %eax\n");
+    return from_f64 and int_dest;
 }
 
 /// Narrow signed loads sign-extend into the SA i64 register shape; narrow
@@ -5067,10 +5121,10 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             if (std.mem.indexOf(u8, rhs, " as ")) |as_idx| {
                 const value_text = std.mem.trim(u8, rhs[0..as_idx], " \t");
                 const size = std.mem.trim(u8, rhs[as_idx + 4 ..], " \t");
-                try emitCast(writer, func, value_text, size);
+                const float_conversion = try emitCast(writer, func, value_text, size);
                 invalidateVar(func, dest);
                 var is_const = false;
-                if (opt_config.const_fold and !func.pinned_vars.contains(dest)) {
+                if (!float_conversion and opt_config.const_fold and !func.pinned_vars.contains(dest)) {
                     if (resolveImm(func, value_text)) |cv| {
                         if (castConstVal(cv, size)) |casted| {
                             try func.const_vals.put(dest, casted);

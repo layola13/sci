@@ -1,0 +1,25 @@
+// Typed casts must convert numeric values, not reinterpret their bit patterns.
+@main() -> i32:
+L_ENTRY:
+    h = stack_alloc 8
+    store h+0, 2.5 as f64
+    v = load h+0 as f64
+    n = v as u64
+    restored = n as f64
+    fraction = fsub v, restored
+    scaled = fmul fraction, 10.0
+    digit = scaled as u64
+    signed = -2.5 as i64
+    upper = 9223372036854775808.0 as u64
+    a = eq n, 2
+    b = eq digit, 5
+    c = eq signed, -2
+    d = eq upper, -9223372036854775808
+    ab = and a, b
+    cd = and c, d
+    ok = and ab, cd
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 0
+L_FAIL:
+    return 1
