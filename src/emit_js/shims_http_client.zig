@@ -305,6 +305,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\function sa_http_client_req_send(req, out_resp) {
             \\  const r = globalThis.__sa_http_req[__sa_addr(req)];
             \\  if (!r) return 1;
+            \\  if (!__sa_policy_net_url(r.url, 'connect')) return 10;
             \\  const h = __sa_alloc(8);
             \\  globalThis.__sa_http_resp[__sa_addr(h)] = { status: 200, body: r.body.slice() };
             \\  __sa_store_ptr(out_resp, h);
@@ -326,6 +327,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  globalThis.__sa_http_sse = (globalThis.__sa_http_sse || {});
             \\  const r = globalThis.__sa_http_req[__sa_addr(req)];
             \\  if (!r) return 2;
+            \\  if (!__sa_policy_net_url(r.url, 'connect')) return 10;
             \\  const h = __sa_alloc(8);
             \\  globalThis.__sa_http_op[__sa_addr(h)] = { resp: { status: 200, body: r.body.slice(), headers: Object.assign({}, r.headers) }, taken: false };
             \\  __sa_store_ptr(out_op, h);
@@ -348,6 +350,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const r = globalThis.__sa_http_req[__sa_addr(req)];
             \\  if (!r) return 5;
             \\  if (r.max && r.body.length > r.max) return 4;
+            \\  if (!__sa_policy_net_url(r.url, 'connect')) return 10;
             \\  const resp = { status: 200, body: r.body.slice(), headers: Object.assign({}, r.headers) };
             \\  const h = __sa_alloc(8);
             \\  globalThis.__sa_http_op[__sa_addr(h)] = { resp: resp, taken: false, v2: true };
@@ -371,6 +374,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const r = globalThis.__sa_http_req[__sa_addr(req)];
             \\  if (!r) return 5;
             \\  if (r.max && r.body.length > r.max) return 4;
+            \\  if (!__sa_policy_net_url(r.url, 'connect')) return 10;
             \\  const resp = { status: 200, body: r.body.slice(), headers: Object.assign({}, r.headers) };
             \\  const h = __sa_alloc(8);
             \\  globalThis.__sa_http_resp[__sa_addr(h)] = resp;
@@ -474,6 +478,8 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
     if (std.mem.eql(u8, name, "sa_http_client_req_websocket_connect_v2")) {
         try writer.writeAll(
             \\function sa_http_client_req_websocket_connect_v2(req, timeout_ms, out_ws) {
+            \\  const __r = (globalThis.__sa_http_req || {})[__sa_addr(req)];
+            \\  if (!__sa_policy_net_url(__r ? __r.url : '', 'connect')) return 10;
             \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
             \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
             \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});

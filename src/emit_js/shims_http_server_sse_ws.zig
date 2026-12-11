@@ -67,6 +67,8 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
     if (std.mem.eql(u8, name, "sa_http_client_sse_post")) {
         try writer.writeAll(
             \\function sa_http_client_sse_post(url, url_len, body, body_len, key, key_len, out_handle) {
+            \\  const __u = new globalThis.TextDecoder().decode(__sa_u8.slice(__sa_addr(url), __sa_addr(url) + __sa_num(url_len)));
+            \\  if (!__sa_policy_net_url(__u, 'connect')) return 10;
             \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
             \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
             \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});
@@ -127,6 +129,8 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
     if (std.mem.eql(u8, name, "sa_http_client_sse_turn")) {
         try writer.writeAll(
             \\function sa_http_client_sse_turn(url, url_len, body, body_len, key, key_len, api_mode, out_text, out_text_len, out_calls, out_calls_len) {
+            \\  const __u = new globalThis.TextDecoder().decode(__sa_u8.slice(__sa_addr(url), __sa_addr(url) + __sa_num(url_len)));
+            \\  if (!__sa_policy_net_url(__u, 'connect')) return 10;
             \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
             \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
             \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});
@@ -156,6 +160,8 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
     if (std.mem.eql(u8, name, "sa_http_client_websocket_connect")) {
         try writer.writeAll(
             \\function sa_http_client_websocket_connect(client, url, url_len, out_ws) {
+            \\  const __u = new globalThis.TextDecoder().decode(__sa_u8.slice(__sa_addr(url), __sa_addr(url) + __sa_num(url_len)));
+            \\  if (!__sa_policy_net_url(__u, 'connect')) return 10;
             \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
             \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
             \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});
@@ -194,6 +200,8 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
     if (std.mem.eql(u8, name, "sa_http_client_websocket_connect_v2")) {
         try writer.writeAll(
             \\function sa_http_client_websocket_connect_v2(client, url, url_len, timeout_ms, out_ws) {
+            \\  const __u = new globalThis.TextDecoder().decode(__sa_u8.slice(__sa_addr(url), __sa_addr(url) + __sa_num(url_len)));
+            \\  if (!__sa_policy_net_url(__u, 'connect')) return 10;
             \\  globalThis.__sa_http_c = (globalThis.__sa_http_c || {});
             \\  globalThis.__sa_http_req = (globalThis.__sa_http_req || {});
             \\  globalThis.__sa_http_resp = (globalThis.__sa_http_resp || {});
@@ -347,7 +355,9 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const s = globalThis.__sa_https[__sa_addr(server)];
             \\  if (!s) return 1;
             \\  const a = __sa_addr(host), n = __sa_num(host_len);
-            \\  s.host = new globalThis.TextDecoder().decode(__sa_u8.slice(a, a + n));
+            \\  const __h = new globalThis.TextDecoder().decode(__sa_u8.slice(a, a + n));
+            \\  if (!__sa_policy_net(__h, __sa_num(port), 'listen')) return 10;
+            \\  s.host = __h;
             \\  s.port = __sa_num(port);
             \\  return 0;
             \\}

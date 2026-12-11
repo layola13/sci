@@ -43,6 +43,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  if (!e || e.kind !== "udp") return 2;
             \\  const payload = __sa_mem_bytes(buf, len);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("udp_send", { id: e.bridgeId, dest: { host: h, port: __sa_num(port) } }, payload, false);
             \\  if (r.status !== 0) return r.status;
             \\  __sa_store_i64(out_written, BigInt(r.json.written || 0));
@@ -519,6 +520,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const J = globalThis.__sa_jsnet;
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.tlsConnectFull(h, __sa_num(port), null, null);
             \\  if (r.status !== 0) return r.status;
             \\  __sa_store_i64(out_handle, BigInt(r.saHandle));
@@ -539,6 +541,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\    cfg = J.tlsCfgGet(__sa_num(config));
             \\    if (!cfg) return -22;
             \\  }
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.tlsConnectFull(h, __sa_num(port), cfg, null);
             \\  if (r.status !== 0) return r.status;
             \\  __sa_store_i64(out_handle, BigInt(r.saHandle));

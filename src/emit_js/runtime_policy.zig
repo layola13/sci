@@ -191,6 +191,19 @@ pub const policy_runtime_js =
     \\})();
     \\function __sa_policy_fs(path, write) { return __sa_policy.check('fs', { kind: 'fs', path: path, write: write }); }
     \\function __sa_policy_net(host, port, direction) { return __sa_policy.check('net', { kind: 'net', host: host, port: port, direction: direction === 'listen' ? 'listen' : 'connect' }); }
+    \\function __sa_policy_net_url(url, direction) {
+    \\  // URL-form net acquisition (http/ws/sse establishment): gate on the
+    \\  // URL host and explicit-or-scheme-default port, before any DNS or
+    \\  // socket work. An unparseable URL yields host '' port 0, which only
+    \\  // an allow-mode policy passes (fail-closed under allow-list/deny).
+    \\  let host = '', port = 0;
+    \\  try {
+    \\    const u = new URL(String(url));
+    \\    host = u.hostname.replace(/^\[|\]$/g, '');
+    \\    port = u.port ? Number(u.port) : ((u.protocol === 'https:' || u.protocol === 'wss:') ? 443 : 80);
+    \\  } catch (e) {}
+    \\  return __sa_policy_net(host, port, direction);
+    \\}
     \\function __sa_policy_unit(category) { return __sa_policy.check(category, { kind: 'unit' }); }
     \\
 ;

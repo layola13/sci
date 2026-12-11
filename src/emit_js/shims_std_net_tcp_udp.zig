@@ -10,6 +10,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  __sa_store_i64(out_len, 0n);
             \\  const a = J.netGet(__sa_num(addr));
             \\  if (!a || a.kind !== "addr") return 2;
+            \\  if (!__sa_policy_net(a.host, a.port, 'connect')) return 10;
             \\  const r = J.bridgeCall("reverse", { host: a.host }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const name = J.bFromStr(r.json.name);
@@ -226,6 +227,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const J = globalThis.__sa_jsnet;
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("tcp_connect", { host: h, port: __sa_num(port), timeoutMs: 0 }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const e = { kind: "tcp", bridgeId: r.json.id, localHost: r.json.local.host, localPort: r.json.local.port,
@@ -244,6 +246,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const J = globalThis.__sa_jsnet;
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("tcp_connect", { host: h, port: __sa_num(port), timeoutMs: __sa_num(timeout_ns) / 1000000 }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const e = { kind: "tcp", bridgeId: r.json.id, localHost: r.json.local.host, localPort: r.json.local.port,
@@ -263,6 +266,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  __sa_store_i64(out_handle, 0n);
             \\  const a = J.netGet(__sa_num(addr));
             \\  if (!a || a.kind !== "addr") return 2;
+            \\  if (!__sa_policy_net(a.host, a.port, 'connect')) return 10;
             \\  const r = J.bridgeCall("tcp_connect", { host: a.host, port: a.port, timeoutMs: __sa_num(timeout_ns) / 1000000 }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const e = { kind: "tcp", bridgeId: r.json.id, localHost: r.json.local.host, localPort: r.json.local.port,
@@ -283,6 +287,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  // address family selection itself (autoSelectFamily).
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("tcp_connect", { host: h, port: __sa_num(port), timeoutMs: __sa_num(timeout_ns) / 1000000 }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const e = { kind: "tcp", bridgeId: r.json.id, localHost: r.json.local.host, localPort: r.json.local.port,
@@ -426,6 +431,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  }
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("resolve", { host: h }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  if (!r.json.addrs || r.json.addrs.length === 0) return 7;
@@ -446,6 +452,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  }
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("resolve", { host: h }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const addrs = (r.json.addrs || []).map((a) => addrFromWorker(a, __sa_num(port)));
@@ -462,6 +469,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const J = globalThis.__sa_jsnet;
             \\  __sa_store_i64(out_handle, 0n);
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'listen')) return 10;
             \\  const r = J.bridgeCall("udp_bind", { host: h, port: __sa_num(port) }, null, false);
             \\  if (r.status !== 0) return r.status;
             \\  const e = { kind: "udp", bridgeId: r.json.id, localHost: r.json.host, localPort: r.json.port,
@@ -497,6 +505,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const e = J.netGet(__sa_num(socket));
             \\  if (!e || e.kind !== "udp") return 2;
             \\  const h = J.bToStr(__sa_mem_bytes(host, host_len));
+            \\  if (!__sa_policy_net(h, __sa_num(port), 'connect')) return 10;
             \\  const r = J.bridgeCall("udp_connect", { id: e.bridgeId, host: h, port: __sa_num(port) }, null, false);
             \\  return r.status;
             \\}
@@ -511,6 +520,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const e = J.netGet(__sa_num(socket));
             \\  const a = J.netGet(__sa_num(addr));
             \\  if (!e || e.kind !== "udp" || !a || a.kind !== "addr") return 2;
+            \\  if (!__sa_policy_net(a.host, a.port, 'connect')) return 10;
             \\  const r = J.bridgeCall("udp_connect", { id: e.bridgeId, host: a.host, port: a.port }, null, false);
             \\  return r.status;
             \\}
