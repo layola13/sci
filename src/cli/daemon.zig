@@ -41,7 +41,10 @@ pub fn handleDaemonConnection(allocator: std.mem.Allocator, stream: std.Io.net.S
     // '\n' as soon as it is in hand. (Muse 46653.)
     while (true) {
         var bufs: [1][]u8 = .{read_buf[0..]};
-        const n = stream.read(sio.io(), &bufs) catch return;
+        // The 0.17 read result is a named struct; readWithControl with an
+        // empty control buffer still performs one socket read.
+        const received = stream.readWithControl(sio.io(), &bufs, &.{}) catch return;
+        const n = received.data_len;
         if (n == 0) return; // EOF: client closed without a newline
         if (request_buf.items.len > daemon_client.MAX_REQUEST_BYTES - n) {
             daemonWrite(stream, "{\"status\":\"error\",\"message\":\"request too large\"}\n");
