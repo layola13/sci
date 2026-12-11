@@ -23,6 +23,8 @@ pub const Options = struct {
     /// Module-level ABI selection, not an optimizer pass. Hosted modules
     /// share the native allocator with Vec growth and host runtime releases.
     hosted_heap: bool = false,
+    /// Opt-in local scalar CFG pilot; off in every existing mode.
+    loop_frame_homes: bool = false,
     enabled: bool = false,
     /// mov r,r / adjacent duplicate literal-or-register loads.
     redundant_mov: bool = true,

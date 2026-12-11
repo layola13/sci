@@ -561,10 +561,15 @@ pub fn executeBuildAsm(
     asm_opt: emit_options.AsmOptMode,
     asm_retpoline: emit_options.AsmSecurityFlag,
     asm_cet: emit_options.AsmSecurityFlag,
+    asm_loop_homes: bool,
     stderr: anytype,
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
     _ = diagnostics_mode;
+    if (asm_loop_homes and (asm_opt != .roundtrip or (!hosted_module and asm_driver != .hosted))) {
+        try stderr.writeAll("error: --asm-loop-homes=on needs a hosted roundtrip build\n");
+        return 1;
+    }
     if (hosted_module and !lib_mode) {
         try stderr.writeAll("error: --asm-hosted-module requires --lib; select --asm-driver=hosted to link a program\n");
         return 1;
@@ -633,6 +638,7 @@ pub fn executeBuildAsm(
         .emitter_roundtrip = asm_opt != .off,
         .retpoline = asm_retpoline.enabled(),
         .cet_endbr64 = asm_cet.enabled(),
+        .loop_frame_homes = asm_loop_homes,
     }) catch |err| {
         try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
         return 1;

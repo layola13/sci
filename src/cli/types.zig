@@ -127,6 +127,7 @@ pub const CompileOptions = struct {
     /// the option parser before any emission happens.
     asm_retpoline: AsmSecurityFlag = .off,
     asm_cet_endbr64: AsmSecurityFlag = .off,
+    asm_loop_homes: bool = false,
 };
 
 pub const WasmTarget = struct {

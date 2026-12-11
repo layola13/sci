@@ -149,6 +149,15 @@ fn parseAsmOptValue(text: []const u8) !AsmOptMode {
 /// space-separated forms. A missing or unknown value is an error, never a
 /// silent fallback to off. Both flags are off unless explicitly enabled.
 pub fn consumeAsmSecurityOption(arg: []const u8, args: []const []const u8, index: *usize, options: *CompileOptions) !bool {
+    if (std.mem.eql(u8, arg, "--asm-loop-homes") or std.mem.startsWith(u8, arg, "--asm-loop-homes=")) {
+        const value = if (std.mem.eql(u8, arg, "--asm-loop-homes")) blk: {
+            if (index.* + 1 >= args.len) return error.MissingAsmLoopHomesValue;
+            index.* += 1;
+            break :blk args[index.*];
+        } else arg["--asm-loop-homes=".len..];
+        options.asm_loop_homes = (AsmSecurityFlag.parse(value) orelse return error.InvalidAsmLoopHomesValue).enabled();
+        return true;
+    }
     const specs = [_]struct {
         prefix: []const u8,
         bare: []const u8,

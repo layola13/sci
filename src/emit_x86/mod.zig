@@ -3,6 +3,7 @@ const encoder = @import("encoder.zig");
 const peephole = @import("peephole.zig");
 const rotate_idiom = @import("rotate_idiom.zig");
 const fresh_zero = @import("fresh_zero.zig");
+const loop_frame_homes = @import("loop_frame_homes.zig");
 const mir = @import("mir.zig");
 const lsra = @import("lsra.zig");
 const unsigned_div = @import("unsigned_div.zig");
@@ -3436,7 +3437,7 @@ fn emitHeldLine(writer: *std.Io.Writer, line: []const u8, known_mem: *?[]const u
     try writer.writeAll(line);
 }
 
-fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
+fn emitFunction(writer: *std.Io.Writer, func: *Func, leaves: *std.StringHashMap(void)) !void {
     if (!opt_config.emitter_roundtrip) {
         try emitFunctionBody(writer, func);
         return;
@@ -3444,7 +3445,20 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func) !void {
     var aw: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
     defer aw.deinit();
     try emitFunctionBody(&aw.writer, func);
-    try dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
+    if (!opt_config.loop_frame_homes) return dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
+    // Fail closed even when an annotated operation would otherwise look like an ordinary
+    // word move. The subsequent check inspects actual lowered instructions and CFG.
+    for (func.body.items) |raw| {
+        if (std.mem.indexOf(u8, raw, "volatile") != null or std.mem.indexOf(u8, raw, "atomic") != null or
+            std.mem.indexOf(u8, raw, "wipe") != null or std.mem.indexOf(u8, raw, "EXPAND") != null or
+            std.mem.indexOf(u8, raw, "call_indirect") != null or std.mem.indexOf(u8, raw, "fence") != null)
+            return dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
+    }
+    var done: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
+    defer done.deinit();
+    try dropDeadStores(func.var_offsets.allocator, &done.writer, aw.written(), func);
+    const can_select = !func.fallible and func.params.items.len <= 6 and func.dyn_stack.count() == 0 and func.mir != null and func.mir.?.back_edges != 0;
+    try loop_frame_homes.emit(func.var_offsets.allocator, writer, done.written(), func.name, !func.exported and !std.mem.eql(u8, func.name, "main"), can_select, leaves);
 }
 
 /// SEG94: jump condition for a comparison op whose bool feeds a `br`.
@@ -5846,6 +5860,7 @@ pub fn emitSourceWithOpts(
         .const_fold = opts.mir_basic_passes or (opts.enabled and opts.const_fold),
         .emitter_roundtrip = opts.emitter_roundtrip,
         .hosted_heap = opts.hosted_heap,
+        .loop_frame_homes = opts.loop_frame_homes and opts.hosted_heap and opts.emitter_roundtrip and opts.mir_basic_passes and !opts.enabled,
     };
     if (!opts.enabled) {
         try emitSourceInner(allocator, source, writer, emit_start, null);
@@ -6062,9 +6077,11 @@ fn emitSourceInner(allocator: std.mem.Allocator, source: []const u8, writer: *st
         if (func.exported or std.mem.eql(u8, func.name, "main"))
             try writer.print("    .global {s}\n", .{func.name});
     }
+    var proven_leaf_homes = std.StringHashMap(void).init(allocator);
+    defer proven_leaf_homes.deinit();
     for (funcs.items) |*func| {
         if (std.mem.eql(u8, func.name, "sa_print_i64")) continue;
-        try emitFunction(writer, func);
+        try emitFunction(writer, func, &proven_leaf_homes);
     }
     // Bump-heap size: 8 MiB = next power of two above the largest single
     // program demand across all asm corpora (7 MiB, peer_b64nbig.sa).
@@ -8211,7 +8228,6 @@ test "hosted high product preserves its implicit numerator in the cleanup pass" 
     try std.testing.expect(std.mem.indexOf(u8, w.writer.buffered(), "movq %r12, %rax") != null);
     try std.testing.expect(std.mem.indexOf(u8, w.writer.buffered(), "movq %r10, %rax") == null);
 }
-
 
 test "hosted rotate requires complementary logical shifts of the same live 64-bit value" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
