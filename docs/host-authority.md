@@ -270,3 +270,41 @@ still fails on that pre-existing difference. The stage gate explicitly accepts
 a new unheaded export or a lost declared/source symbol fails. Do not publish
 new declarations just to make the symbol counts agree. Other process, signal,
 environment-reading, cache/FFI and language-backend interfaces are not closed.
+
+## Net allow-list direction semantics (net-gate A/B)
+
+Every gated net acquisition carries a direction. Outbound connection
+establishment — `tcp_connect` and its timeout variants, UDP connect,
+and per-packet UDP `send_to` — is the **connect** direction. Inbound
+binding — TCP listen and UDP bind — is the **listen** direction.
+Accepting on a gated listener and reading/writing an established
+connection inherit the gate of the handle they came from.
+
+Allow-list entries must carry the matching direction prefix:
+`connect:host:port` authorizes only outbound acquisitions and
+`listen:host:port` only inbound binds (port may be `*`; the host may
+be an IPv4 CIDR, which matches IPv4-literal targets only, or a
+case-insensitive hostname). A connect grant never authorizes a bind
+and a listen grant never authorizes an outbound connection; binding
+`0.0.0.0` requires a literal `listen:0.0.0.0:port` entry.
+
+**Legacy unprefixed entries (`host:port`) are strictly invalid.** They
+match nothing in either direction; there is no compatibility period.
+Policies written before direction prefixes existed must be re-issued
+with `connect:`/`listen:` entries. The canonical resource key used
+for one-time token binding and audit events likewise gained the
+direction prefix (`connect:host:port` / `listen:host:port`), so
+tokens minted against legacy keys no longer match and must be
+re-minted.
+
+Address-handle forms (`connect_timeout_addr`, `udp_connect_addr`)
+carry no hostname, so they are gated on the literal IP text of the
+address. Hostname entries therefore never match the addr forms;
+policies for addr-form callers must use IP or CIDR entries. This
+asymmetry is deliberate and fail-closed. Gates run before DNS
+resolution and socket creation, so a denied hostname target is never
+resolved; the gate checks the hostname string, and the resolved IP
+is not re-checked (DNS rebinding remains a known residual, as with
+the original `tcp_connect` gate). Raw sockets and multicast
+join/leave have no host:port to check and require the unconfined
+host-interop authority instead of a net grant.
