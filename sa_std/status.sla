@@ -4,9 +4,10 @@
 //
 // Why this file exists, and why it lives at the sa_std root: the
 // names have always existed at the other layers --
-// src/runtime/sa_std.h defines them for C (sa_std.h:13-25) and the
-// Zig runtime implements them (SA_STD_* in src/runtime/sa_std.zig:
-// 566-574, 617-620; src/runtime/sa_std_windows.zig mirrors them) --
+// src/runtime/sa_std.h defines them for C (sa_std.h:13-28) and the
+// Zig runtime re-exports them from src/runtime/sa_std/consts.zig:5-29
+// (via src/runtime/sa_std.zig; src/runtime/sa_std_windows.zig mirrors
+// them from src/runtime/sa_std_windows/w01.zig) --
 // but an SLA consumer importing any .sai saw only the bare i32 and
 // had to hard-code the numbers (converted product code did exactly
 // that, e.g. comparing fs results against a literal 3). No single
@@ -28,9 +29,11 @@
 //   SA_STD_ERR_UNSUPPORTED = 8
 //   SA_STD_ERR_TRUNCATED = 9
 //   SA_STD_ERR_PERMISSION_DENIED = 10 (the 16_policy denial status;
-//   in sa_std.h this one appears only as a comment -- the define
-//   itself is Zig-side, sa_std.zig:618)
+//   defined in sa_std.h:23 and consts.zig:25)
 //   SA_STD_ERR_ALREADY_EXISTS = 11
+//   SA_STD_ERR_PG_SERVER = 12 (the PostgreSQL server-error status:
+//   the server answered an ErrorResponse; see sa_pg_last_sqlstate /
+//   sa_pg_last_error)
 //   SA_STD_ERR_UNKNOWN = 127 (the fallback: an OS/runtime error with
 //   no more specific mapping)
 
@@ -46,4 +49,5 @@ const SA_STD_ERR_UNSUPPORTED: i32 = 8;
 const SA_STD_ERR_TRUNCATED: i32 = 9;
 const SA_STD_ERR_PERMISSION_DENIED: i32 = 10;
 const SA_STD_ERR_ALREADY_EXISTS: i32 = 11;
+const SA_STD_ERR_PG_SERVER: i32 = 12;
 const SA_STD_ERR_UNKNOWN: i32 = 127;
