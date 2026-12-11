@@ -2,6 +2,7 @@ const std = @import("std");
 const sa_std = @import("../sa_std.zig");
 const ProcessOutputStream = @import("../sa_std.zig").ProcessOutputStream;
 const SA_STD_ERR_INVALID_HANDLE = @import("consts.zig").SA_STD_ERR_INVALID_HANDLE;
+const SA_STD_ERR_PERMISSION_DENIED = @import("consts.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_TRUNCATED = @import("consts.zig").SA_STD_ERR_TRUNCATED;
 const SA_STD_ERR_UNSUPPORTED = @import("consts.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("consts.zig").SA_STD_OK;
@@ -18,6 +19,7 @@ const libc = @import("../sa_std.zig").libc;
 const lxMkdirat = @import("../sa_std.zig").lxMkdirat;
 const mutBytes = @import("../sa_std.zig").mutBytes;
 const pathBytes = @import("../sa_std.zig").pathBytes;
+const policyAllows = @import("../sa_std.zig").policyAllows;
 const registerResource = @import("../sa_std.zig").registerResource;
 const sio = @import("../sa_std.zig").sio;
 
@@ -204,6 +206,7 @@ pub fn chownId(value: u32, enabled: u32) std.c.uid_t {
 pub fn chownPath(path_ptr: ?[*]const u8, path_len: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32, nofollow: bool) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     if (comptime is_linux) {
         const path_z = std.posix.toPosixPath(path) catch |err| return finishErr(err);
         const flags: u32 = if (nofollow) std.os.linux.AT.SYMLINK_NOFOLLOW else 0;

@@ -147,6 +147,11 @@ pub export fn sa_std_fs_open_options(path_ptr: ?[*]const u8, path_len: u64, flag
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    // Flags 2/4/8/16 (write/create/truncate/append) mutate the file;
+    // a read-only open (flags == 1) is a read. Same central gate as
+    // sa_std_fs_open_read / sa_std_fs_open_write.
+    const wants_write = (flags & (2 | 4 | 8 | 16)) != 0;
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = wants_write } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = saFsOpenFile(path, flags, create_mode, custom_flags) catch |err| return finishErr(err);
     const handle = registerResource(.{ .file = file }) catch |err| {
         file.close();
@@ -160,6 +165,7 @@ pub export fn sa_std_fs_open_create_excl(path_ptr: ?[*]const u8, path_len: u64, 
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = saFsOpenFile(path, 1 | 2 | 4, 0o666, 128) catch |err| return finishErr(err);
     const handle = registerResource(.{ .file = file }) catch |err| {
         file.close();
