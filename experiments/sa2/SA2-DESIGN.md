@@ -250,7 +250,7 @@ L_SA2_loop_N_end:
 - 每个作用域内：**按声明逆序**释放（后声明的先 `!`）。
 - 路径去重：维护路径局部的 `consumed` 集合。名字若在本路径上已
   - 手写 `!x` 释放，或
-  - 被 `return x` / `transfer c, x` / 裸 `^x` move 走，
+  - 被 `return x` / `transfer c, x` / 裸 `^x` 或调用参数中显式的 `^x` move 走，
   则出口处**不再补** `!x`。
 - 分支合流：`consumed_after = consumed_then ∩ consumed_else`（仅非终止臂参与）；
   无 `else` 时与 false 路径取交集；循环出口按“可能零次迭代”取进入循环前的状态。
@@ -262,7 +262,7 @@ L_SA2_loop_N_end:
 
 - `call @f(p)` 与 `store slot+0, p as ptr` **不转移所有权**（p 仍为 Active，
   缺少 `!p` 会报 `MemoryLeak`），因此**不作为 move**，仍需补/写 `!p`。
-- 真正转移所有权的是 `return p`（函数返回 owned 值）、`transfer c, p`、裸 `^p`。
+- 真正转移所有权的是 `return p`（函数返回 owned 值）、`transfer c, p`、裸 `^p`；调用里的显式 `^p` 也移动该实参，普通 `p` 和借用 `&p` 不移动。在 `p = call @f(^p)` 中旧值移走，返回的新 `p` 仍然存活。
 
 展开器按 SA 实测语义判定；任务书的“按值传出/存进别处”与 SA 实际机制的差异
 作为边界记录在 §8，未自创语义。

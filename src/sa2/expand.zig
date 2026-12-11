@@ -571,6 +571,27 @@ fn transferMoveOperand(t: []const u8) ?[]const u8 {
     return null;
 }
 
+/// A call by value is not a move. An explicit `^name` argument is,
+/// independent of the callee's signature. Track only whole, marked SA
+/// operands: `&name`, literals and a name in an unrelated line are not moves.
+fn consumeCallMoves(a: std.mem.Allocator, state: *EmitState, t: []const u8, dst: ?[]const u8) !void {
+    if (std.mem.indexOfScalar(u8, t, '^') == null) return;
+    const rhs = if (dst != null) trim(t[std.mem.indexOfScalar(u8, t, '=').? + 1 ..]) else t;
+    const space = std.mem.indexOfAny(u8, rhs, " \t") orelse return;
+    const op = rhs[0..space];
+    if (!std.mem.eql(u8, op, "call") and !std.mem.eql(u8, op, "call_indirect")) return;
+    const start = std.mem.indexOfScalarPos(u8, rhs, space, '(') orelse return;
+    const end = std.mem.indexOfScalarPos(u8, rhs, start + 1, ')') orelse return;
+    var args = std.mem.splitScalar(u8, rhs[start + 1 .. end], ',');
+    while (args.next()) |raw| {
+        const arg = trim(raw);
+        if (arg.len < 2 or arg[0] != '^' or !isIdentifier(arg[1..])) continue;
+        // In p = call @f(^p) the old binding moved but the produced p is live.
+        if (dst) |name| if (std.mem.eql(u8, arg[1..], name)) continue;
+        try consumeName(a, state, arg[1..]);
+    }
+}
+
 /// Emit `!<name>` for every declared name of scopes[from_index..down_to_index]
 /// (innermost scope first, reverse declaration order) that has not been
 /// consumed on this path. Marks emitted names consumed.
@@ -6672,7 +6693,8 @@ fn emitNodes(
                 // A `name = ...` assignment declares `name` in the innermost
                 // active scope (first assignment wins; reassignments do not
                 // create a second declaration).
-                if (declName(t)) |name| {
+                const dst = declName(t);
+                if (dst) |name| {
                     const cur = &state.scopes.items[state.scopes.items.len - 1];
                     if (!inNames(cur.decls.items, name)) {
                         try cur.decls.append(allocator, name);
@@ -6687,6 +6709,7 @@ fn emitNodes(
                 if (t.len > 1 and t[0] == '!') try consumeName(allocator, state, trim(t[1..]));
                 // SA ownership moves: `transfer c, v`, bare `^x`.
                 if (transferMoveOperand(t)) |name| try consumeName(allocator, state, name);
+                try consumeCallMoves(allocator, state, t, dst);
 
                 // `return` (and `ret`) is an exit from every active scope.
                 if (isReturnLine(t)) {
@@ -6835,7 +6858,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v20";
+pub const expander_version = "sa2-expand-v21";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -11057,7 +11080,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -11258,7 +11281,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -11444,7 +11467,7 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
 }
 
 // ---- Segment 41: struct methods (C-style) -------------------------------
@@ -11598,7 +11621,7 @@ test "segment41: expansion is deterministic and version is v18" {
         "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
         "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
 }
 
 // ---- Segment 42: trait contracts (checked, zero-footprint) ---------------
@@ -11742,7 +11765,7 @@ test "segment42: a typed receiver in a trait signature is a loud boundary" {
         error.TraitSigSelfTyped);
 }
 
-test "segment42: expansion is deterministic and version is v20" {
+test "segment42: expansion is deterministic and version is v21" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const src =
@@ -11750,7 +11773,7 @@ test "segment42: expansion is deterministic and version is v20" {
         "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
         "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
 }
 
 test "scope exits: ownership and moves start fresh in each function" {
@@ -11771,4 +11794,23 @@ test "scope exits: real SA body headers, not declarations or labels, reset owner
         try std.testing.expect(startsOwnershipBody(header));
     for ([_][]const u8{ "@extern f() -> void:", "@import \"x(y):\"", "@const c: ptr = utf8:x(y):", "L_NEXT:", "@sa:" }) |line|
         try std.testing.expect(!startsOwnershipBody(line));
+}
+
+test "scope exits: explicitly moved call arguments are not released again" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try expandForTest(arena.allocator(),
+        "@main() -> i32:\nL_ENTRY:\n    p = alloc 8\n    q = alloc 8\n    r = alloc 8\n" ++
+        "    v = call @f(^p, &q, r)\n    call_indirect fp(^r, &q)\n    return v\n");
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, text, "    !p\n"));
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, text, "    !r\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, text, "    !q\n"));
+}
+
+test "scope exits: a move-reassign call leaves its new destination live" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try expandForTest(arena.allocator(),
+        "@main() -> i32:\nL_ENTRY:\n    p = alloc 8\n    p = call @replace(^p)\n    return 3\n");
+    try std.testing.expect(std.mem.indexOf(u8, text, "call @replace(^p)\n    !p\n    return 3") != null);
 }
