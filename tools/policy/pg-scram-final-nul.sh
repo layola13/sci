@@ -43,6 +43,14 @@ run_case good 0 1
 run_case bad 7 1
 run_case skip 7 1
 run_case trailing 7 1
+run_case downgrade 7 1
+run_case double-cleartext 7 1
+if grep -q '^CLEARTEXT_PW=0' srv-downgrade.log && grep -q '^SECOND_PW=0' srv-double-cleartext.log; then
+    echo "PASS pg-scram-final-nul no-password-leak"
+else
+    echo "FAIL pg-scram-final-nul password leaked on re-ask"
+    fail=1
+fi
 for kase in nul-user nul-db nul-pass; do
     out=$(./check "$kase" "$port")
     rc=${out##*rc=}

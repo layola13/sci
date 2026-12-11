@@ -23,7 +23,10 @@
 //
 // Error codes: 0 = OK; negative = error (-1 unsupported, -5 I/O,
 // -12 out of memory, -22 invalid argument, -100 certificate verification
-// failure from the wss:// TLS layer). close() consumes the handle.
+// failure from the wss:// TLS layer). Exception: a host-authority gate
+// denial (including via the wss:// TLS layer) returns
+// SA_STD_ERR_PERMISSION_DENIED (+10), a positive code — see
+// docs/errorcode.md §2.4. close() consumes the handle.
 //
 // Message payloads are returned as registered u64 buffer handles, following
 // the same convention as sa_tls_client: read bytes/length with

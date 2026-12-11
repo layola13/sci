@@ -125,7 +125,38 @@ These are not Trap codes. They are ABI-compatible integers returned by `sa_std` 
 | `8` | `SA_STD_ERR_UNSUPPORTED` |
 | `9` | `SA_STD_ERR_TRUNCATED` |
 | `10` | `SA_STD_ERR_PERMISSION_DENIED` |
+| `11` | `SA_STD_ERR_ALREADY_EXISTS` |
+| `12` | `SA_STD_ERR_PG_SERVER` |
 | `127` | `SA_STD_ERR_UNKNOWN` |
+
+`12` is the PostgreSQL server-error status: the server answered an
+`ErrorResponse` (see `sa_pg_last_sqlstate` / `sa_pg_last_error`).
+
+### 2.4 Module-Local Negative Codes
+
+The TLS/WS/DTLS/MySQL/QUIC/HTTP2 modules reuse the sci convention
+"0 = OK, negative = error" with module-local definitions. These codes
+are NOT part of the base family in §2.3: several names collide with
+base-family names at different values, so the two families must not
+be mixed.
+
+| Code | Meaning | Where defined |
+|---|---|---|
+| `-1` | `SA_STD_ERR_UNSUPPORTED` | sa_tls_server, sa_tls_client, sa_tls_shaped, sa_ws_client, sa_dtls, sa_mysql_client, sa_quic |
+| `-5` | `SA_STD_ERR_IO` | same modules as `-1` |
+| `-11` | `SA_STD_ERR_AGAIN` | QUIC only (`src/runtime/sa_quic/q01.zig:13`) |
+| `-12` | `SA_STD_ERR_NO_MEMORY` | sa_tls_server, sa_tls_client, sa_tls_shaped, sa_ws_client, sa_dtls, sa_mysql_client, sa_quic, sa_http2 |
+| `-13` | `SA_STD_ERR_PERMISSION_DENIED` | MySQL only (`src/runtime/sa_mysql_client.zig:70`): host-authority net-gate denial. Same name as the base family's `+10`, different value. |
+| `-22` | `SA_STD_ERR_INVALID_ARGUMENT` | sa_tls_server, sa_tls_client, sa_tls_shaped, sa_ws_client, sa_dtls, sa_mysql_client, sa_quic, sa_http2, sa_thread_local |
+| `-100` | `SA_STD_ERR_TLS_VERIFY` | certificate verification failure (sa_tls_client, sa_tls_shaped, sa_ws_client, sa_tls_server) |
+| `-101` | `SA_MYSQL_ERR_SERVER` | server sent an ERR packet (`sa_mysql_client.zig:72`; also `sa_std/db/core/mysql_client.sai:14-32`) |
+| `-102` | `SA_MYSQL_ERR_PROTOCOL` | malformed/unexpected packet; connection is dead (`sa_mysql_client.zig:73`) |
+| `-103` | `SA_MYSQL_ERR_FULL_AUTH` | caching_sha2 full auth needs TLS or RSA (`sa_mysql_client.zig:74`) |
+| `-104` | `SA_MYSQL_ERR_AUTH_PLUGIN` | server demands an auth plugin v1 lacks (`sa_mysql_client.zig:75`) |
+
+Note: a host-authority gate denial on the TLS/WS faces returns the base
+family's `SA_STD_ERR_PERMISSION_DENIED` (`+10`), not a negative code —
+see `sa_std/net/tls_client.sai` and `sa_std/net/ws_client.sai`.
 
 ## 3. JSON Diagnostics
 

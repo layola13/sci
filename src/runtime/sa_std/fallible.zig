@@ -1,5 +1,6 @@
 const std = @import("std");
 const SA_STD_ERR_ACCESS = @import("../sa_std.zig").SA_STD_ERR_ACCESS;
+const SA_STD_ERR_ALREADY_EXISTS = @import("../sa_std.zig").SA_STD_ERR_ALREADY_EXISTS;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("../sa_std.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_INVALID_HANDLE = @import("../sa_std.zig").SA_STD_ERR_INVALID_HANDLE;
 const SA_STD_ERR_IO = @import("../sa_std.zig").SA_STD_ERR_IO;
@@ -30,6 +31,24 @@ fn statusName(code: i32) []const u8 {
         SA_STD_ERR_UNSUPPORTED => "unsupported",
         SA_STD_ERR_TRUNCATED => "truncated",
         SA_STD_ERR_PERMISSION_DENIED => "permission_denied",
+        SA_STD_ERR_ALREADY_EXISTS => "already_exists",
+        // 12 (SA_STD_ERR_PG_SERVER) has no SA_STD_ERR_* const in
+        // sa_std/consts.zig yet (defined in sa_std.h:27, sa_pg.zig:46);
+        // literal until the const lands there.
+        12 => "pg_server",
+        // Module-local negative codes (TLS/WS/DTLS/MySQL/QUIC/HTTP2):
+        // same names as the positive family above, different values.
+        -1 => "unsupported",
+        -5 => "io",
+        -11 => "again",
+        -12 => "no_memory",
+        -13 => "permission_denied",
+        -22 => "invalid_argument",
+        -100 => "tls_verify",
+        -101 => "mysql_server",
+        -102 => "mysql_protocol",
+        -103 => "mysql_full_auth",
+        -104 => "mysql_auth_plugin",
         SA_STD_ERR_UNKNOWN => "unknown",
         else => "unknown",
     };
@@ -50,6 +69,11 @@ pub fn fail(comptime T: type, status: i32) Fallible(T) {
     return .{ .status = status, .value = std.mem.zeroes(T) };
 }
 
+// NOTE: this maps the sa_std net layer's own 0-28 error numbering (see
+// sa_std_net_error_code_name in std_net.zig), NOT the SA_STD_ERR_*
+// family: the two numberings share names but not values (e.g. 8 here is
+// "permission_denied", while SA_STD_ERR_PERMISSION_DENIED is 10).
+// There is no conversion between the two; do not mix them.
 pub fn netErrorCodeName(code: i32) []const u8 {
     return switch (code) {
         0 => "ok",

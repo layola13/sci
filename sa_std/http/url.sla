@@ -590,10 +590,10 @@ fn url_query_append_pair(query: String, key: String, value: String, has_value: b
 // parse / recompose
 // ----------------------------------------------------------------
 
-// Full RFC 3986 component parse. Errors (SA_STD_ERR_INVALID_
-// ARGUMENT): control bytes anywhere, a non-digit port character,
-// or a port above 65535. A trailing ':' with no digits means the
-// port is absent (see the header).
+// Full RFC 3986 component parse. Errors (SA_STD_ERR_INVALID_ARGUMENT):
+// control bytes anywhere, a non-digit port character, or a port above
+// 65535. A trailing ':' with no digits means the port is absent (see the
+// header).
 // The empty URL (all components absent) -- also the neutral
 // element url_parse starts from.
 fn url_empty() -> Url {
