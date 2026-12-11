@@ -1200,6 +1200,14 @@ pub export fn sa_mysql_connect(
     const pass = sliceArg(pass_ptr, pass_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const database = sliceArg(db_ptr, db_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     if (host.len == 0 or user.len == 0) return SA_STD_ERR_INVALID_ARGUMENT;
+    // user/database travel as NUL-terminated strings in the handshake
+    // response; an embedded NUL would truncate the field and shift the
+    // auth-response bytes that follow (injection). host is resolved as
+    // a cstr too. Reject before the gate/dial. (password only feeds
+    // the length-prefixed auth token, so NUL there is harmless.)
+    if (std.mem.indexOfScalar(u8, host, 0) != null) return SA_STD_ERR_INVALID_ARGUMENT;
+    if (std.mem.indexOfScalar(u8, user, 0) != null) return SA_STD_ERR_INVALID_ARGUMENT;
+    if (std.mem.indexOfScalar(u8, database, 0) != null) return SA_STD_ERR_INVALID_ARGUMENT;
     if (port == 0 or port > 65535) return SA_STD_ERR_INVALID_ARGUMENT;
     // Host-authority net gate (muse 48308): this client dials
     // directly, bypassing sa_std_net_*, so the connect-direction
