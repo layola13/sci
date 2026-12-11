@@ -180,9 +180,16 @@ checkpoint the Linux build supplies all 364 requested family symbols. The
 actual x86_64-windows-gnu build succeeded, but its 18,680-byte COFF library
 had **zero** matching symbols (330 names in separate Windows source files;
 364 in the shared header); a tiny public-header client failed to link the
-ordinary `sa_std_fs_exists` reference. This is a target/build blocker, not a
-claim about all distributions or Windows runtime behavior. Do not expose
-untested capability-bearing entrypoints merely to make the name count green.
+ordinary `sa_std_fs_exists` reference. That blocker is fixed as of
+2026-12-11: the w01-w14 split's shared-state aliases and method visibility
+were repaired, a retention block at the end of `src/runtime/sa_std_windows.zig`
+forces analysis of every w declaration, and
+`tools/policy/check-windows-stage.sh` gates it (cross-compile; a
+reintroduced alias error fails the gate). The archive is now ~9.4 MB with
+700 text symbols including `sa_env_get` and `sa_std_fs_exists`. This is
+analysis and link evidence only, still no Windows execution witness. Do not
+expose untested capability-bearing entrypoints merely to make the name
+count green.
 
 ## RT-02: bounded whole-file content reads on Linux
 

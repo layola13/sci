@@ -476,3 +476,18 @@ pub const sa_http_server_resp_stream_flush = @import("sa_std_windows/w14.zig").s
 pub const sa_http_server_resp_stream_end = @import("sa_std_windows/w14.zig").sa_http_server_resp_stream_end;
 pub const sa_http_server_resp_stream_free = @import("sa_std_windows/w14.zig").sa_http_server_resp_stream_free;
 pub const sa_http_server_req_free = @import("sa_std_windows/w14.zig").sa_http_server_req_free; pub const sa_http_server_free = @import("sa_std_windows/w14.zig").sa_http_server_free;
+
+// Retention: force analysis of every w01-w14 declaration whenever this
+// root is compiled for Windows. Without it the decls above are lazy and
+// the COFF archive retains no symbols, so broken w-code compiled clean
+// (33 errors hid this way until 2026-12-11). tools/policy/
+// check-windows-stage.sh is the gate that exercises this block.
+comptime {
+    @setEvalBranchQuota(1000000);
+    const mods = .{ _w01, _w02, _w03, _w04, _w05, _w06, _w07, _w08, _w09, _w10, _w11, _w12, _w13, _w14 };
+    for (mods) |m| {
+        for (std.meta.declarations(m)) |decl| {
+            _ = &@field(m, decl);
+        }
+    }
+}
