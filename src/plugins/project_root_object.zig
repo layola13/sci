@@ -45,6 +45,26 @@ pub const Root = struct {
         };
         return .{ .fd = fd };
     }
+    pub fn hasLeaf(self: Root, a: std.mem.Allocator, name: []const u8) !bool {
+        if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+        const parent = self.fd orelse return error.PolicyDenied;
+        if (!leaf(name)) return error.PolicyDenied;
+        const object = open(a, parent, name, .{ .PATH = true, .CLOEXEC = true }, beneath | no_xdev | no_magiclinks | no_symlinks) catch |err| switch (err) {
+            error.FileNotFound => return false,
+            else => return err,
+        };
+        _ = linux.close(object);
+        return true;
+    }
+    pub fn stillSameLeaf(self: Root, a: std.mem.Allocator, name: []const u8, fd: i32) !bool {
+        if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+        const parent = self.fd orelse return error.PolicyDenied;
+        if (!leaf(name)) return error.PolicyDenied;
+        const object = try open(a, parent, name, .{ .PATH = true, .CLOEXEC = true }, beneath | no_xdev | no_magiclinks | no_symlinks);
+        defer _ = linux.close(object);
+        const one = try identity(fd); const two = try identity(object);
+        return one.ino == two.ino and one.mnt_id == two.mnt_id and one.dev_major == two.dev_major and one.dev_minor == two.dev_minor;
+    }
     pub fn close(self: *Root) void {
         if (comptime builtin.os.tag == .linux) {
             if (self.fd) |fd| _ = linux.close(fd);

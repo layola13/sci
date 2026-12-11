@@ -63,3 +63,40 @@ publication'`. The ordinary test covers the individual broker grants, create,
 unchanged file on denied replacement, permitted replacement, an excluded
 filename, and output still reaching the originally bound project after a
 directory relocation. The DB repository separately exercises the actual CLI.
+
+## Optional v1 operation 9: create a new, native DB catalog
+
+`project_create_table` is a **create-only**, Linux operation for one new, direct-child
+ASCII table name (1–128 bytes). It never exposes the directory FD. The host derives
+all seven leaf names; every label must pass both the plugin-manifest and command
+host policies *before* touching storage. Read: `NAME.sadb-schema`, `NAME.meta`,
+`NAME.wal` (the latter two check for existing storage). Write and create:
+`NAME.write.lock`, `NAME.sai`, `NAME.meta.0`, `NAME.manifest`. Neither caller
+text paths nor a delete grant can substitute another name or allow replacement.
+Existing storage/lock/interface is refused; a loose matching schema is the input.
+
+The host verifies the canonical initial manifest, empty version-0 catalog header,
+metadata digest and source identity-by-content. It prepares private, file-synced
+0600 objects in the live directory; the regular `.write.lock` is exclusively
+locked **before** it is linked by its final name. New links never replace existing
+objects. Interface + metadata names are directory-synced before the manifest is
+linked. The manifest is the last publication point; the directory is synced again
+and the names are compared to the retained objects before reporting confirmation.
+
+The operation is not an atomic rename of all four names: if a failure follows the
+first visible link the conservative status is **unconfirmed**. Ancillary files can
+remain even without a live catalog. Do not blindly retry, remove files, or infer
+rollback. No in-process native sandbox, generic DML authority, application-wide
+confinement, connection to a service, or physical power-loss recovery is implied.
+The broker uses an invocation-scoped arena for temporary labels and catalog bytes.
+
+```sh
+zig test -OReleaseSafe --dep sio -Mroot=src/test_db_project_read.zig -OReleaseSafe -Msio=src/sa_io.zig -lc --test-filter 'managed DB first creation'
+zig build -j2 -Doptimize=ReleaseSmall -Dllvm=false sa-cli-compile --summary all
+```
+
+The named case ran, the actual host build was 3/3. From the installed DB plugin,
+8 missing-grant cases left all files unchanged, an old host refused opcode 9,
+and two normal competing first creators received only one confirmation. The new
+catalog was opened and used by independent native business transactions in the
+companion plugin test `verification/check_managed_create_cli.py`.

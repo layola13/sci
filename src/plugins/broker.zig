@@ -102,6 +102,7 @@ pub const BrokerOp = enum(u32) {
     /// Optional v1 operation, using the FsRead request/response. Unknown ops deny.
     project_read_leaf = 7,
     project_publish_interface = 8,
+    project_create_table = 9,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,

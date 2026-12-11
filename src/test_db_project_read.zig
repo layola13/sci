@@ -102,3 +102,55 @@ test "scoped interface publication needs complete grants and stays in the held p
     defer a.free(second);
     try std.testing.expectEqualStrings(two, second);
 }
+
+test "managed DB first creation checks every grant before publishing new catalog objects" {
+    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
+    const db = @import("plugins/project_db_create.zig");
+    const a = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var base: sio.Dir = .{ .inner = tmp.dir };
+    try base.makeDir("current");
+    const source = "#def MAX_ROWS = 32\n#def COL_ID_STRIDE = 8 // u64\n";
+    try base.writeFile(.{ .sub_path = "current/Orders.sadb-schema", .data = source });
+    const path = try base.realpathAlloc(a, "current");
+    defer a.free(path);
+    var auth = try types.RuntimeHostAuthorization.init(a, .{ .project_root = path,
+        .allow_read = &.{ "$PROJECT/Orders.sadb-schema", "$PROJECT/Orders.meta", "$PROJECT/Orders.wal" },
+        .allow_write = &.{ "$PROJECT/Orders.write.lock", "$PROJECT/Orders.sai", "$PROJECT/Orders.meta.0" } });
+    defer auth.deinit(a);
+    var policy: types.RuntimePermissionPolicy = .{};
+    defer policy.deinit(a);
+    for ([_]types.FsPermissionOp{ .read, .write, .create }) |op| try policy.fs_permissions.append(a, .{ .op = op, .path = try a.dupe(u8, "$PROJECT/**") });
+    var broker = types.RuntimeBroker{ .allocator = a, .authorization = &auth, .policy = &policy };
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(source, &digest, .{});
+    const meta = try std.json.Stringify.valueAlloc(a, .{ .magic = "sa-db-table-meta", .version = @as(u32,1), .table_name = "Orders", .schema_path = "Orders.sadb-schema",
+        .schema_hash = @as([]const u8, &std.fmt.bytesToHex(digest, .lower)), .epoch = @as(u32,0), .row_count = @as(u32,0), .locked = false, .next_segment_id = @as(u32,0),
+        .segments = @as([]const u32, &.{}), .indexes = @as([]const u32, &.{}), .dicts = @as([]const u32, &.{}), .blobs = @as([]const u32, &.{}) }, .{});
+    defer a.free(meta);
+    var meta_digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(meta, &meta_digest, .{});
+    const manifest = try std.json.Stringify.valueAlloc(a, .{ .magic = "sa-db-table-manifest", .version = @as(u32,1), .epoch = @as(u32,0), .table_name = "Orders",
+        .meta_path = "Orders.meta.0", .meta_sha256 = @as([]const u8,&std.fmt.bytesToHex(meta_digest,.lower)), .meta_bytes = meta.len }, .{});
+    defer a.free(manifest);
+    const iface = "// owned schema interface\n";
+    const req = db.Request{ .table_ptr = "Orders", .table_len = 6, .schema_sha = digest, .iface_ptr = iface, .iface_len = iface.len,
+        .meta_ptr = meta.ptr, .meta_len = meta.len, .manifest_ptr = manifest.ptr, .manifest_len = manifest.len };
+    var out: db.Response = .{ .publication = 99 };
+    const op = @intFromEnum(br.BrokerOp.project_create_table);
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), runtime.runtimeBrokerCall(&broker,op,&req,&out));
+    try std.testing.expectEqual(@as(u32,0), out.publication);
+    try std.testing.expectError(error.FileNotFound, base.access("current/Orders.write.lock", .{}));
+    try auth.allow_write.append(a, try a.dupe(u8, "$PROJECT/Orders.manifest"));
+    try base.rename("current",base,"archive");
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok), runtime.runtimeBrokerCall(&broker,op,&req,&out));
+    try std.testing.expectEqual(@as(u32,1),out.publication);
+    for ([_][]const u8{ "archive/Orders.write.lock", "archive/Orders.sai", "archive/Orders.meta.0", "archive/Orders.manifest" }, [_][]const u8{ "", iface,meta,manifest }) |file, bytes| {
+        const actual = try base.readFileAlloc(a,file,65536);
+        defer a.free(actual);
+        try std.testing.expectEqualStrings(bytes,actual);
+    }
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.failed), runtime.runtimeBrokerCall(&broker,op,&req,&out));
+    try std.testing.expectEqual(@as(u32,3), out.publication);
+}

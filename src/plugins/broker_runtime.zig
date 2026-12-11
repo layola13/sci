@@ -282,6 +282,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.fs_read) => BrokerOp.fs_read,
         @intFromEnum(BrokerOp.project_read_leaf) => BrokerOp.project_read_leaf,
         @intFromEnum(BrokerOp.project_publish_interface) => BrokerOp.project_publish_interface,
+        @intFromEnum(BrokerOp.project_create_table) => BrokerOp.project_create_table,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -294,6 +295,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .fs_read => runtimeBrokerFsRead(broker, req, resp),
         .project_read_leaf => runtimeBrokerProjectReadLeaf(broker, req, resp),
         .project_publish_interface => runtimeBrokerProjectPublish(broker, req, resp),
+        .project_create_table => runtimeBrokerProjectCreateTable(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
         .cache_lookup => runtimeBrokerCacheLookup(broker, req, resp),
@@ -332,6 +334,40 @@ fn runtimeBrokerEnvGet(broker: *const RuntimeBroker, req: ?*const anyopaque, res
     }
     return .ok;
 }
+fn runtimeBrokerProjectCreateTable(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
+    const db = @import("project_db_create.zig");
+    const out = if (resp) |raw| @as(*db.Response, @ptrCast(@alignCast(raw))) else return .invalid_request;
+    out.* = .{ .publication = 0 };
+    const request = if (req) |raw| @as(*const db.Request, @ptrCast(@alignCast(raw))) else return .invalid_request;
+    if (request.table_len == 0 or request.table_len > 128) return .invalid_request;
+    if (broker.authorization.project_root_object.fd == null) return .denied;
+    const root = broker.authorization.effectiveProjectRoot();
+    var arena = std.heap.ArenaAllocator.init(broker.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const table = request.table_ptr[0..request.table_len];
+    const paths = db.names(a, table) catch return .invalid_request;
+    // All grants precede any storage access; a plugin's manifest allow is
+    // never enough, and an empty/rootless context does not gain authority.
+    for (paths, 0..) |name, i| {
+        const label = std.fs.path.join(a, &.{ root, name }) catch return .failed;
+        if (i < 3) {
+            if (!(broker.authorization.allowsRead(a, label) catch return .failed) or !(broker.policy.allowsFs(a, root, .read, label) catch return .failed)) return .denied;
+        } else {
+            if (!(broker.authorization.allowsWrite(a, label) catch return .failed)) return .denied;
+            for ([_]@import("plugin_types.zig").FsPermissionOp{ .create, .write }) |op| if (!(broker.policy.allowsFs(a, root, op, label) catch return .failed)) return .denied;
+        }
+    }
+    db.shape(a, request, table, paths) catch return .invalid_request;
+    const result = db.publish(broker.authorization.project_root_object, a, paths, request) catch |err| return switch (err) {
+        error.PolicyDenied => .denied,
+        error.FileNotFound => .not_found,
+        else => .failed,
+    };
+    out.publication = @intFromEnum(result);
+    return if (result == .confirmed) .ok else .failed;
+}
+
 fn runtimeBrokerProjectPublish(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
     const response: *@import("broker.zig").BrokerProjectPublishResponse = @ptrCast(@alignCast(resp orelse return .invalid_request));
     response.* = .{ .publication = 0 };
