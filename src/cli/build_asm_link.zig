@@ -1026,14 +1026,15 @@ test "zigcc argv reuses the zig cc driver and keeps .s inputs in order" {
     const slice = argv.slice();
     try std.testing.expectEqualStrings("cc", slice[1]);
     try std.testing.expectEqualStrings("-fno-sanitize=all", slice[2]);
-    try std.testing.expectEqualStrings("-O0", slice[3]);
-    try std.testing.expectEqualStrings("-nostdlib", slice[4]);
-    try std.testing.expectEqualStrings("prog.s", slice[5]);
-    try std.testing.expectEqualStrings("entry.s", slice[6]);
-    try std.testing.expectEqualStrings("runtime.s", slice[7]);
-    try std.testing.expectEqualStrings("lib.a", slice[8]);
-    try std.testing.expectEqualStrings("-o", slice[9]);
-    try std.testing.expectEqualStrings("prog.exe", slice[10]);
+    try std.testing.expectEqualStrings(driver.x86_64_cpu_cap, slice[3]);
+    try std.testing.expectEqualStrings("-O0", slice[4]);
+    try std.testing.expectEqualStrings("-nostdlib", slice[5]);
+    try std.testing.expectEqualStrings("prog.s", slice[6]);
+    try std.testing.expectEqualStrings("entry.s", slice[7]);
+    try std.testing.expectEqualStrings("runtime.s", slice[8]);
+    try std.testing.expectEqualStrings("lib.a", slice[9]);
+    try std.testing.expectEqualStrings("-o", slice[10]);
+    try std.testing.expectEqualStrings("prog.exe", slice[11]);
 }
 
 test "ld.lld argv mirrors the zig cc linker flags and keeps object order" {

@@ -32,6 +32,27 @@ pub const Argv = struct {
     }
 };
 
+/// ISA cap for every x86_64 codegen/link this driver hands to zig cc.
+///
+/// Without an explicit CPU, zig cc probes the build host: on an
+/// AVX512VL host its compiler_rt memset is compiled with EVEX
+/// instructions (vpbroadcastb %ymm), and the resulting binary dies
+/// with SIGILL on AVX2-only machines (EPYC 7B12, muse 47888/47937)
+/// even though every SA object and the sa_std archive are clean.
+/// Pinning x86_64_v3 (the AVX2/BMI2/FMA level the shipped sa_std
+/// archive already assumes) makes the support libraries zig cc
+/// compiles itself obey the same ceiling. Non-x86_64 targets get
+/// no cap: the flag is meaningless there and zig cc rejects it.
+pub const x86_64_cpu_cap = "-mcpu=x86_64_v3";
+
+fn appendCpuCap(argv: *Argv, target_triple: ?[]const u8) !void {
+    const is_x86_64 = if (target_triple) |triple|
+        std.mem.startsWith(u8, triple, "x86_64")
+    else
+        builtin.cpu.arch == .x86_64;
+    if (is_x86_64) try argv.items.append(x86_64_cpu_cap);
+}
+
 var zig_exe_cache: ?[]const u8 = null;
 var zig_exe_mu: std.atomic.Mutex = .unlocked;
 
@@ -156,6 +177,7 @@ pub fn argvForExe(
             }
         }
     }
+    try appendCpuCap(&argv, target_triple);
     if (debug) {
         try argv.items.append("-g");
     }
@@ -227,6 +249,7 @@ pub fn argvForObj(
             }
         }
     }
+    try appendCpuCap(&argv, target_triple);
     if (debug) {
         try argv.items.append("-g");
     }
@@ -265,6 +288,7 @@ pub fn argvForAsmExe(
     // NOTE(Zig 0.17): same rationale as argvForExe — the driver's default
     // UBSan set needs a runtime native glibc links do not provide.
     try argv.items.append("-fno-sanitize=all");
+    try appendCpuCap(&argv, null);
     if (debug) {
         try argv.items.append("-g");
     }
@@ -541,6 +565,7 @@ pub fn argvForShared(
             }
         }
     }
+    try appendCpuCap(&argv, target_triple);
     if (debug) {
         try argv.items.append("-g");
     }
@@ -674,22 +699,23 @@ pub const compileWasm = @import("zigcc_wasm.zig").compileWasm;
 test "argv helpers choose the requested optimization" {
     var exe_small = try argvForExe(std.testing.allocator, "input.bc", "out.exe", .release_small, "/repo/artifacts/sa_std/libsa_std.a", &.{}, false, null);
     defer exe_small.deinit();
-    try std.testing.expectEqualStrings("-O1", exe_small.slice()[3]);
-    try std.testing.expectEqualStrings("-Wl,--strip-debug", exe_small.slice()[4]);
-    try std.testing.expectEqualStrings("-Wl,--gc-sections", exe_small.slice()[5]);
-    try std.testing.expectEqualStrings("/repo/artifacts/sa_std/libsa_std.a", exe_small.slice()[7]);
+    try std.testing.expectEqualStrings(x86_64_cpu_cap, exe_small.slice()[3]);
+    try std.testing.expectEqualStrings("-O1", exe_small.slice()[4]);
+    try std.testing.expectEqualStrings("-Wl,--strip-debug", exe_small.slice()[5]);
+    try std.testing.expectEqualStrings("-Wl,--gc-sections", exe_small.slice()[6]);
+    try std.testing.expectEqualStrings("/repo/artifacts/sa_std/libsa_std.a", exe_small.slice()[8]);
     var exe_fast = try argvForExe(std.testing.allocator, "input.bc", "out.exe", .release_fast, "/repo/artifacts/sa_std/libsa_std.a", &.{}, false, null);
     defer exe_fast.deinit();
-    try std.testing.expectEqualStrings("-O3", exe_fast.slice()[3]);
-    try std.testing.expectEqualStrings("-Wl,--strip-debug", exe_fast.slice()[4]);
+    try std.testing.expectEqualStrings("-O3", exe_fast.slice()[4]);
+    try std.testing.expectEqualStrings("-Wl,--strip-debug", exe_fast.slice()[5]);
 
     var exe_debug = try argvForExe(std.testing.allocator, "input.bc", "out.exe", .release_fast, "/repo/artifacts/sa_std/libsa_std.a", &.{}, true, null);
     defer exe_debug.deinit();
-    try std.testing.expectEqualStrings("-g", exe_debug.slice()[3]);
-    try std.testing.expectEqualStrings("-O3", exe_debug.slice()[4]);
+    try std.testing.expectEqualStrings("-g", exe_debug.slice()[4]);
+    try std.testing.expectEqualStrings("-O3", exe_debug.slice()[5]);
     var exe_debug_default = try argvForExe(std.testing.allocator, "input.bc", "out.exe", .none, "/repo/artifacts/sa_std/libsa_std.a", &.{}, true, null);
     defer exe_debug_default.deinit();
-    try std.testing.expectEqualStrings("-O0", exe_debug_default.slice()[4]);
+    try std.testing.expectEqualStrings("-O0", exe_debug_default.slice()[5]);
     for (exe_debug.slice()) |arg| {
         try std.testing.expect(!std.mem.eql(u8, arg, "-Wl,--strip-debug"));
         try std.testing.expect(!std.mem.eql(u8, arg, "-Wl,--gc-sections"));
@@ -746,4 +772,45 @@ test "argv helpers for library targets carry the export control" {
     try std.testing.expectEqualStrings("rcs", archive.slice()[2]);
     try std.testing.expectEqualStrings("libdemo.a", archive.slice()[3]);
     try std.testing.expectEqualStrings("extra.o", archive.slice()[archive.slice().len - 1]);
+}
+
+test "argv helpers cap x86_64 at v3 and leave other targets alone" {
+    const alloc = std.testing.allocator;
+    const hasCap = struct {
+        fn f(argv: *const Argv) bool {
+            for (argv.slice()) |arg| {
+                if (std.mem.eql(u8, arg, x86_64_cpu_cap)) return true;
+            }
+            return false;
+        }
+    }.f;
+
+    var exe_win = try argvForExe(alloc, "input.o", "out.exe", .release_fast, "/repo/libsa_std.a", &.{}, false, "x86_64-windows-gnu");
+    defer exe_win.deinit();
+    try std.testing.expect(hasCap(&exe_win));
+
+    var exe_arm = try argvForExe(alloc, "input.o", "out", .release_fast, "/repo/libsa_std.a", &.{}, false, "aarch64-linux-gnu");
+    defer exe_arm.deinit();
+    try std.testing.expect(!hasCap(&exe_arm));
+
+    var obj = try argvForObj(alloc, "api.c", "api.o", .release_fast, false, "x86_64-linux-gnu");
+    defer obj.deinit();
+    try std.testing.expect(hasCap(&obj));
+
+    var obj_arm = try argvForObj(alloc, "api.c", "api.o", .release_fast, false, "aarch64-linux-gnu");
+    defer obj_arm.deinit();
+    try std.testing.expect(!hasCap(&obj_arm));
+
+    var shared = try argvForShared(alloc, "prog.o", "api.c", "out/libdemo.so", .release_fast, "/repo/libsa_std.a", false, null, .{});
+    defer shared.deinit();
+    try std.testing.expectEqual(builtin.cpu.arch == .x86_64, hasCap(&shared));
+
+    var asm_exe = try argvForAsmExe(alloc, &.{"prog.s"}, "prog", .none, false, &.{});
+    defer asm_exe.deinit();
+    try std.testing.expectEqual(builtin.cpu.arch == .x86_64, hasCap(&asm_exe));
+
+    // Relocatable merge compiles nothing; no cap belongs there.
+    var reloc = try argvForRelocatableObj(alloc, "merged.o", &.{"a.o"});
+    defer reloc.deinit();
+    try std.testing.expect(!hasCap(&reloc));
 }
