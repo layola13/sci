@@ -134,3 +134,24 @@ refused with an empty receipt and identical WAL. The Linux host build passed
 3/3. The companion installed-plugin check is
 `verification/check_managed_insert_cli.py` in sa_plugin_db. No current managed
 read, managed uniqueness, hardware power-loss or general SQL claim follows.
+
+## Current table view (optional operation 11; read-only, Linux)
+
+Under a shared, nonblocking lock on the same pinned table election as writers,
+capture a complete WAL (at most 1 MiB) against an expected manifest SHA-256.
+The broker verifies the held manifest, its canonical epoch and metadata object
+and digest, absence of applicable successor/recovery paths, and the identity
+of the lock, manifest, metadata and WAL. A genuinely absent WAL is not a
+denial, an unreadable WAL, or a busy lock. No fallback, descriptor, write, or
+checkpoint. An undersized buffer gets a size, no prefix; any second attempt
+is a new capture against the same manifest. All eight used leaves (operation
+10's nine reads except the notification file) require both read gates; no
+write permission is needed. This returns a snapshot at capture, not a promise
+that no subsequent writer can commit before the caller receives it.
+
+The extended named two-order test above exercises read-only grants, the missing
+WAL grant, exclusive writer occupancy, short-buffer no disclosure and the
+full valid WAL. The real installed CLI also read before and after a checkpoint
+without changing project files; older hosts refused current, not just a
+checkpointed miss. General recovery, writer exclusion outside the cooperative
+protocol, other operating systems and arbitrary SQL are not claimed.

@@ -284,6 +284,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.project_publish_interface) => BrokerOp.project_publish_interface,
         @intFromEnum(BrokerOp.project_create_table) => BrokerOp.project_create_table,
         @intFromEnum(BrokerOp.project_append_row) => BrokerOp.project_append_row,
+        @intFromEnum(BrokerOp.project_table_snapshot) => BrokerOp.project_table_snapshot,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -298,6 +299,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .project_publish_interface => runtimeBrokerProjectPublish(broker, req, resp),
         .project_create_table => runtimeBrokerProjectCreateTable(broker, req, resp),
         .project_append_row => runtimeBrokerProjectAppendRow(broker, req, resp),
+        .project_table_snapshot => runtimeBrokerTableSnapshot(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
         .cache_lookup => runtimeBrokerCacheLookup(broker, req, resp),
@@ -408,6 +410,40 @@ fn runtimeBrokerProjectAppendRow(broker: *const RuntimeBroker, req: ?*const anyo
     // checkFrames proved both successors before the first business write.
     out.rows = request.before_rows + 1;
     out.epoch = request.before_epoch + 1;
+    return .ok;
+}
+
+/// Read-only, single linearization point shared with the native/managed writer lock.
+/// Caller-owned expected bytes select a generation, never a filesystem authority.
+fn runtimeBrokerTableSnapshot(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
+    const db = @import("project_db_append.zig");
+    const out: *db.ViewResponse = @ptrCast(@alignCast(resp orelse return .invalid_request));
+    out.* = .{ .wal_len = 0 };
+    const input: *const db.ViewRequest = @ptrCast(@alignCast(req orelse return .invalid_request));
+    const request = input.*;
+    if (request.table_len == 0 or request.table_len > 128 or request.wal_cap > 1024*1024 or
+        (request.wal_cap > 0 and request.wal_ptr == null)) return .invalid_request;
+    if (broker.authorization.project_root_object.fd == null) return .denied;
+    var arena = std.heap.ArenaAllocator.init(broker.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const name = a.dupe(u8,request.table_ptr[0..request.table_len]) catch return .failed;
+    const paths = db.names(a,name,request.disk_epoch) catch return .invalid_request;
+    const root = broker.authorization.effectiveProjectRoot();
+    // Signal is intentionally unused. WAL, current metadata, all guards and
+    // the shared lock still require both grants, even for an empty table.
+    for (paths[0..8]) |p| {
+        const label = std.fs.path.join(a,&.{root,p}) catch return .failed;
+        if (!(broker.authorization.allowsRead(a,label) catch return .failed) or
+            !(broker.policy.allowsFs(a,root,.read,label) catch return .failed)) return .denied;
+    }
+    const raw = db.captureWal(broker.authorization.project_root_object,a,paths,name,request.disk_epoch,request.manifest_sha) catch |err| return switch (err) {
+        error.PolicyDenied => .denied,
+        else => .failed,
+    };
+    if (raw.len > request.wal_cap) { out.wal_len = raw.len; return .insufficient_buffer; }
+    if (raw.len != 0) @memcpy(request.wal_ptr.?[0..raw.len],raw);
+    out.wal_len = raw.len;
     return .ok;
 }
 

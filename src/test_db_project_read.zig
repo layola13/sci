@@ -215,4 +215,30 @@ test "two ordinary order plans on one base publish only the granted first transa
     try std.testing.expectEqual(@as(u32,3),response.state);try std.testing.expectEqual(@as(u64,0),response.rows);try std.testing.expectEqual(@as(u64,0),response.epoch);
     const actual=try directory.readFileAlloc(a,"Orders.wal",4096);defer a.free(actual);
     try std.testing.expectEqualSlices(u8,first,actual);
+    // A read-only caller may capture the same ordinary order, but cannot
+    // obtain a partial prefix when the cooperative writer holds the election.
+    const view_op=@intFromEnum(br.BrokerOp.project_table_snapshot);
+    var read_auth=try types.RuntimeHostAuthorization.init(a,.{.project_root=path,.allow_read=names[0..7]});defer read_auth.deinit(a);
+    var read_policy:types.RuntimePermissionPolicy=.{};defer read_policy.deinit(a);
+    try read_policy.fs_permissions.append(a,.{.op=.read,.path=try a.dupe(u8,"$PROJECT/**")});
+    var reader=types.RuntimeBroker{.allocator=a,.policy=&read_policy,.authorization=&read_auth};
+    var buf:[160]u8=@splat(0x40);
+    var vr=db.ViewRequest{.table_ptr="Orders".ptr,.table_len=6,.disk_epoch=0,.manifest_sha=orderDigest(manifest),.wal_ptr=&buf,.wal_cap=buf.len};
+    var result:db.ViewResponse=undefined;
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied),runtime.runtimeBrokerCall(&reader,view_op,&vr,&result));
+    try std.testing.expectEqual(@as(usize,0),result.wal_len);try std.testing.expectEqual(@as(u8,0x40),buf[0]);
+    try read_auth.allow_read.append(a,try a.dupe(u8,names[7]));
+    {
+        const fd=try auth.project_root_object.openDbRegular(a,"Orders.write.lock",.lock);defer _=std.os.linux.close(fd);
+        const f:std.Io.File=.{.handle=fd,.flags=.{.nonblocking=true}};
+        try std.testing.expect(try f.tryLock(sio.io(),.exclusive));defer f.unlock(sio.io());
+        try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.failed),runtime.runtimeBrokerCall(&reader,view_op,&vr,&result));
+        try std.testing.expectEqual(@as(usize,0),result.wal_len);try std.testing.expectEqual(@as(u8,0x40),buf[0]);
+    }
+    vr.wal_cap=8;
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.insufficient_buffer),runtime.runtimeBrokerCall(&reader,view_op,&vr,&result));
+    try std.testing.expectEqual(first.len,result.wal_len);try std.testing.expectEqual(@as(u8,0x40),buf[0]);
+    vr.wal_cap=buf.len;
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok),runtime.runtimeBrokerCall(&reader,view_op,&vr,&result));
+    try std.testing.expectEqualSlices(u8,first,buf[0..result.wal_len]);
 }

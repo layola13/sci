@@ -266,3 +266,56 @@ pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request
     }
     return .confirmed;
 }
+
+/// A current view is relative to one held manifest AND the cooperating lock,
+/// never two independent optimistic reads of manifest and WAL. Only stable
+/// bytes are returned; no FD, read lock or data mutation escapes this call.
+pub const ViewRequest = extern struct {
+    table_ptr: [*]const u8,
+    table_len: usize,
+    disk_epoch: u64,
+    manifest_sha: [32]u8,
+    wal_ptr: ?[*]u8,
+    wal_cap: usize,
+};
+pub const ViewResponse = extern struct { wal_len: usize };
+pub fn captureWal(root: Root, a: std.mem.Allocator, paths: Names, table: []const u8, disk_epoch: u64, manifest_sha: [32]u8) ![]u8 {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const lfd = try root.openDbRegular(a, paths[6], .read);
+    defer _ = linux.close(lfd);
+    const lock = ioFile(lfd);
+    if (!(try lock.tryLock(sio.io(), .shared))) return error.ViewUnavailable;
+    defer lock.unlock(sio.io());
+    if (!(try root.stillSameLeaf(a, paths[6], lfd))) return error.ViewUnavailable;
+    for (paths[2..6]) |guard| if (try root.hasLeaf(a, guard)) return error.ViewUnavailable;
+    const mf = try root.openDbRegular(a, paths[0], .read);
+    defer _ = linux.close(mf);
+    const manifest = try readHeld(a, mf, 32768);
+    defer a.free(manifest);
+    if (!same(manifest, manifest_sha)) return error.ViewUnavailable;
+    const h = try std.json.parseFromSlice(Header, a, manifest, .{});
+    defer h.deinit();
+    if (!std.mem.eql(u8, h.value.magic, "sa-db-table-manifest") or h.value.version != 1 or h.value.epoch != disk_epoch or
+        !std.mem.eql(u8, h.value.table_name, table) or !std.mem.eql(u8, h.value.meta_path, paths[1]) or
+        h.value.meta_bytes == 0 or h.value.meta_bytes > 1024 * 1024) return error.ViewUnavailable;
+    const md = try root.openDbRegular(a, paths[1], .read);
+    defer _ = linux.close(md);
+    const metadata = try readHeld(a, md, 1024 * 1024);
+    defer a.free(metadata);
+    if (metadata.len != h.value.meta_bytes or !std.mem.eql(u8, &std.fmt.bytesToHex(digest(metadata), .lower), h.value.meta_sha256)) return error.ViewUnavailable;
+    const wf: ?i32 = root.openDbRegular(a, paths[7], .read) catch |err| switch (err) {
+        error.FileNotFound => null,
+        else => return err,
+    };
+    defer if (wf) |fd| {
+        _ = linux.close(fd);
+    };
+    const bytes = if (wf) |fd| try readHeld(a, fd, 1024 * 1024) else try a.alloc(u8, 0);
+    errdefer a.free(bytes);
+    if (!(try root.stillSameLeaf(a, paths[0], mf)) or !(try root.stillSameLeaf(a, paths[1], md)) or
+        !(try root.stillSameLeaf(a, paths[6], lfd))) return error.ViewUnavailable;
+    if (wf) |fd| {
+        if (!(try root.stillSameLeaf(a, paths[7], fd))) return error.ViewUnavailable;
+    } else if (try root.hasLeaf(a, paths[7])) return error.ViewUnavailable;
+    return bytes;
+}
