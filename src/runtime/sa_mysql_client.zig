@@ -567,8 +567,19 @@ pub fn runAuth(conn: *Conn, hs: Handshake, user: []const u8, password: []const u
 
     writePacket(conn, pkt.items) catch |e| return mapIoErr(e);
 
-    // Auth conversation.
+    // Auth conversation. Bounded state machine: at most one auth
+    // switch and one fast-auth success; a server ping-ponging switch
+    // requests (each round makes the client recompute and resend a
+    // token) is a protocol violation, not a retry.
+    var auth_msgs: usize = 0;
+    var switched = false;
+    var fast_auth_done = false;
     while (true) {
+        auth_msgs += 1;
+        if (auth_msgs > 8) {
+            conn.markDead();
+            return SA_MYSQL_ERR_PROTOCOL;
+        }
         const resp = readPacket(conn) catch |e| return mapIoErr(e);
         if (resp.len == 0) {
             conn.markDead();
@@ -581,6 +592,11 @@ pub fn runAuth(conn: *Conn, hs: Handshake, user: []const u8, password: []const u
                 return SA_MYSQL_ERR_SERVER;
             },
             0xFE => {
+                if (switched) {
+                    conn.markDead();
+                    return SA_MYSQL_ERR_PROTOCOL;
+                }
+                switched = true;
                 // Auth switch request: plugin name (NUL-terminated),
                 // then the new salt (trailing NUL not included).
                 const name_end = std.mem.indexOfScalarPos(u8, resp, 1, 0) orelse {
@@ -611,6 +627,11 @@ pub fn runAuth(conn: *Conn, hs: Handshake, user: []const u8, password: []const u
                 switch (resp[1]) {
                     0x03 => {
                         // Fast auth succeeded; the OK packet follows.
+                        if (fast_auth_done) {
+                            conn.markDead();
+                            return SA_MYSQL_ERR_PROTOCOL;
+                        }
+                        fast_auth_done = true;
                         continue;
                     },
                     0x04 => {
