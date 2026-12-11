@@ -433,6 +433,23 @@ const EmitState = struct {
     consumed: std.ArrayListUnmanaged([]const u8) = .empty,
 };
 
+/// At emission time bare SA2 headers have already been normalized to @name.
+/// Only a definition opens a new ownership domain. In particular @extern
+/// has no body, and L_* labels do not end the current function's scope.
+fn startsOwnershipBody(t: []const u8) bool {
+    if (t.len < 4 or t[0] != '@' or t[t.len - 1] != ':') return false;
+    const open = std.mem.indexOfScalar(u8, t, '(') orelse return false;
+    const close = std.mem.lastIndexOfScalar(u8, t, ')') orelse return false;
+    if (open >= close) return false;
+    const head = trim(t[1..open]);
+    const sep = std.mem.indexOfAny(u8, head, " \t") orelse return isIdentifier(head);
+    const kind = head[0..sep];
+    const name = trim(head[sep..]);
+    if (std.mem.eql(u8, kind, "test")) return name.len != 0;
+    return (std.mem.eql(u8, kind, "export") or std.mem.eql(u8, kind, "ffi_wrapper") or
+        std.mem.eql(u8, kind, "gpu")) and isIdentifier(name);
+}
+
 fn inNames(list: []const []const u8, name: []const u8) bool {
     for (list) |n| {
         if (std.mem.eql(u8, n, name)) return true;
@@ -6643,6 +6660,15 @@ fn emitNodes(
                 const t = trim(line);
                 const indent = leadingWhitespace(line);
 
+                // The document AST is flat across function bodies. A local
+                // spelling, including an explicitly moved name, is not an
+                // ownership identity in the next function. Labels and the
+                // document-wide generated-label counter are unaffected.
+                if (state.scopes.items.len == 1 and startsOwnershipBody(t)) {
+                    state.scopes.items[0] = .{};
+                    state.consumed = .empty;
+                }
+
                 // A `name = ...` assignment declares `name` in the innermost
                 // active scope (first assignment wins; reassignments do not
                 // create a second declaration).
@@ -6809,7 +6835,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v19";
+pub const expander_version = "sa2-expand-v20";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -11031,7 +11057,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -11232,7 +11258,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -11418,7 +11444,7 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
 }
 
 // ---- Segment 41: struct methods (C-style) -------------------------------
@@ -11572,7 +11598,7 @@ test "segment41: expansion is deterministic and version is v18" {
         "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
         "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
 }
 
 // ---- Segment 42: trait contracts (checked, zero-footprint) ---------------
@@ -11716,7 +11742,7 @@ test "segment42: a typed receiver in a trait signature is a loud boundary" {
         error.TraitSigSelfTyped);
 }
 
-test "segment42: expansion is deterministic and version is v19" {
+test "segment42: expansion is deterministic and version is v20" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const src =
@@ -11724,5 +11750,25 @@ test "segment42: expansion is deterministic and version is v19" {
         "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
         "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v19", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v20", expander_version);
+}
+
+test "scope exits: ownership and moves start fresh in each function" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try expandForTest(arena.allocator(),
+        "@first() -> ^ptr:\nL_ENTRY:\n    p = alloc 8\n    return p\n" ++
+        "@export second() -> i32:\nL_ENTRY:\n    p = alloc 8\n    return 2\n" ++
+        "@main() -> i32:\nL_ENTRY:\n    p = alloc 8\n    !p\n    return 3\n");
+    try std.testing.expectEqual(@as(usize, 2), std.mem.count(u8, text, "    !p\n"));
+    try std.testing.expect(std.mem.indexOf(u8, text, "p = alloc 8\n    return p") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "p = alloc 8\n    !p\n    return 2") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "p = alloc 8\n    !p\n    return 3") != null);
+}
+
+test "scope exits: real SA body headers, not declarations or labels, reset ownership" {
+    for ([_][]const u8{ "@first():", "@export f() -> i32:", "@ffi_wrapper f() -> i32:", "@gpu f() -> void:", "@test \"test body\"():" }) |header|
+        try std.testing.expect(startsOwnershipBody(header));
+    for ([_][]const u8{ "@extern f() -> void:", "@import \"x(y):\"", "@const c: ptr = utf8:x(y):", "L_NEXT:", "@sa:" }) |line|
+        try std.testing.expect(!startsOwnershipBody(line));
 }
