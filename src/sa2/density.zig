@@ -54,13 +54,18 @@ fn fail(diag: anytype, index: usize, msg: Line, comptime err: anyerror) anyerror
 /// declarations and non-typed headers do not acquire an implicit return.
 pub fn tails(a: std.mem.Allocator, lines: []Line, diag: anytype, comptime headerOf: anytype) !void {
     var begin: usize = 0;
+    var top = Protection{};
     while (begin < lines.len) {
+        if (top.isOpaque(lines[begin])) {
+            begin += 1;
+            continue;
+        }
         const header = trim(lines[begin]);
         const h = headerOf(header) orelse {
             begin += 1;
             continue;
         };
-        if (lines[begin].len != header.len) {
+        if (lines[begin].len != std.mem.trimStart(u8, lines[begin], " \t").len) {
             begin += 1;
             continue;
         }
@@ -108,5 +113,104 @@ pub fn tails(a: std.mem.Allocator, lines: []Line, diag: anytype, comptime header
             lines[i] = try std.fmt.allocPrint(a, "{s}return {s}", .{ raw[0..indent], raw[indent..] });
         }
         begin = end;
+    }
+}
+
+const Protection = struct {
+    macro: bool = false,
+    comment: bool = false,
+    raw_indent: ?usize = null,
+    fn isOpaque(p: *Protection, raw: Line) bool {
+        const t = trim(raw);
+        if (ignored(t)) return true;
+        if (p.macro) {
+            if (std.mem.eql(u8, t, "[END_MACRO]")) p.macro = false;
+            return true;
+        }
+        if (std.mem.startsWith(u8, t, "[MACRO]")) {
+            p.macro = true;
+            return true;
+        }
+        if (p.comment) {
+            if (std.mem.indexOf(u8, t, "*/") != null) p.comment = false;
+            return true;
+        }
+        if (std.mem.startsWith(u8, t, "/*")) {
+            p.comment = std.mem.indexOf(u8, t, "*/") == null;
+            return true;
+        }
+        const ind = raw.len - std.mem.trimStart(u8, raw, " \t").len;
+        if (p.raw_indent) |n| {
+            if (ind > n) return true;
+            p.raw_indent = null;
+        }
+        if (std.mem.eql(u8, t, "@sa:")) {
+            p.raw_indent = ind;
+            return true;
+        }
+        return t[0] == '$' or t[0] == '#' or t[0] == '[';
+    }
+};
+fn statement(t: Line) bool {
+    if (t.len == 0) return false;
+    if (std.mem.startsWith(u8, t, "return ") or std.mem.eql(u8, t, "return") or
+        std.mem.startsWith(u8, t, "ret ") or std.mem.eql(u8, t, "ret") or
+        std.mem.startsWith(u8, t, "call ") or std.mem.startsWith(u8, t, "call_indirect ") or
+        std.mem.startsWith(u8, t, "store ") or std.mem.eql(u8, t, "break") or std.mem.eql(u8, t, "continue") or
+        (t[0] == '!' and ident(trim(t[1..])))) return true;
+    if (std.mem.indexOfScalar(u8, t, '=')) |at| {
+        const lhs = trim(t[0..at]);
+        return ident(lhs) or (std.mem.startsWith(u8, lhs, "let ") and ident(trim(lhs[4..])));
+    }
+    return integer(t) or (ident(t) and !standaloneInstruction(t));
+}
+
+/// Only a single unquoted semicolon at a complete statement boundary is optional.
+/// Never splits statements; strings, macro templates, embedded SA and comments are opaque.
+pub fn semicolons(a: std.mem.Allocator, lines: []Line, diag: anytype) !void {
+    var p = Protection{};
+    for (lines, 0..) |line, i| {
+        if (p.isOpaque(line) or std.mem.indexOfScalar(u8, line, ';') == null) continue;
+        const t = trim(line);
+        if (t[0] == '@' or std.mem.startsWith(u8, t, "for (")) continue;
+        var quoted: u8 = 0;
+        var escaped = false;
+        var semi: ?usize = null;
+        var end = line.len;
+        for (line, 0..) |ch, k| {
+            if (quoted != 0) {
+                if (escaped) {
+                    escaped = false;
+                    continue;
+                }
+                if (ch == '\\') {
+                    escaped = true;
+                    continue;
+                }
+                if (ch == quoted) quoted = 0;
+                continue;
+            }
+            if (ch == '"' or ch == '\'') {
+                quoted = ch;
+                continue;
+            }
+            if (ch == '/' and k + 1 < line.len and line[k + 1] == '/') {
+                end = k;
+                break;
+            }
+            if (ch == ';') {
+                if (semi != null) return fail(diag, i, "DENS-004: one complete statement per line; remove the extra semicolon", error.DensitySemicolonBoundary);
+                semi = k;
+            }
+        }
+        if (semi) |k| {
+            const body = trim(line[0..k]);
+            // In C-style for headers semicolons are part of the old unsupported
+            // condition. Let its original (named) diagnostic win.
+            if (std.mem.startsWith(u8, body, "for (")) continue;
+            if (trim(line[k + 1 .. end]).len != 0 or !statement(body))
+                return fail(diag, i, "DENS-004: semicolon is optional only at the end of a complete statement", error.DensitySemicolonBoundary);
+            lines[i] = try std.mem.concat(a, u8, &.{ line[0..k], line[k + 1 ..] });
+        }
     }
 }
