@@ -1,0 +1,12 @@
+// PTR_MEMSET_BLOCK partial fill: fill 2 bytes with 65 over 0xFF..,
+// return byte1 + byte2 = 65 + 255 = 320, truncated to exit 64.
+// Dropped EXPAND gives 255 + 255 = 510 -> exit 254.
+@import "sa_std/ptr.sa"
+@main() -> i32:
+    buf = stack_alloc 8
+    store buf+0, -1 as u64
+    EXPAND PTR_MEMSET_BLOCK buf, 65, 2
+    b1 = load buf+1 as u8
+    b2 = load buf+2 as u8
+    r = add b1, b2
+    return r

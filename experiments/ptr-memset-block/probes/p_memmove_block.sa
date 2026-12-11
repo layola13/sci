@@ -1,0 +1,11 @@
+// Control: PTR_MEMMOVE_BLOCK (the macro right after PTR_MEMSET_BLOCK)
+// must keep working. Truth: exit 66.
+@import "sa_std/ptr.sa"
+@main() -> i32:
+    src = stack_alloc 8
+    dst = stack_alloc 8
+    store src+0, 66 as u64
+    store dst+0, 0 as u64
+    EXPAND PTR_MEMMOVE_BLOCK dst, src, 1
+    b = load dst+0 as u8
+    return b
