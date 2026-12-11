@@ -8,7 +8,7 @@ import re
 import shutil
 import sys
 
-from accept import ROOT, fresh, require, run
+from accept import ROOT, build, fresh, require, run
 
 # Some checked-in whole-library rewrites intentionally retain original relative imports.
 STD_LOCATIONS = {
@@ -31,6 +31,11 @@ def main():
     files = require(["git", "ls-files", "-z", "experiments/sa2/*.sa2"], ROOT).stdout.decode().split("\x00")
     rejects = {"baseline": {}, "candidate": {}}
     changed, surprises = {}, []
+    # Existing runnable legacy programs whose generated SA changes. They are
+    # compatibility oracles only, not new SA2 syntax or backend work.
+    exits = {"experiments/sa2/compare/c11_fib.sa2": 55,
+             "experiments/sa2/compare/c12_result_tag.sa2": 21,
+             "experiments/sa2/examples/string/multiuse.sa2": 6}
     for i, name in enumerate(filter(None, files)):
         src = ROOT / name
         results = []
@@ -57,7 +62,7 @@ def main():
         else:
             target = work / f"case-{i}"
             shutil.copytree(src.parent, target)
-        checks = []
+        checks, observed = [], []
         for tag, content in (("baseline", a), ("candidate", b)):
             f = target / f"sa2-core-{tag}-{i}.sa"
             f.write_text(content)
@@ -67,9 +72,18 @@ def main():
                 checks.append(m[1].decode() if m else r.stderr.decode(errors="replace")[:180])
             else:
                 checks.append("ok")
+                if name in exits:
+                    exe = target / f"sa2-core-{tag}-{i}"
+                    build(sa, f, exe, "llvm", work)
+                    r = run([exe], work, timeout=4)
+                    observed.append([r.returncode, r.stdout.decode(), r.stderr.decode()])
+                    if (r.returncode, r.stdout, r.stderr) != (exits[name], b"", b""):
+                        surprises.append(name + "/" + tag + "/runtime")
         if checks[1] != "ok" and checks[1] != checks[0]:
             surprises.append(name + "/" + checks[1])
         changed[name] = {"release_line_edits": len(edits), "verifier": checks}
+        if observed:
+            changed[name]["native_llvm"] = observed
     if rejects["baseline"] != rejects["candidate"]:
         surprises.append("expansion/rejection-name-line-or-message-set-changed")
     report = {"count": len([f for f in files if f]), "rejects": rejects, "changed": changed, "failures": sorted(surprises)}
