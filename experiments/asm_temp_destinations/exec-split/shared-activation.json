@@ -1,0 +1,19 @@
+{
+  "calls": {
+    "sla__view_hash": 6,
+    "sla__store_find_slot_view__sret": 6
+  },
+  "readonly_vt": [
+    "SLA_FNPTR_VT_view_hash"
+  ],
+  "sole_changed_functions": [
+    "sla__view_hash",
+    "sla__store_find_slot_view__sret"
+  ],
+  "elf_sha256": {
+    "old": "f25edc7791ea2c9ca6ac4e84700ea5ea6c2d076b833b806b4424b1a0f65d5b5f",
+    "old-again": "f25edc7791ea2c9ca6ac4e84700ea5ea6c2d076b833b806b4424b1a0f65d5b5f",
+    "shared": "fc3d7de9a38b4668adef9ba32f2f598d76317fa166416b274d8bf365c7d84bdb",
+    "all-read": "f09e1fa9726dbfcb28fb92713431fc9a4f5745a8d801a493bbe952abf2439adb"
+  }
+}

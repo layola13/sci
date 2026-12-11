@@ -1,0 +1,147 @@
+{
+  "public_asm": "784b3605867ddd744384df702ef8e358822302a0677141cd60185a7d4b3ca573",
+  "sa": "af95487ab246aad2638818f9a23b321b40460d3f69c494361a959f77bde5438f",
+  "llvm": [
+    "53c5bd407cbe27f44a348ae3de942558f014a0ca539b988a0f0bb465264ff452",
+    "8347480ea3b199522dc85b32a0cc989e7fa378b90da09fe0a5db73c98a5cbf25",
+    "bbfcbdae984c82030989babc1fa1c8a4bee48173744bc2015141d68e86b55435",
+    "e9f203a2338a4cc2a793d4080ec04cb75295094f65ae0318a8b046825c1642bf"
+  ],
+  "sdk": "bc63f4fbed321da17b5452944cfa46500a384fb5bed8642f0adc735fe3f02b64",
+  "modules": "b3a4b17b97afd8e9e58bae164b0c2e7f1dec3c6831ec4cbbaf50c8b10a542363",
+  "caller_source": "0e71a68730dfb92db8127809f33f834b67ecb8a7f7c61d34540fea05b29f19c5",
+  "neutral_final_equal_sections": [
+    ".text",
+    ".rodata",
+    ".data"
+  ],
+  "base_text_sha256": "b49cd16a32b8a832e529cdf24a775a0f384a1f00eb93c569d5c48160e7710057",
+  "elf_by_corner": {
+    "AAA": "f25edc7791ea2c9ca6ac4e84700ea5ea6c2d076b833b806b4424b1a0f65d5b5f",
+    "AAL": "10d39f655f8d734732b41466c14f83b966ad4e61abdeff1acbb60815a6146034",
+    "ALA": "f09e1fa9726dbfcb28fb92713431fc9a4f5745a8d801a493bbe952abf2439adb",
+    "ALL": "0e97c575ab04453569990d1a4048b9562c08314cbdb0345c47c7653881d7710d",
+    "LAA": "16a9bb91b7ce41c75a2d9a8f914ebee20764aee434e9a56018d15cfe6871947d",
+    "LAL": "c1f8b5f7e2db54f4c8a5ec650251841ebadcf2b4e8d436692c4cf6eb40570599",
+    "LLA": "6f06ca4b6b4139ea7e76b104444b24c09654f9ab2e4b181b7a83115ee26fb6ba",
+    "LLL": "f25edc7791ea2c9ca6ac4e84700ea5ea6c2d076b833b806b4424b1a0f65d5b5f"
+  },
+  "actual_activation": {
+    "AAA": {
+      "all_bound_call_or_jump_sites": 0,
+      "named_matching_function_slots": [],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [],
+        "sla__vcmd_incr_by": []
+      }
+    },
+    "AAL": {
+      "all_bound_call_or_jump_sites": 81,
+      "named_matching_function_slots": [
+        "SLA_FNPTR_VT_append_i64",
+        "SLA_FNPTR_VT_resp_bulk"
+      ],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [
+          "sla__resp_bulk"
+        ],
+        "sla__vcmd_incr_by": [
+          "sla__append_i64"
+        ]
+      }
+    },
+    "ALA": {
+      "all_bound_call_or_jump_sites": 49,
+      "named_matching_function_slots": [
+        "SLA_FNPTR_VT_view_hash"
+      ],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ],
+        "sla__vcmd_incr_by": [
+          "sla__parse_i64_full__sret",
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ]
+      }
+    },
+    "ALL": {
+      "all_bound_call_or_jump_sites": 130,
+      "named_matching_function_slots": [
+        "SLA_FNPTR_VT_append_i64",
+        "SLA_FNPTR_VT_resp_bulk",
+        "SLA_FNPTR_VT_view_hash"
+      ],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [
+          "sla__resp_bulk",
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ],
+        "sla__vcmd_incr_by": [
+          "sla__append_i64",
+          "sla__parse_i64_full__sret",
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ]
+      }
+    },
+    "LAA": {
+      "all_bound_call_or_jump_sites": 124,
+      "named_matching_function_slots": [],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [
+          "sla__resp_bulk",
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ],
+        "sla__vcmd_incr_by": [
+          "sla__append_i64",
+          "sla__parse_i64_full__sret",
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ]
+      }
+    },
+    "LAL": {
+      "all_bound_call_or_jump_sites": 49,
+      "named_matching_function_slots": [],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ],
+        "sla__vcmd_incr_by": [
+          "sla__parse_i64_full__sret",
+          "sla__store_find_slot_view__sret",
+          "sla__view_hash"
+        ]
+      }
+    },
+    "LLA": {
+      "all_bound_call_or_jump_sites": 75,
+      "named_matching_function_slots": [],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [
+          "sla__resp_bulk"
+        ],
+        "sla__vcmd_incr_by": [
+          "sla__append_i64"
+        ]
+      }
+    },
+    "LLL": {
+      "all_bound_call_or_jump_sites": 0,
+      "named_matching_function_slots": [],
+      "actual_changed_command_edges": {
+        "sla__vcmd_get": [],
+        "sla__vcmd_incr_by": []
+      }
+    }
+  },
+  "published_fixture_source": "37a88e2ed88fb761dcea4723f63e54d1b6868da83ce56eacceb352b03f8f1f1c",
+  "timed_and_published_fixture_object": "ef2eac20d43fab8a4e82000a728102524687b2cb1469127d8f5937b0eaec1488",
+  "normalization": "A final blank line was removed when publishing the ordinary C driver; recompiling it with the same flags produced the exact original caller.o, verified byte-for-byte."
+}
