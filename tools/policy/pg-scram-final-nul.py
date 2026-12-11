@@ -4,7 +4,9 @@
 Usage: pg-scram-final-nul.py CASE PORT
 Cases: good (valid server-final), bad (wrong signature),
 skip (AuthenticationOk without SASLFinal), trailing (valid
-signature plus a trailing attribute). Prints SAW=1 on accept.
+signature plus a trailing attribute), downgrade (valid SASLFinal
+then cleartext request: client must not send the password),
+double-cleartext (cleartext asked twice). Prints SAW=1 on accept.
 """
 import base64
 import hashlib
@@ -49,6 +51,20 @@ conn.settimeout(10)
 # Startup message (untyped): length + protocol + params.
 length = struct.unpack(">I", recv_exact(conn, 4))[0]
 recv_exact(conn, length - 4)
+if case == "double-cleartext":
+    conn.sendall(msg(b"R", struct.pack(">I", 3)))
+    hdr = recv_exact(conn, 5)
+    plen = struct.unpack(">I", hdr[1:])[0]
+    recv_exact(conn, plen - 4)  # first password
+    conn.sendall(msg(b"R", struct.pack(">I", 3)))  # ask again: must refuse
+    conn.settimeout(3)
+    try:
+        data = conn.recv(4096)
+        print("SECOND_PW=%d" % (1 if data else 0), flush=True)
+    except (ConnectionError, socket.timeout):
+        print("SECOND_PW=0", flush=True)
+    sys.exit(0)
+
 # AuthenticationSASL offering SCRAM-SHA-256.
 conn.sendall(msg(b"R", struct.pack(">I", 10) + b"SCRAM-SHA-256\0\0"))
 # SASLInitialResponse: 'p' + mechanism cstr + int32 len + client-first.
@@ -86,6 +102,17 @@ elif case == "trailing":
     conn.sendall(msg(b"R", struct.pack(">I", 12) + final.encode()))
 elif case == "skip":
     pass  # no SASLFinal at all
+elif case == "downgrade":
+    final = "v=" + base64.b64encode(server_sig).decode()
+    conn.sendall(msg(b"R", struct.pack(">I", 12) + final.encode()))
+    conn.sendall(msg(b"R", struct.pack(">I", 3)))  # cleartext after SASL
+    conn.settimeout(3)
+    try:
+        data = conn.recv(4096)
+        print("CLEARTEXT_PW=%d" % (1 if b"secret" in data else 0), flush=True)
+    except (ConnectionError, socket.timeout):
+        print("CLEARTEXT_PW=0", flush=True)
+    sys.exit(0)
 else:
     raise SystemExit("unknown case " + case)
 
