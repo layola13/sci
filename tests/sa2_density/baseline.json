@@ -1,0 +1,859 @@
+{
+  "base": "e0b50865d338f9746bf89fe7f1fc403741eddf03",
+  "legacy": {
+    "experiments/sa2/compare/c01_arith.sa2": {
+      "sha256": "76e2fc11ce6c5333f1d174d61c879b12c488102b6ffcdfaba52163a002577739",
+      "expanded_lines": 20
+    },
+    "experiments/sa2/compare/c02_branch_ternary.sa2": {
+      "sha256": "7ee6fe761ce6e02c4b2c29c89cab531508224b40cd18b3bda5b9cc0a2669b4e8",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/compare/c03_for_sum.sa2": {
+      "sha256": "21d2e40e35e8509e3cc90e4e51aaf4ddc1b32738be1643b5900842abf9900f16",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/compare/c03_for_sum.seg33.sugar.sa2": {
+      "sha256": "21d2e40e35e8509e3cc90e4e51aaf4ddc1b32738be1643b5900842abf9900f16",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/compare/c03_for_sum.seg34.sugar.sa2": {
+      "sha256": "0eaad4e899d3358b4efb640dd939aa37fea67190b9cfba56bc2906b25c72d48f",
+      "expanded_lines": 30
+    },
+    "experiments/sa2/compare/c04_while_gcd.sa2": {
+      "sha256": "ea56a2329dd2096b79f01d1dfb0d94de6198e4d115ec43d84c8b6fcb71219896",
+      "expanded_lines": 24
+    },
+    "experiments/sa2/compare/c04_while_gcd.seg34.sugar.sa2": {
+      "sha256": "a0cac6278b145e7b0901172cdf30612f679b32f96001d9000dfaa45d58d156b1",
+      "expanded_lines": 23
+    },
+    "experiments/sa2/compare/c05_field.sugar.sa2": {
+      "sha256": "a70e195b5e71e1f79058164aab5b86619869d8b9909a47b83f0b4b3509df1f6b",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/compare/c05_struct_field.sa2": {
+      "sha256": "a70e195b5e71e1f79058164aab5b86619869d8b9909a47b83f0b4b3509df1f6b",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/compare/c05_struct_field.sugar.sa2": {
+      "sha256": "a70e195b5e71e1f79058164aab5b86619869d8b9909a47b83f0b4b3509df1f6b",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/compare/c06_vec.sa2": {
+      "sha256": "0dc1a92abddaed237c1f10d29948b9f92de8ee0b0f49b050256b51f648a1afcd",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/compare/c06_vec.sugar.sa2": {
+      "sha256": "0dc1a92abddaed237c1f10d29948b9f92de8ee0b0f49b050256b51f648a1afcd",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/compare/c07_call.seg31.sugar.sa2": {
+      "sha256": "f03194eab61605732f0e3b76a8b9cbfc8570fb1e74b9130a3803674d3f8e0f4e",
+      "expanded_lines": 27
+    },
+    "experiments/sa2/compare/c07_string.sa2": {
+      "sha256": "023a547d5d68509a478b73b3b3de8e09f36f82aa202aba927da3dcaf380e73af",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/compare/c07_string.seg29.sugar.sa2": {
+      "sha256": "f03194eab61605732f0e3b76a8b9cbfc8570fb1e74b9130a3803674d3f8e0f4e",
+      "expanded_lines": 27
+    },
+    "experiments/sa2/compare/c07_string.sugar.sa2": {
+      "sha256": "f03194eab61605732f0e3b76a8b9cbfc8570fb1e74b9130a3803674d3f8e0f4e",
+      "expanded_lines": 27
+    },
+    "experiments/sa2/compare/c07_take.seg29.hand.sa2": {
+      "sha256": "796d94bfaefe543b472fd8b7747994c988ff8c076e60eede26170b687618dffa",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/compare/c07_take.seg29.sugar.sa2": {
+      "sha256": "796d94bfaefe543b472fd8b7747994c988ff8c076e60eede26170b687618dffa",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/compare/c07_take.seg32.embed.sa2": {
+      "sha256": "d6de6a0a8642a3e2c02625b28b3b20c2b4bff1d6883cb85e046ada044ed60c76",
+      "expanded_lines": 12
+    },
+    "experiments/sa2/compare/c08_early_return.sa2": {
+      "sha256": "9d867ca8e17314692e024bc748895d796a2f4e307de203dfdf83d612197713ce",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/compare/c09_memaddr.sa2": {
+      "sha256": "47ab63045b9c62d72e19eff0655bd7d876d5e1338ccf909954bc8ec4f0eec1b8",
+      "expanded_lines": 28
+    },
+    "experiments/sa2/compare/c09_memaddr.seg33.sugar.sa2": {
+      "sha256": "47ab63045b9c62d72e19eff0655bd7d876d5e1338ccf909954bc8ec4f0eec1b8",
+      "expanded_lines": 28
+    },
+    "experiments/sa2/compare/c09_memaddr.seg34.sugar.sa2": {
+      "sha256": "ace956dbf4f58b9f114a25c3f1a25ad2519bf6b6c1c494858d3223305557ddb0",
+      "expanded_lines": 27
+    },
+    "experiments/sa2/compare/c10_bitwise.sa2": {
+      "sha256": "bedf285bb4cef6a0cbbbb432e1a63fabb9b61748ae17d7b76ed852b1b425cb43",
+      "expanded_lines": 13
+    },
+    "experiments/sa2/compare/c10_method.hand.sa2": {
+      "sha256": "ef1b7a187856abcd98f1d9f91d751bd58947bd099d0c88ca7797e42aaa9ebf45",
+      "expanded_lines": 19
+    },
+    "experiments/sa2/compare/c10_method.sugar.sa2": {
+      "sha256": "ef1b7a187856abcd98f1d9f91d751bd58947bd099d0c88ca7797e42aaa9ebf45",
+      "expanded_lines": 19
+    },
+    "experiments/sa2/compare/c11_fib.sa2": {
+      "sha256": "23e62a2e5205c9c2d844533a232f32ca778cac8b3ac8211c51521ec0831c88ba",
+      "expanded_lines": 24
+    },
+    "experiments/sa2/compare/c12_result_tag.sa2": {
+      "sha256": "dcf72c329de0888be4e25286ea8f0c40507dc72f7a68c5c8527aa799f066e6ab",
+      "expanded_lines": 41
+    },
+    "experiments/sa2/corpus/heap_try_with_capacity.sa2": {
+      "sha256": "8cb52f6b0fada78faf198d3f42cbb44dd918d365ca97eb808cbe2505aff618bd",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/corpus/set_try_with_capacity.sa2": {
+      "sha256": "13a73d9b4dd2408b413aea1604a08a9c831cc4a52c434d1f333f2ef090ac5840",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/examples/alloc_basic.sa2": {
+      "sha256": "07e6586f6ca120489174226c5a6fd5879c17a5d8dd3771dbf5be295bc0494987",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/bitwise/basic.sa2": {
+      "sha256": "d88cf1d663c938414f5a7a75e65bcb1e7b438bf8d01dc6326aa931c343a30d23",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/bitwise/condition.sa2": {
+      "sha256": "4a78df5cac7df2f506331dddd3130b920244da0e98e8acbc423ed4fcde23097e",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/bitwise/neg_float.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: expression error (float/unknown form is a boundary) (FloatOutOfScope)"
+    },
+    "experiments/sa2/examples/bitwise/precedence.sa2": {
+      "sha256": "04d6b593c01a4f1ef85fed41ae917d0be1642d22cf736aada9739e8b5d22908a",
+      "expanded_lines": 17
+    },
+    "experiments/sa2/examples/bitwise/shifts.sa2": {
+      "sha256": "58a8a1ac2159f218b40e1e7b53796bb9be773a6e4a397d518681b0cac59488bb",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/bitwise/ternary_arm.sa2": {
+      "sha256": "26e6b54d047159313c299f0d73bbafb48905cb9e569b7c99d7b6df7273614b1a",
+      "expanded_lines": 18
+    },
+    "experiments/sa2/examples/branch_release.sa2": {
+      "sha256": "a8966e7b981eae170e681c7721aa21cbe145c3899be75a7284cd28d87ffc6644",
+      "expanded_lines": 19
+    },
+    "experiments/sa2/examples/buffer_index/neg_nonbuffer.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 6: index receiver is a register binding, not a declared buffer (SA2-DESIGN.md \u00a7109) (BufNotBufferBinding)"
+    },
+    "experiments/sa2/examples/buffer_index/neg_undeclared.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 5: index receiver is not declared by a preceding `buf NAME TYPE LEN` (SA2-DESIGN.md \u00a7109) (BufUndeclaredReceiver)"
+    },
+    "experiments/sa2/examples/buffer_index/variable_index.sa2": {
+      "sha256": "35122758f9584813884333321cdfdd26c4baae20f239807a3e8166845b795911",
+      "expanded_lines": 28
+    },
+    "experiments/sa2/examples/buffer_index/zero_init.sa2": {
+      "sha256": "2de300dcfdd793d966b05f3824f9acec16f23cb6278f373a00a51b61f0f10a2e",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/call/expr.sa2": {
+      "sha256": "f1118c90505fd71344e4efe6786a0e802ec15b164901084e636887abb5023930",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/call/void_call.sa2": {
+      "sha256": "18da5858db178a8339dc3c8307ed2393e4a1b53ce4cc3b782990296ffb09c756",
+      "expanded_lines": 13
+    },
+    "experiments/sa2/examples/const/block.lit.sa2": {
+      "sha256": "bf14ab370b2ba07b56dd515f470c6791479a54040e34d5918e9efea8696d1df2",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/const/block.sa2": {
+      "sha256": "bf14ab370b2ba07b56dd515f470c6791479a54040e34d5918e9efea8696d1df2",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/const/chain.lit.sa2": {
+      "sha256": "cfe173c5269d4e01fd2589d1f7ccddce76afd9a74160219fe649756e1910e1c9",
+      "expanded_lines": 8
+    },
+    "experiments/sa2/examples/const/chain.sa2": {
+      "sha256": "cfe173c5269d4e01fd2589d1f7ccddce76afd9a74160219fe649756e1910e1c9",
+      "expanded_lines": 8
+    },
+    "experiments/sa2/examples/const/cond.lit.sa2": {
+      "sha256": "026f2b70012beb195f49c4100edbe9d6f371dd2d128dfa1837c2a3ddebf54713",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/const/cond.sa2": {
+      "sha256": "026f2b70012beb195f49c4100edbe9d6f371dd2d128dfa1837c2a3ddebf54713",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/const/expr.lit.sa2": {
+      "sha256": "d4412dd81b41779226d62468bd92d13ac4a67de27729fb49e6c1fdc79d9e2b9c",
+      "expanded_lines": 9
+    },
+    "experiments/sa2/examples/const/expr.sa2": {
+      "sha256": "d4412dd81b41779226d62468bd92d13ac4a67de27729fb49e6c1fdc79d9e2b9c",
+      "expanded_lines": 9
+    },
+    "experiments/sa2/examples/const/memaddr.lit.sa2": {
+      "sha256": "37d2ce506d4eaff4637d206ebd42db582256a99947e1977fa100d62bfcbc9acc",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/const/memaddr.sa2": {
+      "sha256": "37d2ce506d4eaff4637d206ebd42db582256a99947e1977fa100d62bfcbc9acc",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/const/shadow.lit.sa2": {
+      "sha256": "6a80ead34682e47d021e38fc14487c93183af52bd61e961c73ea8e8838538151",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/const/shadow.sa2": {
+      "sha256": "6a80ead34682e47d021e38fc14487c93183af52bd61e961c73ea8e8838538151",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/continue_skip.sa2": {
+      "sha256": "52dd8f13631a705583cd24f1912da2d576275f472ff75fa19bfecf9abdf17a9a",
+      "expanded_lines": 32
+    },
+    "experiments/sa2/examples/enum/basic.sa2": {
+      "sha256": "df9091de960a3a8b279d2bda675e7cc125eef8bf8d58828d60004f302dc5a819",
+      "expanded_lines": 13
+    },
+    "experiments/sa2/examples/enum/narrow.sa2": {
+      "sha256": "c86e1b6508a67ddacde54ff0042ec7974b050f99e66f976be5f5bed1f6d3ec71",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/enum/wide.sa2": {
+      "sha256": "c3f59987969ff9b19cfcff33113f6301807d5567615be7222efeb5bab2bf6cb9",
+      "expanded_lines": 16
+    },
+    "experiments/sa2/examples/expr/call_nested.sa2": {
+      "sha256": "4df086807ebd7032fed7a01623296c8b987871d1150c7c1e1e0ea8119654d8bf",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/expr/compare_rvalue.sa2": {
+      "sha256": "1b46d9584e67673fac16db7ef97ab6c74a60d19b2e2faaa57a19c82bafdb9a65",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/expr/compound.sa2": {
+      "sha256": "8a0e68d171ffef6c4a932e929497a1412cfac830403c24a74b81bcd2313e9d11",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/expr/if_chain.sa2": {
+      "sha256": "67982e46d04d5aaed2125dd27803a31bb586546ff7ae8fd2c4113fef6ec74690",
+      "expanded_lines": 29
+    },
+    "experiments/sa2/examples/expr/loop_cond.sa2": {
+      "sha256": "4021128e07211010e4f9e7542af5e9fcd4b7ab3f3b1c5c5b6d14f6249a030afa",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/examples/expr/parens.sa2": {
+      "sha256": "125454ca03af0d01c0c0606dcb50f70f953ecc6e69f1262b2960318030d041cf",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/expr/precedence.sa2": {
+      "sha256": "ccdf8f28375c9f709cb12fcd71b5f7b7cfdbf5e078a4675afee0ad07ed959a80",
+      "expanded_lines": 11
+    },
+    "experiments/sa2/examples/expr/truthiness.sa2": {
+      "sha256": "2bd0b45dc6150485974ba06a716137397cd41c8c866c0991f8bcff2582bee7f2",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/fnptr_call/param.sa2": {
+      "sha256": "41601a25e381dccfcf0e38802fd2330b86e0ddc72142e4ff3f481c69c2522260",
+      "expanded_lines": 30
+    },
+    "experiments/sa2/examples/fnptr_call/vtable.sa2": {
+      "sha256": "779d2a63992ca07c6ae38a812975808b88234214fb024e5367e176b8d3321a10",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/examples/for_sum.sa2": {
+      "sha256": "04fa1ed5c71afd3919b4b3aab6c575c012b543662deaf0e071763750df602a12",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/if_else_return.sa2": {
+      "sha256": "809f1016fb96cd1f15e396632ba9148bd2e5b032fcc1379e4d061d695b665d4d",
+      "expanded_lines": 12
+    },
+    "experiments/sa2/examples/import_call/expr.sa2": {
+      "sha256": "68a9c32263bb0731da49fb846439b054013fdcd57277d3a19b1924e7bfc99c1d",
+      "expanded_lines": 9
+    },
+    "experiments/sa2/examples/let/block_auto.sa2": {
+      "sha256": "2ea863b2624c57493de3d3067745ec66d3acb47c8a337207ca63c1fc8ca07290",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/let/call.sa2": {
+      "sha256": "d2da0558e8351799238fcd30cced4c0288df38242f43a68ebc1ee2f10df40581",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/let/expr.sa2": {
+      "sha256": "b62a8cfba572f2cc7e8b8309400badafea26c5f227efaa16861fd3e97195d1a2",
+      "expanded_lines": 9
+    },
+    "experiments/sa2/examples/let/memaddr.sa2": {
+      "sha256": "686e0e239783150e4574d754a869faccb993f06e08dd585bff2d48ce3a2b9b27",
+      "expanded_lines": 13
+    },
+    "experiments/sa2/examples/loop_cond/for_sum.sa2": {
+      "sha256": "f834aaa7d2b2347ac9d310e8e0a1d096fdec73f2064a3dcdad7850cf8e976cc2",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/loop_cond/neg_if_rejected.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 8: invalid loop condition (float/unmappable form is a boundary) (BadCondition)"
+    },
+    "experiments/sa2/examples/loop_cond/while_count.sa2": {
+      "sha256": "8743da6c56a5d383cc0ff39c9af9afb7cf98d0468997822b5f26e1983bee297f",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/manual_coexist.sa2": {
+      "sha256": "a42bc4387a9fcc0316d3aae9fb97ba00ec74ba29af38376cbad409bc03b85b8a",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/match/nested.sa2": {
+      "sha256": "857408df8c26acac4df993bbab9a18535713df1251e9a61502743539183fe0ae",
+      "expanded_lines": 34
+    },
+    "experiments/sa2/examples/match/vec_release.sa2": {
+      "sha256": "d3506891785f0d5f7e257937f82832f3cbe26cff13341831bedca4b4258c5023",
+      "expanded_lines": 35
+    },
+    "experiments/sa2/examples/match/wildcard.sa2": {
+      "sha256": "d1f782467b3d88dfe7e9cb827f5a04d0feec7f9dfedde91bf1cd5d2cdb743887",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/examples/memaddr/nested_load.sa2": {
+      "sha256": "de41028076a964a6375516cb67516e423a771c046628e22360958d0902993425",
+      "expanded_lines": 12
+    },
+    "experiments/sa2/examples/memaddr/nested_shift.sa2": {
+      "sha256": "ed991f5298db368425a7b18215d3cca488ee3364e1ea2e7c9f4ace15e147f8c4",
+      "expanded_lines": 12
+    },
+    "experiments/sa2/examples/memaddr/offsets.sa2": {
+      "sha256": "efa1f36a1ea638ad8b2e849cdef2511f2c92a59a52a8f5c4451e4868b5fc090e",
+      "expanded_lines": 12
+    },
+    "experiments/sa2/examples/memaddr/ptr_chain.sa2": {
+      "sha256": "435f01dc142fca10fac400bce5f5aa4a9af0150f727cd4e7df27b0a856cdc77e",
+      "expanded_lines": 13
+    },
+    "experiments/sa2/examples/memaddr/slot_basic.sa2": {
+      "sha256": "24a993eb9ada6ce6405e9fa79a97f2adf655e541c7319fe4b9b4b9a8692922b5",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/memaddr/widths.sa2": {
+      "sha256": "b6f719532621b0fd4082a6239e00898dacf505f5e3d8318d886533dd57c2a70e",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/moved_return.sa2": {
+      "sha256": "68132e229a2a5f1897f810952d68a6901e99f6f74437968565df9e674c4126fc",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/neg_if_two_paths.sa2": {
+      "sha256": "fa0ac9505d2695e0784a40156ecb4e8a88b0fd42e057f6bfa3e9b215fac84768",
+      "expanded_lines": 20
+    },
+    "experiments/sa2/examples/neg_moved_return.sa2": {
+      "sha256": "98ac46e870e25ffd3d1dd0c4a6e7f89aab7b430c819ae28479b15d97486aa4b7",
+      "expanded_lines": 12
+    },
+    "experiments/sa2/examples/neg_nested_return.sa2": {
+      "sha256": "664008e392729a577ccdeddc1cbf03f9ed7bf43cc672f19cb1f8b3622e4525df",
+      "expanded_lines": 32
+    },
+    "experiments/sa2/examples/neg_no_double_bang.sa2": {
+      "sha256": "37c3c8063e9cfbb1b25bf48e1e57e106c8c54845d04810e03d5c6dba044594e9",
+      "expanded_lines": 7
+    },
+    "experiments/sa2/examples/nested_break.sa2": {
+      "sha256": "8f8cea93b7bb4a435bacfcc322b1f8821dcec69b4a6653a0b945b97ddbb29bb8",
+      "expanded_lines": 45
+    },
+    "experiments/sa2/examples/nested_max.sa2": {
+      "sha256": "908e19e056ff8261cfbb1e4fd43608b230dc49c3b9b711612a05440666b3a154",
+      "expanded_lines": 24
+    },
+    "experiments/sa2/examples/no_else_slot.sa2": {
+      "sha256": "4500dcf08e0aa4273cd3229a31523787d2127ad6aa64a69448f7ad595ab457a4",
+      "expanded_lines": 16
+    },
+    "experiments/sa2/examples/result/early_err.sa2": {
+      "sha256": "fb84d78c11c862d744fca730fa3d8ee6eb953c005c3e45b8c7c2dcacebc505d2",
+      "expanded_lines": 29
+    },
+    "experiments/sa2/examples/result/handwritten_match.sa2": {
+      "sha256": "b2f4f95ed82332733420e3023f7967dd2e599a740dc2332a400dc1edeaf69970",
+      "expanded_lines": 28
+    },
+    "experiments/sa2/examples/result/happy.sa2": {
+      "sha256": "b2f4f95ed82332733420e3023f7967dd2e599a740dc2332a400dc1edeaf69970",
+      "expanded_lines": 28
+    },
+    "experiments/sa2/examples/reverse_order.sa2": {
+      "sha256": "0e5c3572efc5be37a6f36a2e6669747ef059c9d753e8456b1f78992136a7e76d",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/sa_block/mixed.sa2": {
+      "sha256": "e6f1c13952e0a0fed461965e4eba759f40cfed97fdabb675b18fa2120dfdbfa5",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/sa_block/verbatim.sa2": {
+      "sha256": "890701135c6089b6c9df978a94727f5053c193e83de983df2fa27452cfbd3d45",
+      "expanded_lines": 10
+    },
+    "experiments/sa2/examples/string/basic.sa2": {
+      "sha256": "9908541a0c5e89d98ed3981e6ccc8fcd887483ec6eb7b7dffc9efc4e5e0d768c",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/string/empty.sa2": {
+      "sha256": "c16a5699c9317daa4432ba45cbd006848193ab2dbced8a4f5a878d737093992d",
+      "expanded_lines": 25
+    },
+    "experiments/sa2/examples/string/escape.sa2": {
+      "sha256": "01dad3ed4858de4602e870cd015b85575f399c569fb63f0bb2d3c93a08f93d7f",
+      "expanded_lines": 25
+    },
+    "experiments/sa2/examples/string/multiuse.sa2": {
+      "sha256": "181b76a67c4d6020cbd660ee10b9723ae4f3c37f6371a2bea77033806449e000",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/string_receiver/copy.sa2": {
+      "sha256": "ab6a91da3d6b2d4ff20af3e9eb97fbe41e965071aa8d07c9a220e7e1ba435d9a",
+      "expanded_lines": 28
+    },
+    "experiments/sa2/examples/string_receiver/param.sa2": {
+      "sha256": "bf5a02e5d622d12e2fb4b993497b7cf17aaecae38ce97840ee7777aa5826632f",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/examples/struct/basic.sa2": {
+      "sha256": "4ac31f1e48c0ef2cde8d9926d3cb7ba73d0706c51ec674119566bede33d94380",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/struct/expr_field.sa2": {
+      "sha256": "65e3af50d70fbbbc23c015186afe70313d10dd7afa5dc6c6532f158d3aecac96",
+      "expanded_lines": 21
+    },
+    "experiments/sa2/examples/struct/missing.sa2": {
+      "sha256": "c82f54edab6318904f3e147fda2f6ac5d261fcda0dd92308710356f2da2cead6",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/struct/nested.sa2": {
+      "sha256": "d9c25ebdb18018427476c602b2390c3b82ff1c5a489152720402724e71442848",
+      "expanded_lines": 24
+    },
+    "experiments/sa2/examples/struct_field/basic.sa2": {
+      "sha256": "6248baa7cbc8677299a2421942c6430e5940919b8b8169278d47bae374faaa7b",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/struct_field/offsets.sa2": {
+      "sha256": "fb7c359bc56e738a54dbd6dc7bba37c16f93aeb39958a1f2623457adb7361734",
+      "expanded_lines": 15
+    },
+    "experiments/sa2/examples/struct_method/basic.sa2": {
+      "sha256": "c49fdd610e4561c01b632a5d26e9f62a6dda7ec55ec25cab37b7033225785e0e",
+      "expanded_lines": 20
+    },
+    "experiments/sa2/examples/struct_method/write.sa2": {
+      "sha256": "e6a33c523d1b553c0e89487a71bdb8e4512de2c9606601ff0d03ae4708db47c3",
+      "expanded_lines": 16
+    },
+    "experiments/sa2/examples/ternary/basic.sa2": {
+      "sha256": "538542856ad8c1077d455844a00f0b9cb40061bca90db41a4fe5832d47bedf4e",
+      "expanded_lines": 20
+    },
+    "experiments/sa2/examples/ternary/call_arm.sa2": {
+      "sha256": "5c2d8bb1d36985ed6e2864157337fc2ff5ea0c059999c39fe5b1a24eee30f626",
+      "expanded_lines": 24
+    },
+    "experiments/sa2/examples/ternary/compound_cond.sa2": {
+      "sha256": "812ca645773f02a198f1cb64b121267ae4e81ae8f6736676885e7c398c697973",
+      "expanded_lines": 21
+    },
+    "experiments/sa2/examples/ternary/loop_cond.sa2": {
+      "sha256": "06fab86210b75ea53672d1c929f6bcf85b37943985842d4beaf3c3d22dee9f2c",
+      "expanded_lines": 34
+    },
+    "experiments/sa2/examples/ternary/neg_cond.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 6: ternary boundary: arms must be expressions and condition must be an expression (BadTernary)"
+    },
+    "experiments/sa2/examples/ternary/neg_interference.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 0: ternary slot/auto-! interference: result assigned to a release-eligible register (TernarySlotAutoBangConflict)"
+    },
+    "experiments/sa2/examples/ternary/neg_stmt.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 5: ternary boundary: arms must be expressions and condition must be an expression (BadTernary)"
+    },
+    "experiments/sa2/examples/ternary/nested.sa2": {
+      "sha256": "bd3a3d46991a460ced6901b2654b96d62a6d0c95175fefc5bde2960ef184bf25",
+      "expanded_lines": 31
+    },
+    "experiments/sa2/examples/trait/with.sa2": {
+      "sha256": "9a8eb7dcd457b0bbb17380c7650463a348ef629d22844ccaaaa99cb28b0ffa3e",
+      "expanded_lines": 29
+    },
+    "experiments/sa2/examples/trait/without.sa2": {
+      "sha256": "9a8eb7dcd457b0bbb17380c7650463a348ef629d22844ccaaaa99cb28b0ffa3e",
+      "expanded_lines": 29
+    },
+    "experiments/sa2/examples/unsigned/cmp.sa2": {
+      "sha256": "3fac1446ba500910920d51d1babe9e21397fca27bb71506a44535fe1a1c9cb44",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/examples/unsigned/condition.sa2": {
+      "sha256": "3bbf1e154be3d90b77d29e7dd50266fda95c9160a76f85966ad6bd1cd378b8d4",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/unsigned/divmod.sa2": {
+      "sha256": "3c33dd1940aa8c54c62ee1722ea64a1545eae149746dd6901c3e58eea31eaedc",
+      "expanded_lines": 14
+    },
+    "experiments/sa2/examples/unsigned/neg_float.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: expression error (float/unknown form is a boundary) (FloatOutOfScope)"
+    },
+    "experiments/sa2/examples/unsigned/neg_unmapped.sa2": {
+      "sha256": "c2399e4e81760a636c3081307cfba96e63a83b5bcde95c4c874e916f76c4bb19",
+      "expanded_lines": 9
+    },
+    "experiments/sa2/examples/unsigned/precedence.sa2": {
+      "sha256": "416fe59e9fead21fae77052cedbcb4bb9497b2413a2b41ddc73ac4c351c1e620",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/examples/unsigned/ternary_arm.sa2": {
+      "sha256": "cfcdd0f9e78cc12bec69ef341398474cd4a89ab0d701bdae49241ea0b4206aff",
+      "expanded_lines": 22
+    },
+    "experiments/sa2/examples/vec/basic.sa2": {
+      "sha256": "a4a41faf8033a6cf03718dd2950d3741ad8d8d1554e0fa925584ff4afb023304",
+      "expanded_lines": 27
+    },
+    "experiments/sa2/examples/vec/struct_elem.sa2": {
+      "sha256": "1c3563a7036cdbe96d056a4c54a5ded9ec098b1ea8955c34fa9e0f2a2bbaeb6d",
+      "expanded_lines": 18
+    },
+    "experiments/sa2/examples/while_count.sa2": {
+      "sha256": "233f8a3c0463dc32dd4d41ba231b513f9382e3b8aa8b0820daa80b1024b88db6",
+      "expanded_lines": 26
+    },
+    "experiments/sa2/harden1/barrier.sa2": {
+      "sha256": "642e39ae06793f15f5aa9d04526064d7a371dd8f737668e61a30010bfefcace3",
+      "expanded_lines": 105
+    },
+    "experiments/sa2/harden1/growvec.sa2": {
+      "sha256": "a27ac1a2f691bbf5b8c4061924728b1e1e790f8df08db0df17ffe0ea615cbe5f",
+      "expanded_lines": 331
+    },
+    "experiments/sa2/harden1/mock_io.sa2": {
+      "sha256": "e84d4ac63c6b5cb835e65f73005b5ccc295d49548fbdbca814f913bb88ac0cf1",
+      "expanded_lines": 172
+    },
+    "experiments/sa2/harden1/mpsc_list.sa2": {
+      "sha256": "f9b6eca27f6de2cc771056e5855a991abb695a35c13e1077b837e88f2e3cd025",
+      "expanded_lines": 260
+    },
+    "experiments/sa2/harden1/mutex.sa2": {
+      "sha256": "e65011df5edf74866e5f0d4883e9711965ab2f527c64928dd3e3c72d6ef1a2e8",
+      "expanded_lines": 185
+    },
+    "experiments/sa2/harden1/once.sa2": {
+      "sha256": "86e86e647b1bbfc9cbb37e048d670181b1e9dffd296ed77d0bf006b678b979a8",
+      "expanded_lines": 375
+    },
+    "experiments/sa2/harden1/raw.sa2": {
+      "sha256": "ea28f3a685d44b2c15b90ddb5078ca0c9a097bf44939ec546a80717a01474a6e",
+      "expanded_lines": 340
+    },
+    "experiments/sa2/harden1/sort.sa2": {
+      "sha256": "d40ef508e9cd6e863444ad28db51cd5991a0c5dd69da583799e9afb2a515f105",
+      "expanded_lines": 164
+    },
+    "experiments/sa2/harden2/binary_heap.sa2": {
+      "sha256": "499d51f0bb3c10ca79cc3057e2c935d38aab31eb44f8a8b6d045a6da12bfc95c",
+      "expanded_lines": 3041
+    },
+    "experiments/sa2/harden2/btree_map.sa2": {
+      "sha256": "4a728b60d376896a10ef7d113f936c89bdd9b1e4e1a11171fc9909a0d69fd5b5",
+      "expanded_lines": 2429
+    },
+    "experiments/sa2/harden2/btree_set.sa2": {
+      "sha256": "d629da4e0623884cb8a7af43c5463abb045242b0b51fd4e69d9a238ea8d8b179",
+      "expanded_lines": 1100
+    },
+    "experiments/sa2/harden2/hashmap.sa2": {
+      "sha256": "fc57d059dd7dc5df8db5c44db2f115d86f5d59318617faf18d99e84211be534f",
+      "expanded_lines": 2856
+    },
+    "experiments/sa2/harden2/hashset.sa2": {
+      "sha256": "99e9bb86dea7374a4fc9a7e7eb220522f5c1706d759e7e70966459433ec2d38d",
+      "expanded_lines": 1093
+    },
+    "experiments/sa2/harden2/linked_list.sa2": {
+      "sha256": "5441096a8529d87208624eb9dc99295c591ce84c520263bed817deb46ebcf0f0",
+      "expanded_lines": 1184
+    },
+    "experiments/sa2/harden2/mpsc.sa2": {
+      "sha256": "d90498f0c266e6fba21e82a9ddf5b07aac1e63a0756b6c2ea28ac8666020bc8f",
+      "expanded_lines": 787
+    },
+    "experiments/sa2/harden2/vec.sa2": {
+      "sha256": "bd1aa071cfdb0d9f8b2e21ced111de419ffa07e2d523ab8667164228429d3026",
+      "expanded_lines": 1530
+    },
+    "experiments/sa2/harden2/vec_deque.sa2": {
+      "sha256": "64593278eaa985afa0bdc7f17b1134bc4243ae534b02b18044fe3cf3e2bbdd8d",
+      "expanded_lines": 5009
+    },
+    "experiments/sa2/prod1/bad/bad.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 6: expression error (float/unknown form is a boundary) (FloatOutOfScope)"
+    },
+    "experiments/sa2/prod1/mod.sa2": {
+      "sha256": "9eca3cabde17a6bcaa02c25a50309ce8de32ae4d31c444e9b5a62a53cacd772a",
+      "expanded_lines": 42
+    },
+    "experiments/sa2/util/binary_heap.util.s12.sa2": {
+      "sha256": "8b2eda3489663fad817548e5a6d5545aa6fa05f06462d23110e12b02f017a46f",
+      "expanded_lines": 3018
+    },
+    "experiments/sa2/util/binary_heap.util.s13.sa2": {
+      "sha256": "0401c4f3ca85315fc1235d59d58dae61760106d1c4551de19c4f6b23b2b9903c",
+      "expanded_lines": 3016
+    },
+    "experiments/sa2/util/binary_heap.util.s14.sa2": {
+      "sha256": "0401c4f3ca85315fc1235d59d58dae61760106d1c4551de19c4f6b23b2b9903c",
+      "expanded_lines": 3016
+    },
+    "experiments/sa2/util/binary_heap.util.s15.sa2": {
+      "sha256": "de7fd9a3d86cdd965cfbb0b22d826f85189efff615d04039e67c133b03f330c6",
+      "expanded_lines": 3016
+    },
+    "experiments/sa2/util/binary_heap.util.sa2": {
+      "sha256": "ec1b3a788096bb69727a2916e87166bf3d532b27a9c15a68495cf0e5a87a11cc",
+      "expanded_lines": 3030
+    },
+    "experiments/sa2/util/hashmap.util.s12.sa2": {
+      "sha256": "0b24b242608b8625f0b03bcd68eb03c93ee568be3779fbdc160ac622de3eca4c",
+      "expanded_lines": 2652
+    },
+    "experiments/sa2/util/hashmap.util.s13.sa2": {
+      "sha256": "6dbafd86a7fdbe9417f2d4ad9fdd6156b858100f23f9f2f6eacdcf7bcedf0eaf",
+      "expanded_lines": 2652
+    },
+    "experiments/sa2/util/hashmap.util.s14.sa2": {
+      "sha256": "7596a7ee21f89b3b629b2518d67f4e3ac3826eedeb3ea60eab3533029b059f3b",
+      "expanded_lines": 2648
+    },
+    "experiments/sa2/util/hashmap.util.s15.sa2": {
+      "sha256": "0d2708d8ce0dd28468f025d4b754743f93fb4d63a3081a80c12e400ef708d8da",
+      "expanded_lines": 2648
+    },
+    "experiments/sa2/util/hashmap.util.sa2": {
+      "sha256": "5cf64cd79a1695ee19bd99c2cf5314d271ba36435860c260dc514fecead8cabd",
+      "expanded_lines": 2690
+    },
+    "experiments/sa2/util/vec_deque.util.s12.sa2": {
+      "sha256": "8865f03d3c95f5da3eb7d314364c16a5c9cc9d92b9a5f5148e4cee31551f3988",
+      "expanded_lines": 4991
+    },
+    "experiments/sa2/util/vec_deque.util.s13.sa2": {
+      "sha256": "f07b966b47b8b85504d7a0105134fb05c20c1265465946a85c017f2a255910f2",
+      "expanded_lines": 4947
+    },
+    "experiments/sa2/util/vec_deque.util.s14.sa2": {
+      "sha256": "f07b966b47b8b85504d7a0105134fb05c20c1265465946a85c017f2a255910f2",
+      "expanded_lines": 4947
+    },
+    "experiments/sa2/util/vec_deque.util.s15.sa2": {
+      "sha256": "f07b966b47b8b85504d7a0105134fb05c20c1265465946a85c017f2a255910f2",
+      "expanded_lines": 4947
+    },
+    "experiments/sa2/util/vec_deque.util.sa2": {
+      "sha256": "5fce7806000432690f3c9221e8b4a4cf71e49aab665587586accf0faf3c02970",
+      "expanded_lines": 4952
+    },
+    "src/sa2/test_corpus/n2a/question_outside_result_fn.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: QuestionOutsideResultFn: `?` is only allowed in a function declared `-> Result(<ty>):`: name 'x' (QuestionOutsideResultFn)"
+    },
+    "src/sa2/test_corpus/n2a/question_subject_not_result.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: QuestionSubjectNotResult: `?` subject is not provably a Result binding: name 'n' (QuestionSubjectNotResult)"
+    },
+    "src/sa2/test_corpus/n2a/result_payload_type_mismatch.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: ResultPayloadTypeMismatch: Ok/Err payload does not match the declared Result type: name 'Ok' (ResultPayloadTypeMismatch)"
+    },
+    "src/sa2/test_corpus/n2a/return_err.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: ResultReturnNotPayload: inside `-> Result(<ty>):` a `return` must carry a bare payload of type <ty>; `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning a Result record are not supported (payload-return semantic, SA2-DESIGN.md \u00a7127; no `?` on call; no Result propagation redesign): name 'Err' (ResultReturnNotPayload)"
+    },
+    "src/sa2/test_corpus/n2a/return_ok.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: ResultReturnNotPayload: inside `-> Result(<ty>):` a `return` must carry a bare payload of type <ty>; `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning a Result record are not supported (payload-return semantic, SA2-DESIGN.md \u00a7127; no `?` on call; no Result propagation redesign): name 'Ok' (ResultReturnNotPayload)"
+    },
+    "src/sa2/test_corpus/n2a/return_result_err.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: ResultReturnNotPayload: inside `-> Result(<ty>):` a `return` must carry a bare payload of type <ty>; `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning a Result record are not supported (payload-return semantic, SA2-DESIGN.md \u00a7127; no `?` on call; no Result propagation redesign): name 'Err' (ResultReturnNotPayload)"
+    },
+    "src/sa2/test_corpus/n2a/return_result_ok.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: ResultReturnNotPayload: inside `-> Result(<ty>):` a `return` must carry a bare payload of type <ty>; `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning a Result record are not supported (payload-return semantic, SA2-DESIGN.md \u00a7127; no `?` on call; no Result propagation redesign): name 'Ok' (ResultReturnNotPayload)"
+    },
+    "src/sa2/test_corpus/n2a/return_result_record.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: ResultReturnNotPayload: inside `-> Result(<ty>):` a `return` must carry a bare payload of type <ty>; `return Ok(...)`, `return Err(...)`, `return Result.Ok(...)`/`return Result.Err(...)`, and returning a Result record are not supported (payload-return semantic, SA2-DESIGN.md \u00a7127; no `?` on call; no Result propagation redesign): name 'r' (ResultReturnNotPayload)"
+    },
+    "src/sa2/test_corpus/n3/empty_sa_block.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: empty @sa: block: no deeper-indented SA line follows the header (SA2-DESIGN.md \u00a797) (EmptySaBlock)"
+    },
+    "src/sa2/test_corpus/n3/sa_block_name_not_tracked.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: SaBlockNameNotTracked: name bound inside `@sa:` is not scope-tracked; `@sa:` disables phase-2 scope tracking and scope-exit auto-`!` inside the block (no `name =`, no auto `!`, no `transfer`/`return` processing) and `@sa:` content is verbatim \u2014 re-binding a name already bound outside `@sa:` silently shadows it and cannot be kept auto-`!`-consistent (SA2-DESIGN.md \u00a797; R-2). Use a distinct inner name or `!name`-release it. (SaBlockNameNotTracked)"
+    },
+    "src/sa2/test_corpus/n3/sa_block_not_statement.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 4: @sa: is only allowed as a standalone statement-line block header (SA2-DESIGN.md \u00a797) (SaBlockNotStatement)"
+    },
+    "tests/sa2_core/fixtures/boundaries.sa2": {
+      "sha256": "ce6fe7b527f583947c0098efe294af47f700865f938130c1b9efc33e40e50926",
+      "expanded_lines": 13
+    },
+    "tests/sa2_core/fixtures/emit_message.sa2": {
+      "sha256": "2b60cf8d8e1190343ab70e6b62d01d927ab48e1e228dffd50590be71c8c37fd5",
+      "expanded_lines": 14
+    },
+    "tests/sa2_core/fixtures/for_invalid.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: invalid loop condition (float/unmappable form is a boundary) (BadCondition)"
+    },
+    "tests/sa2_core/fixtures/heap_peek.sa2": {
+      "sha256": "be3f9fbb0cd45beefc3d087eb72a06b6e45cfce620a235a196150c4e058f6ded",
+      "expanded_lines": 19
+    },
+    "tests/sa2_core/fixtures/if_invalid.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 5: expected exactly '} else {' (BadElse)"
+    },
+    "tests/sa2_core/fixtures/owned_locals.sa2": {
+      "sha256": "1c1d74de5ac1e18cfa475a4dd68db8b63e56d2cb7d84ec9b3bd8d2f266325278",
+      "expanded_lines": 20
+    },
+    "tests/sa2_core/fixtures/scope_invalid.sa2": {
+      "sha256": "37428a020f6913be95ba12177615e920e491e9957151ded7b39185e9686402da",
+      "expanded_lines": 7
+    },
+    "tests/sa2_core/fixtures/while_invalid.sa2": {
+      "rc": 1,
+      "diagnostic": "error: line 3: loop line must end with '{' (BadLoopLine)"
+    }
+  },
+  "density": {
+    "experiments/sa2/harden1/barrier.sa2": {
+      "sha256": "642e39ae06793f15f5aa9d04526064d7a371dd8f737668e61a30010bfefcace3",
+      "expanded_lines": 105
+    },
+    "experiments/sa2/harden1/growvec.sa2": {
+      "sha256": "a27ac1a2f691bbf5b8c4061924728b1e1e790f8df08db0df17ffe0ea615cbe5f",
+      "expanded_lines": 331
+    },
+    "experiments/sa2/harden1/mock_io.sa2": {
+      "sha256": "e84d4ac63c6b5cb835e65f73005b5ccc295d49548fbdbca814f913bb88ac0cf1",
+      "expanded_lines": 172
+    },
+    "experiments/sa2/harden1/mpsc_list.sa2": {
+      "sha256": "f9b6eca27f6de2cc771056e5855a991abb695a35c13e1077b837e88f2e3cd025",
+      "expanded_lines": 260
+    },
+    "experiments/sa2/harden1/mutex.sa2": {
+      "sha256": "e65011df5edf74866e5f0d4883e9711965ab2f527c64928dd3e3c72d6ef1a2e8",
+      "expanded_lines": 185
+    },
+    "experiments/sa2/harden1/once.sa2": {
+      "sha256": "86e86e647b1bbfc9cbb37e048d670181b1e9dffd296ed77d0bf006b678b979a8",
+      "expanded_lines": 375
+    },
+    "experiments/sa2/harden1/raw.sa2": {
+      "sha256": "ea28f3a685d44b2c15b90ddb5078ca0c9a097bf44939ec546a80717a01474a6e",
+      "expanded_lines": 340
+    },
+    "experiments/sa2/harden1/sort.sa2": {
+      "sha256": "d40ef508e9cd6e863444ad28db51cd5991a0c5dd69da583799e9afb2a515f105",
+      "expanded_lines": 164
+    },
+    "experiments/sa2/harden2/binary_heap.sa2": {
+      "sha256": "499d51f0bb3c10ca79cc3057e2c935d38aab31eb44f8a8b6d045a6da12bfc95c",
+      "expanded_lines": 3041
+    },
+    "experiments/sa2/harden2/btree_map.sa2": {
+      "sha256": "4a728b60d376896a10ef7d113f936c89bdd9b1e4e1a11171fc9909a0d69fd5b5",
+      "expanded_lines": 2429
+    },
+    "experiments/sa2/harden2/btree_set.sa2": {
+      "sha256": "d629da4e0623884cb8a7af43c5463abb045242b0b51fd4e69d9a238ea8d8b179",
+      "expanded_lines": 1100
+    },
+    "experiments/sa2/harden2/hashmap.sa2": {
+      "sha256": "fc57d059dd7dc5df8db5c44db2f115d86f5d59318617faf18d99e84211be534f",
+      "expanded_lines": 2856
+    },
+    "experiments/sa2/harden2/hashset.sa2": {
+      "sha256": "99e9bb86dea7374a4fc9a7e7eb220522f5c1706d759e7e70966459433ec2d38d",
+      "expanded_lines": 1093
+    },
+    "experiments/sa2/harden2/linked_list.sa2": {
+      "sha256": "5441096a8529d87208624eb9dc99295c591ce84c520263bed817deb46ebcf0f0",
+      "expanded_lines": 1184
+    },
+    "experiments/sa2/harden2/mpsc.sa2": {
+      "sha256": "d90498f0c266e6fba21e82a9ddf5b07aac1e63a0756b6c2ea28ac8666020bc8f",
+      "expanded_lines": 787
+    },
+    "experiments/sa2/harden2/vec.sa2": {
+      "sha256": "bd1aa071cfdb0d9f8b2e21ced111de419ffa07e2d523ab8667164228429d3026",
+      "expanded_lines": 1530
+    },
+    "experiments/sa2/harden2/vec_deque.sa2": {
+      "sha256": "64593278eaa985afa0bdc7f17b1134bc4243ae534b02b18044fe3cf3e2bbdd8d",
+      "expanded_lines": 5009
+    },
+    "experiments/asm_exp/programs/p1_arith.sa": {
+      "sha256": "fa3afd6906607e53284e3e620dff2bd032d03c50fa88562f7b2910c9376ffe85",
+      "expanded_lines": 7
+    },
+    "experiments/asm_exp/programs/p2_if.sa": {
+      "sha256": "811dec8999b7acbde60fad6676611f1507992b5bf2c18dd47b27dead914177e3",
+      "expanded_lines": 10
+    },
+    "experiments/asm_exp/programs/p3_while.sa": {
+      "sha256": "bf9880e7e7dfaabba02a002bf986d0308dc0aa06c7b8930736e763643cbfd0f3",
+      "expanded_lines": 23
+    },
+    "experiments/asm_exp/programs/p4_call.sa": {
+      "sha256": "c8734374606b6bce8a9f10fc52385ce535edd3b97e13467b6ffc0c3d9d64ae46",
+      "expanded_lines": 10
+    },
+    "experiments/asm_exp/programs/p5_print.sa": {
+      "sha256": "f8f7197a3afa6bd03a6655f379bab619b6bf51d4bce9ec4c4549273b80a7d71c",
+      "expanded_lines": 9
+    }
+  }
+}
