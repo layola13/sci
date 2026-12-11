@@ -1,0 +1,288 @@
+{
+  "redis": {
+    "sites": 1538,
+    "instructions_removed": 1663,
+    "changed_functions": 227,
+    "forms": {
+      "movzbl": 134,
+      "movq": 1400,
+      "movzbq": 4
+    },
+    "all_emitted_diffs_matched": true,
+    "old_s": "784b3605867ddd744384df702ef8e358822302a0677141cd60185a7d4b3ca573",
+    "new_s": "abdd2f804e2b9dd86a90c4135d869349982f3b4df6cd5539431ce3f323f1d94c",
+    "old_bin": "6e6296a78c04c09d9bd69d87fff624bd08d8e5a035edfce83a17c484d9eb9f3c",
+    "new_bin": "0916a02ddbc39eb9259e63cee1f33ef9e18796fe9e85ed352427b599cf817261",
+    "sections_old": {
+      ".text": {
+        "bytes": 1750877,
+        "sha256": "5bb0768f05a46581f2ac9700b2433a544cda96b50bac2e6dd32cdf2d52c95a1d"
+      },
+      ".rodata": {
+        "bytes": 174516,
+        "sha256": "19b1af35efd1a39561df7a15df8d2cef978cd20f71e6620f7826541c21ffa3b2"
+      },
+      ".data": {
+        "bytes": 19640,
+        "sha256": "66655e9608200c114cabaa950fa914732e5f98c80034ecb77870c46298c8a9a1"
+      }
+    },
+    "sections_new": {
+      ".text": {
+        "bytes": 1745917,
+        "sha256": "334a10b0fca74a3cec3b51f29fbd8e0d870f0ece0bbadaf0d7e6cb8d74e0d034"
+      },
+      ".rodata": {
+        "bytes": 174516,
+        "sha256": "edcad7cfed3a650d16839f2f5bb567593a2e682bc1ed3229b1d87991bf722213"
+      },
+      ".data": {
+        "bytes": 19640,
+        "sha256": "14f24d6a2345c2efa3a6acf620cba1476ba9eff7c3e93a612f3a14a5ddf5b571"
+      }
+    }
+  },
+  "nginx": {
+    "sites": 579,
+    "instructions_removed": 630,
+    "changed_functions": 101,
+    "forms": {
+      "movzbl": 142,
+      "movq": 415,
+      "movslq": 16,
+      "movzwl": 2,
+      "movl": 4
+    },
+    "all_emitted_diffs_matched": true,
+    "old_s": "6c1eddcf0febbe510799ea4c433f86b1ef8fe75bc59224c3b71f4356021e76bd",
+    "new_s": "9cb0826dd6772b748014ca6b2628711f55868785edb78932a2fae48210375e4e",
+    "old_bin": "08e94e4f028dc49ecb6b336b37c126850b2de7ee1a124e6c403e0890f18ef965",
+    "new_bin": "01bd0d5ad0d675f0721c61c1b0e164b6a6f42a979adab5f0eb2594fbd6a0fe4b",
+    "sections_old": {
+      ".text": {
+        "bytes": 1606317,
+        "sha256": "c79047dfdd37b42e2aedd8d706d44a41d927202d833fc540d5bd3bcc46a60439"
+      },
+      ".rodata": {
+        "bytes": 199144,
+        "sha256": "05580fec69880e69bfadb94e4bb83b84324ed14439bf3db535456a49258ba00a"
+      },
+      ".data": {
+        "bytes": 19600,
+        "sha256": "e254a7bd95eb3e5c506961360810ae0588842acfb4fa60f63850164c563c0d71"
+      }
+    },
+    "sections_new": {
+      ".text": {
+        "bytes": 1604397,
+        "sha256": "60c9c2b769bb16f6f97c9c087f144fb65fa8227fecd7f0ec8b74bd1e5afaa2ea"
+      },
+      ".rodata": {
+        "bytes": 199144,
+        "sha256": "67175b83824915171c7f2ee21cdbc8acfb223ecfb3ac02789b9bf45225580f54"
+      },
+      ".data": {
+        "bytes": 19600,
+        "sha256": "88c63eea0a5d2dbd3848d069433bc5400762de893ff7cad24a1f0e723d8f8147"
+      }
+    }
+  },
+  "actual_ordinary_compute_path": {
+    "GET-benchkey": {
+      "old_application_instructions_per_request": 4061.0,
+      "new_application_instructions_per_request": 3831.0,
+      "removed_per_request": 230.0,
+      "percent_removed": 5.663629647869984,
+      "affected_live_functions": 11,
+      "per_function_removed": {
+        "sla__siphash13_span": 52.0,
+        "sla__parse_i64_range__sret": 45.0,
+        "sla__append_i64": 5.0,
+        "sla__fh_peek": 0.0,
+        "sla__entry_expired": 2.0,
+        "sla__find_line__sret": 45.0,
+        "sla__resp_bulk": 8.0,
+        "sla__view_parse": 0.0,
+        "sla__view_off": 0.0,
+        "sla__view_len": 2.0,
+        "sla__view_eq_lit_ci": 18.0,
+        "sla__view_eq_vec": 40.0,
+        "sla__view_hash": 0.0,
+        "sla__view_classify": 0.0,
+        "sla__idx_probe_view__sret": 12.0,
+        "sla__store_find_slot_view__sret": 1.0,
+        "sla__vcmd_get": 0.0,
+        "sla__view_exec": 0.0
+      }
+    },
+    "INCR-benchcount": {
+      "old_application_instructions_per_request": 6080.0,
+      "new_application_instructions_per_request": 5699.0,
+      "removed_per_request": 381.0,
+      "percent_removed": 6.2664473684210575,
+      "affected_live_functions": 11,
+      "per_function_removed": {
+        "sla__siphash13_span": 60.0,
+        "sla__parse_i64_range__sret": 116.0,
+        "sla__parse_i64_full__sret": 0.0,
+        "sla__append_i64": 64.0,
+        "sla__fh_peek": 0.0,
+        "sla__entry_expired": 2.0,
+        "sla__find_line__sret": 49.0,
+        "sla__view_parse": 0.0,
+        "sla__view_off": 0.0,
+        "sla__view_len": 2.0,
+        "sla__view_eq_lit_ci": 24.0,
+        "sla__view_eq_vec": 50.0,
+        "sla__view_hash": 0.0,
+        "sla__view_classify": 0.0,
+        "sla__idx_probe_view__sret": 12.0,
+        "sla__store_find_slot_view__sret": 1.0,
+        "sla__vcmd_incr_by": 0.0,
+        "sla__view_exec": 1.0
+      }
+    },
+    "GET-longer": {
+      "old_application_instructions_per_request": 5841.0,
+      "new_application_instructions_per_request": 5398.0,
+      "removed_per_request": 443.0,
+      "percent_removed": 7.584317753809278,
+      "affected_live_functions": 11,
+      "per_function_removed": {
+        "sla__siphash13_span": 164.0,
+        "sla__parse_i64_range__sret": 52.0,
+        "sla__append_i64": 5.0,
+        "sla__fh_peek": 0.0,
+        "sla__entry_expired": 2.0,
+        "sla__find_line__sret": 49.0,
+        "sla__resp_bulk": 8.0,
+        "sla__view_parse": 0.0,
+        "sla__view_off": 0.0,
+        "sla__view_len": 2.0,
+        "sla__view_eq_lit_ci": 18.0,
+        "sla__view_eq_vec": 130.0,
+        "sla__view_hash": 0.0,
+        "sla__view_classify": 0.0,
+        "sla__idx_probe_view__sret": 12.0,
+        "sla__store_find_slot_view__sret": 1.0,
+        "sla__vcmd_get": 0.0,
+        "sla__view_exec": 0.0
+      }
+    },
+    "INCR-longer": {
+      "old_application_instructions_per_request": 8196.0,
+      "new_application_instructions_per_request": 7548.0,
+      "removed_per_request": 648.0,
+      "percent_removed": 7.906295754026349,
+      "affected_live_functions": 11,
+      "per_function_removed": {
+        "sla__siphash13_span": 212.0,
+        "sla__parse_i64_range__sret": 116.0,
+        "sla__parse_i64_full__sret": 0.0,
+        "sla__append_i64": 64.0,
+        "sla__fh_peek": 0.0,
+        "sla__entry_expired": 2.0,
+        "sla__find_line__sret": 49.0,
+        "sla__view_parse": 0.0,
+        "sla__view_off": 0.0,
+        "sla__view_len": 2.0,
+        "sla__view_eq_lit_ci": 24.0,
+        "sla__view_eq_vec": 165.0,
+        "sla__view_hash": 0.0,
+        "sla__view_classify": 0.0,
+        "sla__idx_probe_view__sret": 12.0,
+        "sla__store_find_slot_view__sret": 1.0,
+        "sla__vcmd_incr_by": 0.0,
+        "sla__view_exec": 1.0
+      }
+    }
+  },
+  "ordinary_http": {
+    "first_candidate_four_client_keepalive": "ConnectionResetError: [Errno 104] Connection reset by peer (initial standard harness removed temporary logs)",
+    "supplemental_crossed_controls": {
+      "cells": "both off/on \u00d7 keepalive/churn \u00d7 1/4 clients \u00d7 4 exact repetitions",
+      "passed": 32,
+      "attempted": 32
+    },
+    "extended_four_client_keepalive": {
+      "off": {
+        "passed": 63,
+        "attempted": 64
+      },
+      "on": {
+        "passed": 64,
+        "attempted": 64
+      }
+    },
+    "remaining": "Both old and new had premature connection closure in normal cases; error types differ; no shared root cause established. Diagnostic timings may proceed, no all-green service acceptance.",
+    "extension_old_failure": {
+      "round": 8,
+      "server_was_alive": true,
+      "checked_log_lines": 13,
+      "error": "RemoteDisconnected before a complete response"
+    }
+  },
+  "release": "unchanged; candidate not adopted, no compiler source or patch in this evidence-only commit",
+  "redis_client_sha256": "45ca0f3dab87d0205c5c7b503ee40fd6020e736f49358fb9f7c6afcf04311123",
+  "wrk_strict": {
+    "finished_arms": 24,
+    "per_arm_summary": [
+      {
+        "connection": "keepalive",
+        "arm": "off",
+        "rows": 4,
+        "strict_matching": 4,
+        "zero_byte_lines": 0,
+        "unrecognized_lines": 0,
+        "confirmed_response_header": 4
+      },
+      {
+        "connection": "keepalive",
+        "arm": "on",
+        "rows": 4,
+        "strict_matching": 4,
+        "zero_byte_lines": 0,
+        "unrecognized_lines": 0,
+        "confirmed_response_header": 4
+      },
+      {
+        "connection": "keepalive",
+        "arm": "llvm",
+        "rows": 4,
+        "strict_matching": 4,
+        "zero_byte_lines": 0,
+        "unrecognized_lines": 0,
+        "confirmed_response_header": 4
+      },
+      {
+        "connection": "churn",
+        "arm": "off",
+        "rows": 4,
+        "strict_matching": 0,
+        "zero_byte_lines": 59,
+        "unrecognized_lines": 0,
+        "confirmed_response_header": 4
+      },
+      {
+        "connection": "churn",
+        "arm": "on",
+        "rows": 4,
+        "strict_matching": 0,
+        "zero_byte_lines": 81,
+        "unrecognized_lines": 0,
+        "confirmed_response_header": 4
+      },
+      {
+        "connection": "churn",
+        "arm": "llvm",
+        "rows": 4,
+        "strict_matching": 0,
+        "zero_byte_lines": 162,
+        "unrecognized_lines": 0,
+        "confirmed_response_header": 4
+      }
+    ],
+    "window_passed": false,
+    "decision": "look at strict result across ALL original 2-thread, 50-connection timed arms; fixed-count client is distinct"
+  }
+}
