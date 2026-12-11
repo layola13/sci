@@ -54,7 +54,7 @@ def main():
     shim.write_text(f'#!/bin/sh\necho "$@" >> {shim_log}\nexec {real_as} "$@"\n')
     shim.chmod(0o755)
     cache = WORK / "cache"
-    base_env = {"PATH": f"{WORK}/bin:{os.environ['PATH']}",
+    base_env = {"AS_BIN": str(shim),
                 "SA_ASM_STUB_CACHE_DIR": str(cache)}
 
     def as_calls():
@@ -78,8 +78,14 @@ def main():
     check("P2-warm-one-as", r.returncode == 0 and warm_calls == 1 and nocache_calls == 3,
           f"warm_as={warm_calls} disabled_as={nocache_calls}")
 
-    # P3 byte identity
-    same = (WORK / "hello-warm2").read_bytes() == (WORK / "hello-nocache").read_bytes()
+    # P3 byte identity, same output name both arms (FILE symbols in the
+    # symtab embed input basenames, so differing -o names differ even
+    # cache-disabled vs cache-disabled; that is pre-existing)
+    r3a, _ = build(HELLO, WORK / "hello-ident", base_env, WORK)
+    warm_bytes = (WORK / "hello-ident").read_bytes()
+    r3b, _ = build(HELLO, WORK / "hello-ident",
+                   {**base_env, "SA_ASM_STUB_CACHE_DIR": ""}, WORK)
+    same = r3a.returncode == 0 and r3b.returncode == 0 and warm_bytes == (WORK / "hello-ident").read_bytes()
     rc1, out1 = run_exe(WORK / "hello-warm2")
     rc2, out2 = run_exe(WORK / "hello-nocache")
     check("P3-exe-identical", same and (rc1, out1) == (rc2, out2),

@@ -549,8 +549,14 @@ fn zigccStubPath(allocator: std.mem.Allocator, out_path: []const u8, name: []con
 fn externalStub(allocator: std.mem.Allocator, name: []const u8, fallback: []const u8) ![]const u8 {
     const env_name = if (std.mem.eql(u8, name, "entry")) "SA_ASM_ENTRY_STUB" else "SA_ASM_RUNTIME_STUB";
     if (sio.getEnvVarOwned(allocator, env_name)) |path| {
-        if (path.len > 0) return path;
-        allocator.free(path);
+        defer allocator.free(path);
+        if (path.len > 0) {
+            // The env var points AT a stub file (see runtime_stub note);
+            // return its contents. Returning the path itself would write
+            // the path text into the stub source and silently assemble
+            // that instead of the intended stub.
+            return sio.cwd().readFileAlloc(allocator, path, 16 * 1024 * 1024);
+        }
     } else |_| {}
     return allocator.dupe(u8, fallback);
 }
@@ -765,7 +771,21 @@ fn resolveStubObject(
     defer allocator.free(dir);
     const key = stubObjectKeyHex(name, stub_src, as);
     const cache_path = try std.fmt.allocPrint(allocator, "{s}/{s}-{s}.o", .{ dir, name, key[0..] });
-    if (cachedStubObjectValid(allocator, cache_path)) return cache_path;
+    if (cachedStubObjectValid(allocator, cache_path)) {
+        // Copy the hit back to the per-build object path so the linker
+        // sees the same input name as a cache-disabled build; linking
+        // the cache path directly would change FILE symbols in the exe
+        // symtab and break byte-identity with the disabled arm.
+        if (sio.cwd().readFileAlloc(allocator, cache_path, 4 * 1024 * 1024)) |bytes| {
+            defer allocator.free(bytes);
+            if (sio.cwd().createFile(fallback_o, .{ .truncate = true })) |file| {
+                var f = file;
+                defer f.close();
+                if (f.writeAll(bytes)) |_| return fallback_o else |_| {}
+            } else |_| {}
+        } else |_| {}
+        return cache_path;
+    }
     if (!try assemble(allocator, as, stub_s, fallback_o, stderr)) return null;
     storeStubObjectCache(allocator, cache_path, fallback_o);
     return fallback_o;
