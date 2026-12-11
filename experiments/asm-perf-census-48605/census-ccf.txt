@@ -1,0 +1,26 @@
+PASS p01_udiv10_max asm=156 llvm=156 asmbuild_rc=0 llvmbuild_rc=0
+PASS p02_udiv100_big asm=28 llvm=28 asmbuild_rc=0 llvmbuild_rc=0
+PASS p03_udiv3_fallback asm=79 llvm=79 asmbuild_rc=0 llvmbuild_rc=0
+PASS p04_udiv8192_pow2 asm=67 llvm=67 asmbuild_rc=0 llvmbuild_rc=0
+PASS p05_udiv1 asm=214 llvm=214 asmbuild_rc=0 llvmbuild_rc=0
+PASS p06_udiv4294967296 asm=56 llvm=56 asmbuild_rc=0 llvmbuild_rc=0
+PASS p07_udiv1000 asm=8 llvm=8 asmbuild_rc=0 llvmbuild_rc=0
+PASS p08_udiv12 asm=108 llvm=108 asmbuild_rc=0 llvmbuild_rc=0
+PASS p09_sdiv10_neg asm=169 llvm=169 asmbuild_rc=0 llvmbuild_rc=0
+PASS p10_rot13_literal asm=0 llvm=0 asmbuild_rc=0 llvmbuild_rc=0
+PASS p11_rot13_named asm=0 llvm=0 asmbuild_rc=0 llvmbuild_rc=0
+PASS p12_rotr13 asm=17 llvm=17 asmbuild_rc=0 llvmbuild_rc=0
+PASS p13_rot_wrong_count asm=0 llvm=0 asmbuild_rc=0 llvmbuild_rc=0
+PASS p14_rot_ashr asm=0 llvm=0 asmbuild_rc=0 llvmbuild_rc=0
+PASS p15_rot_shared asm=255 llvm=255 asmbuild_rc=0 llvmbuild_rc=0
+PASS p16_rot_inplace asm=0 llvm=0 asmbuild_rc=0 llvmbuild_rc=0
+PASS p17_rot_loop64 asm=119 llvm=119 asmbuild_rc=0 llvmbuild_rc=0
+PASS p18_fresh_basic asm=7 llvm=7 asmbuild_rc=0 llvmbuild_rc=0
+PASS p19_fresh_nonzero_after asm=9 llvm=9 asmbuild_rc=0 llvmbuild_rc=0
+PASS p20_fresh_read_between asm=11 llvm=11 asmbuild_rc=0 llvmbuild_rc=0
+PASS p21_fresh_zero_var asm=5 llvm=5 asmbuild_rc=0 llvmbuild_rc=0
+PASS p22_fresh_edge asm=77 llvm=77 asmbuild_rc=0 llvmbuild_rc=0
+PASS p23_fresh_alias asm=0 llvm=0 asmbuild_rc=0 llvmbuild_rc=0
+PASS p24_fresh_two_allocs asm=3 llvm=3 asmbuild_rc=0 llvmbuild_rc=0
+PASS p25_fresh_call_between asm=13 llvm=13 asmbuild_rc=0 llvmbuild_rc=0
+TOTAL pass=25 fail=0
