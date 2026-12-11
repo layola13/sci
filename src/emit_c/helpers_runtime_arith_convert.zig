@@ -170,6 +170,7 @@ pub const chunk_runtime_arith_convert: [90]HelperDef = .{
     \\  sa_pol_state = 1;
     \\  aa = getenv("SA_POLICY_ALLOW_ALL");
     \\  if (aa && strcmp(aa, "1") == 0) {
+    \\    if (getenv("SA_POLICY_JSON") || getenv("SA_POLICY_FILE")) { fputs("[sa-policy] explicit trusted mode conflicts with a supplied policy\\n", stderr); exit(2); }
     \\    const char *af;
     \\    for (i = 0; i < 6; i++) sa_pol_cats[i].mode = 0;
     \\    sa_pol_state = 2;
