@@ -457,7 +457,7 @@ pub fn lxConnect(fd: std.posix.fd_t, addr: *const SockAddrT, len: SockLenT) !voi
 
 pub fn lxSendmsg(fd: std.posix.fd_t, msg: *const MsghdrConstT, flags: u32) !usize {
     if (comptime is_wasm) return error.Unsupported;
-    if (comptime is_linux) return try lxCheck(std.os.linux.sendmsg(fd, msg, flags));
+    if (comptime is_linux) return try lxCheck(std.os.linux.sendmsg(fd, @ptrCast(msg), flags));
     return try libcUsize(libc.sendmsg(fd, msg, @intCast(flags)));
 }
 

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 const BuildCtx = @import("ctx.zig").BuildCtx;
 const targetSaStdSyncPath = @import("paths.zig").targetSaStdSyncPath;
 const addHostThreadShimToModule = @import("llvm.zig").addHostThreadShimToModule;
@@ -29,6 +30,20 @@ fn cappedSaStdTarget(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.
     query.cpu_features_add = .empty;
     query.cpu_features_sub = .empty;
     return b.resolveTargetQuery(query);
+}
+
+/// ICU is a host system library: only a linux target identical to the
+/// build host (arch + abi) can resolve icuuc/icudata from host paths.
+/// Cross linux archives (musl, aarch64, ...) must not link it here --
+/// zig fails the whole archive build with "unable to find dynamic
+/// system library icuuc" when no target sysroot is configured, even
+/// though a static archive does not resolve symbols. The archive
+/// keeps its undefined unorm2_* references; the final user link
+/// satisfies them from the target sysroot (muse 48388 patrol).
+fn linksHostIcu(target: std.Build.ResolvedTarget) bool {
+    return target.result.os.tag == .linux and
+        target.result.cpu.arch == builtin.target.cpu.arch and
+        target.result.abi == builtin.target.abi;
 }
 
 /// build.zig lines 135-220.
@@ -95,7 +110,7 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
     addHostThreadShimToModule(b, sa_std_static_module, target.result.os.tag);
     addB64SwizzleToModule(b, sa_std_static_module);
     addTaskCtxToModule(b, sa_std_static_module, target.result);
-    if (target.result.os.tag == .linux) {
+    if (linksHostIcu(target)) {
         // Unicode normalization (ICU) for sa_unicode_normalize.
         sa_std_static_module.linkSystemLibrary("icuuc", .{});
         sa_std_static_module.linkSystemLibrary("icudata", .{});
@@ -131,7 +146,7 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
     addHostThreadShimToModule(b, sa_std_shared_module, target.result.os.tag);
     addB64SwizzleToModule(b, sa_std_shared_module);
     addTaskCtxToModule(b, sa_std_shared_module, target.result);
-    if (target.result.os.tag == .linux) {
+    if (linksHostIcu(target)) {
         // Unicode normalization (ICU) for sa_unicode_normalize.
         sa_std_shared_module.linkSystemLibrary("icuuc", .{});
         sa_std_shared_module.linkSystemLibrary("icudata", .{});
