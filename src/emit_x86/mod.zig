@@ -5,6 +5,7 @@ const rotate_idiom = @import("rotate_idiom.zig");
 const fresh_zero = @import("fresh_zero.zig");
 const loop_frame_homes = @import("loop_frame_homes.zig");
 const indexed_word_loads = @import("indexed_word_loads.zig");
+const checked_byte_equal = @import("checked_byte_equal.zig");
 const mir = @import("mir.zig");
 const lsra = @import("lsra.zig");
 const unsigned_div = @import("unsigned_div.zig");
@@ -3446,7 +3447,9 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func, leaves: *std.StringHashMap(
     var aw: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
     defer aw.deinit();
     try emitFunctionBody(&aw.writer, func);
-    if (!opt_config.loop_frame_homes and !opt_config.index_word_loads) return dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
+    const byte_leaf = opt_config.checked_byte_equal and !func.fallible and func.params.items.len == 4 and
+        func.dyn_stack.count() == 0 and func.mir != null and func.mir.?.back_edges == 1;
+    if (!opt_config.loop_frame_homes and !opt_config.index_word_loads and !byte_leaf) return dropDeadStores(func.var_offsets.allocator, writer, aw.written(), func);
     // Fail closed even when an annotated operation would otherwise look like an ordinary
     // word move. The subsequent check inspects actual lowered instructions and CFG.
     for (func.body.items) |raw| {
@@ -3458,6 +3461,10 @@ fn emitFunction(writer: *std.Io.Writer, func: *Func, leaves: *std.StringHashMap(
     var done: std.Io.Writer.Allocating = .init(func.var_offsets.allocator);
     defer done.deinit();
     try dropDeadStores(func.var_offsets.allocator, &done.writer, aw.written(), func);
+    if (byte_leaf) {
+        if (try checked_byte_equal.emitIfMatched(writer, done.written(), func.name)) return;
+        return writer.writeAll(done.written());
+    }
     if (opt_config.index_word_loads) {
         if (func.dyn_stack.count() != 0) return writer.writeAll(done.written());
         return indexed_word_loads.emit(func.var_offsets.allocator, writer, done.written());
@@ -5865,6 +5872,8 @@ pub fn emitSourceWithOpts(
         .const_fold = opts.mir_basic_passes or (opts.enabled and opts.const_fold),
         .emitter_roundtrip = opts.emitter_roundtrip,
         .hosted_heap = opts.hosted_heap,
+        .checked_byte_equal = opts.hosted_heap and opts.emitter_roundtrip and opts.mir_basic_passes and !opts.enabled and
+            !opts.cet_endbr64 and !opts.retpoline and !opts.index_word_loads and !opts.loop_frame_homes and checked_byte_equal.requested(),
         .index_word_loads = opts.index_word_loads and opts.hosted_heap and opts.emitter_roundtrip and opts.mir_basic_passes and !opts.enabled,
         .loop_frame_homes = opts.loop_frame_homes and opts.hosted_heap and opts.emitter_roundtrip and opts.mir_basic_passes and !opts.enabled,
     };

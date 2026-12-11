@@ -27,6 +27,8 @@ pub const Options = struct {
     loop_frame_homes: bool = false,
     /// Independent exact indexed word-load pilot; not combined with loop homes.
     index_word_loads: bool = false,
+    /// Independent exact, scalar checked-byte equality pilot; release default is off.
+    checked_byte_equal: bool = false,
     enabled: bool = false,
     /// mov r,r / adjacent duplicate literal-or-register loads.
     redundant_mov: bool = true,
