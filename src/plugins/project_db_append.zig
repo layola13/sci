@@ -81,6 +81,7 @@ pub fn frameCap(count: u32) usize {
 }
 pub const KeyGate = struct { column: []const u8, context: *const anyopaque, authorize: *const fn (*const anyopaque, std.mem.Allocator, []const u8) anyerror!bool };
 const KeyTrace = struct { offset: usize, a: std.mem.Allocator, wal: std.ArrayList(u64) = .empty };
+const HistoricalRows = struct { a: std.mem.Allocator, rows: std.ArrayList([]const u8) = .empty };
 const Meta = struct {
     magic: []const u8,
     version: u32,
@@ -121,7 +122,7 @@ fn schemaWidth(v: Meta, unique: bool) !usize {
 }
 /// The broker accepts only native v1 complete INSERT records. It does not
 /// implement recovery, skip stale frames, or silently accept a new record type.
-fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, expected_rows: ?u64, keys: ?*KeyTrace) !Tip {
+fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, expected_rows: ?u64, keys: ?*KeyTrace, historical: ?*HistoricalRows) !Tip {
     var pos: usize = 0;
     var tip = start;
     var id: ?u64 = null;
@@ -145,6 +146,7 @@ fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, expect
                     if (k.offset > width or 8 > width - k.offset) return error.Unsupported;
                     try k.wal.append(k.a, std.mem.readInt(u64, p[10 + k.offset ..][0..8], .little));
                 }
+                if (historical) |h| try h.rows.append(h.a, p[10..]);
                 tip.rows += 1;
                 staged += 1;
             },
@@ -203,7 +205,7 @@ fn keyOffset(v: Meta, name: []const u8) !usize {
 /// Never treat an index or metadata string as a resource grant. Construct
 /// current-version index and segment/column leaves, check both read policies,
 /// and verify exact full contents against the selected immutable generation.
-fn verifiedKeyObject(root: Root, a: std.mem.Allocator, g: KeyGate, leaf: []const u8, n: u64, hash: []const u8) ![]u8 {
+fn verifiedContent(root: Root, a: std.mem.Allocator, g: KeyGate, leaf: []const u8, n: u64, hash: []const u8) ![]u8 {
     if (!try g.authorize(g.context, a, leaf)) return error.PolicyDenied;
     if (n > 1024 * 1024 or hash.len != 64) return error.Unsupported;
     const fd = try root.openDbRegular(a, leaf, .read);
@@ -214,7 +216,7 @@ fn verifiedKeyObject(root: Root, a: std.mem.Allocator, g: KeyGate, leaf: []const
     return bytes;
 }
 
-fn canonicalKeyColumn(a: std.mem.Allocator, v: Meta, s: Segment, col: usize, stored: []const u8) ![]u8 {
+fn canonicalColumn(a: std.mem.Allocator, v: Meta, s: Segment, col: usize, stored: []const u8) ![]u8 {
     const base = try std.fmt.allocPrint(a, "{s}.col{d}.{d}.dat", .{ v.table_name, col, s.id });
     if (std.mem.eql(u8, stored, base)) return base;
     defer a.free(base);
@@ -234,7 +236,7 @@ fn validateDeclaredKey(root: Root, a: std.mem.Allocator, v: Meta, g: KeyGate, al
     const expected = try std.fmt.allocPrint(a, "{s}.idx.u64.{d}.{d}.dat", .{ v.table_name, col, v.epoch });
     defer a.free(expected);
     if (!std.mem.eql(u8, ix.path, expected) or ix.bytes != 16 * v.row_count) return error.Unsupported;
-    const records = try verifiedKeyObject(root, a, g, expected, ix.bytes, ix.sha256);
+    const records = try verifiedContent(root, a, g, expected, ix.bytes, ix.sha256);
     defer a.free(records);
     const count: usize = @intCast(v.row_count);
     const physical = try a.alloc(u64, count);
@@ -244,9 +246,9 @@ fn validateDeclaredKey(root: Root, a: std.mem.Allocator, v: Meta, g: KeyGate, al
         if (seg.rows == 0 or seg.rows > count - n or seg.files.len != v.columns.len) return error.Unsupported;
         const f = seg.files[col];
         if (f.bytes != seg.rows * 8) return error.Unsupported;
-        const leaf = try canonicalKeyColumn(a, v, seg, col, f.path);
+        const leaf = try canonicalColumn(a, v, seg, col, f.path);
         defer a.free(leaf);
-        const data = try verifiedKeyObject(root, a, g, leaf, f.bytes, f.sha256);
+        const data = try verifiedContent(root, a, g, leaf, f.bytes, f.sha256);
         defer a.free(data);
         for (0..@intCast(seg.rows)) |i| {
             physical[n] = std.mem.readInt(u64, data[i * 8 ..][0..8], .little);
@@ -282,6 +284,56 @@ fn validateDeclaredKey(root: Root, a: std.mem.Allocator, v: Meta, g: KeyGate, al
         try seen.putNoClobber(k, {});
     }
     return true;
+}
+
+/// A private proposal never proves that old frames are already in the table.
+/// The host rechecks their complete order/CRC/lineage and each authorized
+/// physical cell independently, under the same exclusive lock as publication.
+fn appendFrontier(root: Root, a: std.mem.Allocator, v: Meta, width: usize, raw: []const u8, gate: ?KeyGate, keys: ?*KeyTrace) !Tip {
+    const base = Tip{ .epoch = v.epoch, .rows = v.row_count };
+    const hint = if (gate != null) try @import("project_db_lineage.zig").olderPrefix(raw, v.epoch) else null;
+    const h = hint orelse return checkFrames(raw, base, width, v.max_rows, null, keys, null);
+    const g = gate orelse return error.Unsupported;
+    if (v.row_count > 65536 or h.start_rows >= v.row_count) return error.Unsupported;
+    var past: HistoricalRows = .{ .a = a };
+    defer past.rows.deinit(a);
+    const tip = try checkFrames(raw[0..h.offset], .{ .rows = h.start_rows, .epoch = h.start_epoch }, width, v.row_count, null, null, &past);
+    if (tip.epoch > v.epoch or tip.rows > v.row_count or tip.rows <= h.start_rows or tip.rows - h.start_rows != past.rows.items.len) return error.Unsupported;
+    var ids = std.AutoHashMap(u64, void).init(a);
+    defer ids.deinit();
+    var next: u64 = 0;
+    var checked_rows: u64 = 0;
+    var checked_bytes: u64 = 0;
+    for (v.segments) |seg| {
+        if (seg.files.len != v.columns.len or seg.rows > v.row_count - next or (try ids.getOrPut(seg.id)).found_existing) return error.Unsupported;
+        const lo = @max(next, h.start_rows);
+        const hi = @min(next + seg.rows, tip.rows);
+        if (lo < hi) {
+            var offset: usize = 0;
+            for (v.columns, seg.files, 0..) |c, f, i| {
+                const size = seg.rows * c.stride;
+                if (size != f.bytes or size > 4 * 1024 * 1024 - checked_bytes) return error.Unsupported;
+                checked_bytes += size;
+                const name = try canonicalColumn(a, v, seg, i, f.path);
+                defer a.free(name);
+                const bytes = try verifiedContent(root, a, g, name, size, f.sha256);
+                defer a.free(bytes);
+                for (@intCast(lo)..@intCast(hi)) |absolute| {
+                    const original = past.rows.items[absolute - @as(usize, @intCast(h.start_rows))];
+                    const at = (absolute - @as(usize, @intCast(next))) * c.stride;
+                    if (!std.mem.eql(u8, bytes[at..][0..c.stride], original[offset..][0..c.stride])) return error.Unsupported;
+                }
+                offset += c.stride;
+            }
+            if (offset != width) return error.Unsupported;
+            checked_rows += hi - lo;
+        }
+        next += seg.rows;
+    }
+    if (next != v.row_count or checked_rows != past.rows.items.len) return error.Unsupported;
+    // Historical keys are already in the physical unique index. Collect only
+    // the newly applicable suffix here, then apply the unchanged unique gate.
+    return checkFrames(raw[h.offset..], base, width, v.max_rows, null, keys, null);
 }
 
 pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request, key: ?KeyGate, count: u32) !State {
@@ -337,10 +389,14 @@ pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request
     const prefix = if (wal) |fd| try readHeld(a, fd, 1024 * 1024) else try a.alloc(u8, 0);
     defer a.free(prefix);
     if (prefix.len != req.wal_len or !same(prefix, req.wal_sha)) return .stale;
-    const tip = checkFrames(prefix, .{ .epoch = v.epoch, .rows = v.row_count }, width, v.max_rows, null, capture) catch return .unsupported;
+    const tip = appendFrontier(root,a,v,width,prefix,key,capture) catch |err| return switch (err) {
+        error.PolicyDenied => error.PolicyDenied,
+        error.OutOfMemory => error.OutOfMemory,
+        else => .unsupported,
+    };
     if (tip.rows != req.before_rows or tip.epoch != req.before_epoch) return .stale;
     const committed_keys = trace.wal.items.len;
-    _ = checkFrames(proposed, tip, width, v.max_rows, count, capture) catch return .unsupported;
+    _ = checkFrames(proposed, tip, width, v.max_rows, count, capture, null) catch return .unsupported;
     if (!(try root.stillSameLeaf(a, paths[0], mf)) or !(try root.stillSameLeaf(a, paths[1], df)) or !(try root.stillSameLeaf(a, paths[6], lockfd))) return .stale;
     if (wal) |fd| if (!(try root.stillSameLeaf(a, paths[7], fd))) return .stale;
     if (key) |gate| {

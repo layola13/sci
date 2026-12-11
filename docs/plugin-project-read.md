@@ -233,3 +233,40 @@ SQLite WAL/FULL with one transaction per submission. See companion
 `verification/check_managed_unique_order_cli.py --atomic-batch`; no
 cross-table, arbitrary transaction-control, performance or physical-fault
 claim is made here.
+
+### Verified historical appends before an object-bound UNIQUE order write (Linux)
+
+A native commit can physically publish rows that were previously acknowledged
+in the managed WAL without discarding those older frames. Never treat an old
+epoch alone, or a plugin's chosen offset, as proof that a write may continue.
+For the bounded unique-u64 single/batch operations, the host elects the original
+exclusive table lock and validates the entire WAL's size and SHA-256 against the
+request. A structurally suggested historical prefix and the active suffix must
+both pass the native v1 append-only CRC, row, transaction and epoch invariants.
+For every historical row and every column, the broker independently requests its
+read permission, checks its canonical object identity, length and digest, and
+compares the bytes at the actual physical row number. Missing permission, a
+normal later correction that no longer matches, or an ambiguous order returns
+without a business write. A read grant to the indexed ID is not a read grant to
+the amount. This does not truncate, checkpoint or repair the log.
+
+Only new suffix keys enter the live WAL set; the original physical unique
+index and prospective batch still undergo their independent full checks.
+The final state signal, WAL and directory durability barriers and uncertainty
+contract are unchanged. Plain/unkeyed writes gain no additional behavior.
+These rules assume participants use the same writer lock; no claim about
+arbitrary native programs, device power loss or cross-table transactions.
+
+Production CLI check (ReleaseSmall, Linux x86-64, LLVM disabled, 3/3 build):
+the installed host SHA-256 was
+`4897a300f5ea5d09c93e6109a78fddd623767615eda124fada4fe036fb5c8f6e`.
+The paired plugin SHA-256 was
+`0d420a718185c420684091727a054c39ceb272beb226978f950a89c9157e41ce`.
+Three ordinary cross-process application runs each produced one confirmed
+and one explicitly not-published submission for the same order ID. Fresh
+state at epoch 7 contained all 9 expected signed orders and matched the
+independent shipped Node SQLite 3.46.1 reference. Old/new mixed component
+pairs refused the unsupported historical case; the existing 68-row regular
+batch still passed with the old plugin on the new host. Re-run the companion
+DB project's `verification/check_managed_successor_order.py` with both
+installed host/plugin pairs and a fresh owned work directory.
