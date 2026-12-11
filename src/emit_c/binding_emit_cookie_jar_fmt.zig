@@ -134,6 +134,21 @@ pub fn emitFmtF64Into(writer: anytype, _name: []const u8, _uniform_arity: usize,
     try writer.writeAll(" sa_mem[d + i] = (uint8_t)tmp[i]; } } return 0; } }\n");
 }
 
+pub fn emitFmtF64ShortestInto(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { char tmp[512];");
+    try writer.writeAll(" int n = sa_fmt_f64_shortest_c(tmp, a0);");
+    try writer.writeAll(" if (n < 0) return 1;");
+    try writer.writeAll(" sa_store_u64(a3, (sa_u64)n);");
+    try writer.writeAll(" if (a2 == 0) return 0;");
+    try writer.writeAll(" { uint32_t d = sa_checked_addr(a1, (size_t)a2);");
+    try writer.writeAll(" if ((sa_u64)n > a2) return 9;");
+    try writer.writeAll(" { size_t i; for (i = 0; i < (size_t)n; i++)");
+    try writer.writeAll(" sa_mem[d + i] = (uint8_t)tmp[i]; } } return 0; } }\n");
+}
+
 pub fn emitFmtBoolInto(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
     _ = _name;
     _ = _uniform_arity;
@@ -198,6 +213,20 @@ pub fn emitFmtF64(writer: anytype, _name: []const u8, _uniform_arity: usize, _ga
     try writer.writeAll(" char tmp[256];");
     try writer.writeAll(" int n = snprintf(tmp, sizeof(tmp), \"%.*f\", (int)a1, t.d);");
     try writer.writeAll(" if (n < 0 || n >= 256) return 0;");
+    try writer.writeAll(" sa_u64 p = sa_alloc((sa_u64)n);");
+    try writer.writeAll(" { uint32_t d = sa_checked_addr(p, (sa_u64)n);");
+    try writer.writeAll(" size_t i; for (i = 0; i < (size_t)n; i++)");
+    try writer.writeAll(" sa_mem[d + i] = (uint8_t)tmp[i]; }");
+    try writer.writeAll(" return sa_owned_new(p, (sa_u64)n, 1); } }\n");
+}
+
+pub fn emitFmtF64Shortest(writer: anytype, _name: []const u8, _uniform_arity: usize, _gas: bool) !void {
+    _ = _name;
+    _ = _uniform_arity;
+    _ = _gas;
+    try writer.writeAll(" { char tmp[512];");
+    try writer.writeAll(" int n = sa_fmt_f64_shortest_c(tmp, a0);");
+    try writer.writeAll(" if (n < 0) return 0;");
     try writer.writeAll(" sa_u64 p = sa_alloc((sa_u64)n);");
     try writer.writeAll(" { uint32_t d = sa_checked_addr(p, (sa_u64)n);");
     try writer.writeAll(" size_t i; for (i = 0; i < (size_t)n; i++)");

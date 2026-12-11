@@ -21,6 +21,8 @@ const finishErr = @import("w02.zig").finishErr;
 const formatBool = @import("w02.zig").formatBool;
 const formatBytes = @import("w02.zig").formatBytes;
 const formatFloat = @import("w02.zig").formatFloat;
+const formatFloatShortest = @import("w02.zig").formatFloatShortest;
+const formatFloatShortestBuf = @import("w02.zig").formatFloatShortestBuf;
 const formatInteger = @import("w02.zig").formatInteger;
 const mapError = @import("w02.zig").mapError;
 const metadataJsonAlloc = @import("w05.zig").metadataJsonAlloc;
@@ -659,6 +661,17 @@ pub export fn sa_fmt_f64(value: f64, precision: u32) u64 {
 pub export fn sa_fmt_f64_into(value: f64, precision: u32, out: ?[*]u8, out_cap: u64, out_len: ?*u64) i32 {
     var buf: [256]u8 = undefined;
     const text = std.fmt.float.render(&buf, value, .{ .mode = .decimal, .precision = @as(usize, @intCast(precision)) }) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    return writeFormattedInto(out, out_cap, out_len, text);
+}
+
+pub export fn sa_fmt_f64_shortest(value: f64) u64 {
+    const bytes = formatFloatShortest(value) catch return 0;
+    return openOwnedByteBuffer(bytes) catch return 0;
+}
+
+pub export fn sa_fmt_f64_shortest_into(value: f64, out: ?[*]u8, out_cap: u64, out_len: ?*u64) i32 {
+    var buf: [512]u8 = undefined;
+    const text = formatFloatShortestBuf(value, &buf) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
     return writeFormattedInto(out, out_cap, out_len, text);
 }
 

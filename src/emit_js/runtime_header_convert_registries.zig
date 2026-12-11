@@ -375,6 +375,30 @@ pub const header_runtime_js_convert_registries =
         \\  }
         \\  return (neg ? "-" : "") + s;
         \\}
+        \\function __sa_fmt_f64_shortest_str(v) {
+        \\  // Shortest round-trip decimal, plain notation with a trailing
+        \\  // ".0" for integral values (mirrors sa_fmt_f64_shortest).
+        \\  const x = +v;
+        \\  if (Number.isNaN(x)) return "nan";
+        \\  if (x === Infinity) return "inf";
+        \\  if (x === -Infinity) return "-inf";
+        \\  if (x === 0) return (1 / x === -Infinity) ? "-0.0" : "0.0";
+        \\  const s = x.toString();
+        \\  const ei = s.indexOf("e");
+        \\  if (ei < 0) return s.indexOf(".") < 0 ? s + ".0" : s;
+        \\  let mant = s.slice(0, ei);
+        \\  const exp = parseInt(s.slice(ei + 1), 10);
+        \\  let sign = "";
+        \\  if (mant.charAt(0) === "-") { sign = "-"; mant = mant.slice(1); }
+        \\  const di = mant.indexOf(".");
+        \\  const intDigits = di < 0 ? mant.length : di;
+        \\  let digits = mant.replace(".", "");
+        \\  while (digits.length > 1 && digits.charAt(digits.length - 1) === "0") digits = digits.slice(0, -1);
+        \\  const point = intDigits + exp;
+        \\  if (point <= 0) return sign + "0." + "0".repeat(-point) + digits;
+        \\  if (point >= digits.length) return sign + digits + "0".repeat(point - digits.length) + ".0";
+        \\  return sign + digits.slice(0, point) + "." + digits.slice(point);
+        \\}
         \\// ---- end runtime ----
         \\
 ;

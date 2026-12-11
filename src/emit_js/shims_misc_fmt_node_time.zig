@@ -312,6 +312,33 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
         );
         return true;
     }
+    if (std.mem.eql(u8, name, "sa_fmt_f64_shortest")) {
+        try writer.writeAll(
+            \\function sa_fmt_f64_shortest(value) {
+            \\  const text = __sa_fmt_f64_shortest_str(value);
+            \\  return __sa_buf_open(new globalThis.TextEncoder().encode(text));
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_fmt_f64_shortest_into")) {
+        try writer.writeAll(
+            \\function sa_fmt_f64_shortest_into(value, out, out_cap, out_len) {
+            \\  const text = __sa_fmt_f64_shortest_str(value);
+            \\  const n = text.length;
+            \\  __sa_store_i64(out_len, n);
+            \\  const cap = __sa_num(out_cap);
+            \\  if (cap === 0) return 0;
+            \\  if (cap < n) return 9;
+            \\  const a = __sa_addr(out);
+            \\  for (let i = 0; i < n; i++) __sa_u8[a + i] = text.charCodeAt(i);
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
     if (std.mem.eql(u8, name, "sa_fmt_i64")) {
         try writer.writeAll(
             \\function sa_fmt_i64(value, base) {

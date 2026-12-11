@@ -132,6 +132,8 @@ pub fn isKnownShim(name: []const u8) bool {
     if (std.mem.eql(u8, name, "sa_fmt_bool")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_bytes")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_f64_into")) return true;
+    if (std.mem.eql(u8, name, "sa_fmt_f64_shortest")) return true;
+    if (std.mem.eql(u8, name, "sa_fmt_f64_shortest_into")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_buffer_data")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_buffer_len")) return true;
     if (std.mem.eql(u8, name, "sa_fmt_buffer_free")) return true;

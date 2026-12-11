@@ -158,7 +158,7 @@ pub const sa_math_sinh = @import("sa_std_windows/w06.zig").sa_math_sinh; pub con
 pub const sa_math_tanh = @import("sa_std_windows/w06.zig").sa_math_tanh; pub const sa_math_expm1 = @import("sa_std_windows/w06.zig").sa_math_expm1;
 pub const sa_math_log1p = @import("sa_std_windows/w06.zig").sa_math_log1p; pub const sa_math_frexp = @import("sa_std_windows/w06.zig").sa_math_frexp;
 pub const sa_math_random = @import("sa_std_windows/w06.zig").sa_math_random; pub const sa_fmt_f64 = @import("sa_std_windows/w06.zig").sa_fmt_f64;
-pub const sa_fmt_f64_into = @import("sa_std_windows/w06.zig").sa_fmt_f64_into; pub const sa_fmt_bool = @import("sa_std_windows/w06.zig").sa_fmt_bool;
+pub const sa_fmt_f64_into = @import("sa_std_windows/w06.zig").sa_fmt_f64_into; pub const sa_fmt_f64_shortest = @import("sa_std_windows/w06.zig").sa_fmt_f64_shortest; pub const sa_fmt_f64_shortest_into = @import("sa_std_windows/w06.zig").sa_fmt_f64_shortest_into; pub const sa_fmt_bool = @import("sa_std_windows/w06.zig").sa_fmt_bool;
 pub const sa_fmt_bool_into = @import("sa_std_windows/w06.zig").sa_fmt_bool_into; pub const sa_fmt_bytes = @import("sa_std_windows/w06.zig").sa_fmt_bytes;
 pub const sa_fmt_bytes_into = @import("sa_std_windows/w06.zig").sa_fmt_bytes_into; pub const sa_fmt_buffer_data = @import("sa_std_windows/w06.zig").sa_fmt_buffer_data;
 pub const sa_fmt_buffer_len = @import("sa_std_windows/w06.zig").sa_fmt_buffer_len; pub const sa_fmt_buffer_write_to = @import("sa_std_windows/w06.zig").sa_fmt_buffer_write_to;

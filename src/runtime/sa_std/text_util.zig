@@ -222,7 +222,7 @@ pub fn formatFloatShortestBuf(value: f64, buf: []u8) ![]u8 {
 }
 
 pub fn formatFloatShortest(value: f64) ![]u8 {
-    var buf: [258]u8 = undefined;
+    var buf: [512]u8 = undefined;
     const text = try formatFloatShortestBuf(value, &buf);
     return std.heap.page_allocator.dupe(u8, text);
 }

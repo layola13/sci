@@ -75,7 +75,7 @@ pub export fn sa_fmt_f64_shortest(value: f64) u64 {
 }
 
 pub export fn sa_fmt_f64_shortest_into(value: f64, out: ?[*]u8, out_cap: u64, out_len: ?*u64) i32 {
-    var buf: [258]u8 = undefined;
+    var buf: [512]u8 = undefined;
     const text = formatFloatShortestBuf(value, &buf) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
     return writeFormattedInto(out, out_cap, out_len, text);
 }

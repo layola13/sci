@@ -247,6 +247,26 @@ pub fn formatFloat(value: f64, precision: u32) ![]u8 {
     return try std.heap.page_allocator.dupe(u8, text);
 }
 
+pub fn formatFloatShortestBuf(value: f64, buf: []u8) ![]u8 {
+    if (std.math.isInf(value) or std.math.isNan(value)) {
+        return std.fmt.bufPrint(buf, "{d}", .{value});
+    }
+    const text = try std.fmt.bufPrint(buf, "{d}", .{value});
+    if (std.mem.indexOfScalar(u8, text, '.') == null and std.mem.indexOfScalar(u8, text, 'e') == null and std.mem.indexOfScalar(u8, text, 'E') == null) {
+        if (text.len + 2 > buf.len) return error.NoSpaceLeft;
+        buf[text.len] = '.';
+        buf[text.len + 1] = '0';
+        return buf[0 .. text.len + 2];
+    }
+    return text;
+}
+
+pub fn formatFloatShortest(value: f64) ![]u8 {
+    var buf: [512]u8 = undefined;
+    const text = try formatFloatShortestBuf(value, &buf);
+    return std.heap.page_allocator.dupe(u8, text);
+}
+
 pub fn formatBool(value: bool) ![]u8 {
     return try std.heap.page_allocator.dupe(u8, if (value) "true" else "false");
 }

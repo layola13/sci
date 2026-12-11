@@ -283,6 +283,8 @@ pub fn bindingForCookieJsonFmt(name: []const u8) ?Binding {
         .{ .voids = all_void ^ 0b11111, .tag = .fmt_u64_into }
     else if (std.mem.eql(u8, name, "sa_fmt_f64_into"))
         .{ .voids = all_void ^ 0b11111, .tag = .fmt_f64_into }
+    else if (std.mem.eql(u8, name, "sa_fmt_f64_shortest_into"))
+        .{ .voids = all_void ^ 0b1111, .tag = .fmt_f64_shortest_into }
     else if (std.mem.eql(u8, name, "sa_fmt_bool_into"))
         .{ .voids = all_void ^ 0b1111, .tag = .fmt_bool_into }
     else if (std.mem.eql(u8, name, "sa_fmt_bytes_into"))
@@ -293,6 +295,8 @@ pub fn bindingForCookieJsonFmt(name: []const u8) ?Binding {
         .{ .voids = all_void ^ 0b11, .tag = .fmt_u64 }
     else if (std.mem.eql(u8, name, "sa_fmt_f64"))
         .{ .voids = all_void ^ 0b11, .tag = .fmt_f64 }
+    else if (std.mem.eql(u8, name, "sa_fmt_f64_shortest"))
+        .{ .voids = all_void ^ 0b1, .tag = .fmt_f64_shortest }
     else if (std.mem.eql(u8, name, "sa_fmt_bool"))
         .{ .voids = all_void ^ 0b1, .tag = .fmt_bool }
     else if (std.mem.eql(u8, name, "sa_fmt_bytes"))

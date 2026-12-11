@@ -1,6 +1,6 @@
 const HelperDef = @import("types.zig").HelperDef;
 
-pub const chunk_hash_json_regex: [47]HelperDef = .{
+pub const chunk_hash_json_regex: [48]HelperDef = .{
     .{ .name = "sa_mp_builder_finish", .code =
     \\static int sa_mp_builder_finish(sa_u64 h, sa_u64 out_slot) {
     \\  sa_mp_t *mp = sa_mp_find(h); sa_u64 bh;
@@ -66,6 +66,52 @@ pub const chunk_hash_json_regex: [47]HelperDef = .{
     \\  o = neg ? 1 : 0; if (neg) d[0] = '-';
     \\  for (i = 0; i < m; i++) d[o + i] = t[m - 1 - i];
     \\  return o + m;
+    \\}
+    , .deps = &.{} },
+    .{ .name = "sa_fmt_f64_shortest_c", .code =
+    \\static int sa_fmt_f64_shortest_c(char *d, sa_u64 bits) {
+    \\  union { sa_u64 u; double v; } t; t.u = bits;
+    \\  unsigned exp_bits = (unsigned)((bits >> 52) & 0x7ffu);
+    \\  int neg = (int)(bits >> 63); int o = 0; int i;
+    \\  if (exp_bits == 0x7ffu) {
+    \\    const char *s = (bits & 0xfffffffffffffULL) ? "nan" : (neg ? "-inf" : "inf");
+    \\    while (s[o]) { d[o] = s[o]; o++; } return o;
+    \\  }
+    \\  if (t.v == 0.0) { const char *s = neg ? "-0.0" : "0.0"; while (s[o]) { d[o] = s[o]; o++; } return o; }
+    \\  char raw[64]; int prec;
+    \\  for (prec = 1; prec <= 17; prec++) {
+    \\    union { sa_u64 u; double v; } back;
+    \\    snprintf(raw, sizeof(raw), "%.*e", prec - 1, t.v);
+    \\    back.v = strtod(raw, 0);
+    \\    if (back.u == bits) break;
+    \\  }
+    \\  char digits[24]; int nd = 0; int e10 = 0; int point;
+    \\  for (i = 0; raw[i] && raw[i] != 'e' && raw[i] != 'E'; i++) {
+    \\    if (raw[i] >= '0' && raw[i] <= '9') digits[nd++] = raw[i];
+    \\  }
+    \\  if (raw[i] == 'e' || raw[i] == 'E') {
+    \\    int esign = 1; i++;
+    \\    if (raw[i] == '-') { esign = -1; i++; } else if (raw[i] == '+') { i++; }
+    \\    for (; raw[i] >= '0' && raw[i] <= '9'; i++) e10 = e10 * 10 + (raw[i] - '0');
+    \\    e10 *= esign;
+    \\  }
+    \\  while (nd > 1 && digits[nd - 1] == '0') nd--;
+    \\  point = e10 + 1;
+    \\  if (neg) d[o++] = '-';
+    \\  if (point <= 0) {
+    \\    d[o++] = '0'; d[o++] = '.';
+    \\    for (i = 0; i < -point; i++) d[o++] = '0';
+    \\    for (i = 0; i < nd; i++) d[o++] = digits[i];
+    \\  } else if (point >= nd) {
+    \\    for (i = 0; i < nd; i++) d[o++] = digits[i];
+    \\    for (i = nd; i < point; i++) d[o++] = '0';
+    \\    d[o++] = '.'; d[o++] = '0';
+    \\  } else {
+    \\    for (i = 0; i < point; i++) d[o++] = digits[i];
+    \\    d[o++] = '.';
+    \\    for (i = point; i < nd; i++) d[o++] = digits[i];
+    \\  }
+    \\  d[o] = 0; return o;
     \\}
     , .deps = &.{} },
     .{ .name = "sa_owned_new", .code =
