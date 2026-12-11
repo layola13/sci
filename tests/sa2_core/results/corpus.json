@@ -1,0 +1,213 @@
+{
+  "count": 172,
+  "rejects": {
+    "baseline": {
+      "experiments/sa2/examples/bitwise/neg_float.sa2": "error: line 4: expression error (float/unknown form is a boundary) (FloatOutOfScope)",
+      "experiments/sa2/examples/buffer_index/neg_nonbuffer.sa2": "error: line 6: index receiver is a register binding, not a declared buffer (SA2-DESIGN.md \u00a7109) (BufNotBufferBinding)",
+      "experiments/sa2/examples/buffer_index/neg_undeclared.sa2": "error: line 5: index receiver is not declared by a preceding `buf NAME TYPE LEN` (SA2-DESIGN.md \u00a7109) (BufUndeclaredReceiver)",
+      "experiments/sa2/examples/loop_cond/neg_if_rejected.sa2": "error: line 8: invalid loop condition (float/unmappable form is a boundary) (BadCondition)",
+      "experiments/sa2/examples/ternary/neg_cond.sa2": "error: line 6: ternary boundary: arms must be expressions and condition must be an expression (BadTernary)",
+      "experiments/sa2/examples/ternary/neg_interference.sa2": "error: line 0: ternary slot/auto-! interference: result assigned to a release-eligible register (TernarySlotAutoBangConflict)",
+      "experiments/sa2/examples/ternary/neg_stmt.sa2": "error: line 5: ternary boundary: arms must be expressions and condition must be an expression (BadTernary)",
+      "experiments/sa2/examples/unsigned/neg_float.sa2": "error: line 4: expression error (float/unknown form is a boundary) (FloatOutOfScope)",
+      "experiments/sa2/prod1/bad/bad.sa2": "error: line 6: expression error (float/unknown form is a boundary) (FloatOutOfScope)"
+    },
+    "candidate": {
+      "experiments/sa2/examples/bitwise/neg_float.sa2": "error: line 4: expression error (float/unknown form is a boundary) (FloatOutOfScope)",
+      "experiments/sa2/examples/buffer_index/neg_nonbuffer.sa2": "error: line 6: index receiver is a register binding, not a declared buffer (SA2-DESIGN.md \u00a7109) (BufNotBufferBinding)",
+      "experiments/sa2/examples/buffer_index/neg_undeclared.sa2": "error: line 5: index receiver is not declared by a preceding `buf NAME TYPE LEN` (SA2-DESIGN.md \u00a7109) (BufUndeclaredReceiver)",
+      "experiments/sa2/examples/loop_cond/neg_if_rejected.sa2": "error: line 8: invalid loop condition (float/unmappable form is a boundary) (BadCondition)",
+      "experiments/sa2/examples/ternary/neg_cond.sa2": "error: line 6: ternary boundary: arms must be expressions and condition must be an expression (BadTernary)",
+      "experiments/sa2/examples/ternary/neg_interference.sa2": "error: line 0: ternary slot/auto-! interference: result assigned to a release-eligible register (TernarySlotAutoBangConflict)",
+      "experiments/sa2/examples/ternary/neg_stmt.sa2": "error: line 5: ternary boundary: arms must be expressions and condition must be an expression (BadTernary)",
+      "experiments/sa2/examples/unsigned/neg_float.sa2": "error: line 4: expression error (float/unknown form is a boundary) (FloatOutOfScope)",
+      "experiments/sa2/prod1/bad/bad.sa2": "error: line 6: expression error (float/unknown form is a boundary) (FloatOutOfScope)"
+    }
+  },
+  "changed": {
+    "experiments/sa2/compare/c11_fib.sa2": {
+      "release_line_edits": 2,
+      "verifier": [
+        "ok",
+        "ok"
+      ],
+      "native_llvm": [
+        [
+          55,
+          "",
+          ""
+        ],
+        [
+          55,
+          "",
+          ""
+        ]
+      ]
+    },
+    "experiments/sa2/compare/c12_result_tag.sa2": {
+      "release_line_edits": 1,
+      "verifier": [
+        "ok",
+        "ok"
+      ],
+      "native_llvm": [
+        [
+          21,
+          "",
+          ""
+        ],
+        [
+          21,
+          "",
+          ""
+        ]
+      ]
+    },
+    "experiments/sa2/examples/string/multiuse.sa2": {
+      "release_line_edits": 1,
+      "verifier": [
+        "ok",
+        "ok"
+      ],
+      "native_llvm": [
+        [
+          6,
+          "",
+          ""
+        ],
+        [
+          6,
+          "",
+          ""
+        ]
+      ]
+    },
+    "experiments/sa2/harden1/sort.sa2": {
+      "release_line_edits": 1,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/harden2/hashmap.sa2": {
+      "release_line_edits": 1,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/harden2/vec.sa2": {
+      "release_line_edits": 1,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/binary_heap.util.s12.sa2": {
+      "release_line_edits": 2,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/binary_heap.util.s13.sa2": {
+      "release_line_edits": 2,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/binary_heap.util.s14.sa2": {
+      "release_line_edits": 2,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/binary_heap.util.s15.sa2": {
+      "release_line_edits": 2,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/binary_heap.util.sa2": {
+      "release_line_edits": 2,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/hashmap.util.s12.sa2": {
+      "release_line_edits": 14,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/hashmap.util.s13.sa2": {
+      "release_line_edits": 14,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/hashmap.util.s14.sa2": {
+      "release_line_edits": 14,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/hashmap.util.s15.sa2": {
+      "release_line_edits": 14,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/hashmap.util.sa2": {
+      "release_line_edits": 14,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/vec_deque.util.s12.sa2": {
+      "release_line_edits": 6,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/vec_deque.util.s13.sa2": {
+      "release_line_edits": 6,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/vec_deque.util.s14.sa2": {
+      "release_line_edits": 6,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/vec_deque.util.s15.sa2": {
+      "release_line_edits": 6,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    },
+    "experiments/sa2/util/vec_deque.util.sa2": {
+      "release_line_edits": 6,
+      "verifier": [
+        "ok",
+        "ok"
+      ]
+    }
+  },
+  "failures": []
+}
