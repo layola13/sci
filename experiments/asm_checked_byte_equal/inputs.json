@@ -1,0 +1,185 @@
+{
+  "stage_local": "0b1ea1c1847b041a2a958f5ab052823676328610",
+  "stage_remote": "4f973621302f2cc62fc3c0aa48a7d5a49dfb517b",
+  "tree": "8a464e4c216f200998139f7b4c7a15f75d5008c8",
+  "redis_app_commit": "7e63f7d40c142ad6119fbc6bb8b91f175e1a628f",
+  "nginx_app_commit": "2f9f8e2d75fabd8d469aec1ccbce1f861c42e280",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "affinity": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "accounting_hz": 100,
+  "cpu": "AMD EPYC 9V74 80-Core Processor",
+  "main_and_defaults_changed": false,
+  "unit": [
+    "1/1 checked_byte_equal.test.a complete closed label-renamed graph qualifies; a changed memory width, operand, loop edge, or extra effect does not...OK",
+    "All 1 tests passed."
+  ],
+  "products": [
+    {
+      "app": "redis",
+      "arm": "off",
+      "cli_sha256": "5b0d2f9fc9f00d4d3aafdbad57e1f543211b7abb66bcede87ce4ffeee35905c6",
+      "frozen_sa_sha256": "af95487ab246aad2638818f9a23b321b40460d3f69c494361a959f77bde5438f",
+      "asm_sha256": "784b3605867ddd744384df702ef8e358822302a0677141cd60185a7d4b3ca573",
+      "exe_sha256": "a94e19f10ec13508ad97665e1d28c71cb6fe1aef06453bc69a393abf4b8cb8c9",
+      "wall": "7.167340847998275",
+      "ru_maxrss_kib": "269204"
+    },
+    {
+      "app": "redis",
+      "arm": "on",
+      "cli_sha256": "5b0d2f9fc9f00d4d3aafdbad57e1f543211b7abb66bcede87ce4ffeee35905c6",
+      "frozen_sa_sha256": "af95487ab246aad2638818f9a23b321b40460d3f69c494361a959f77bde5438f",
+      "asm_sha256": "489c79b3be780b36e1dcdaeaa69c6f11eed0fb9ead4ba13c0e1501715f754d04",
+      "exe_sha256": "44040fe6d1305f8632a77362fd0b123d228bb24db70a974df0d037c9da61f928",
+      "wall": "6.315003811992938",
+      "ru_maxrss_kib": "268908"
+    },
+    {
+      "app": "nginx",
+      "arm": "off",
+      "cli_sha256": "5b0d2f9fc9f00d4d3aafdbad57e1f543211b7abb66bcede87ce4ffeee35905c6",
+      "frozen_sa_sha256": "e68c0489ff75e359b8ecf2bd2bb771de6a29ab1b0504564f5fdba23c71f2fdb5",
+      "asm_sha256": "6c1eddcf0febbe510799ea4c433f86b1ef8fe75bc59224c3b71f4356021e76bd",
+      "exe_sha256": "be2d1f563b0f301c5dac50de346e8324c20acf62b370cc14ba936cc5dc14a501",
+      "wall": "2.182466199999908",
+      "ru_maxrss_kib": "88496"
+    },
+    {
+      "app": "nginx",
+      "arm": "on",
+      "cli_sha256": "5b0d2f9fc9f00d4d3aafdbad57e1f543211b7abb66bcede87ce4ffeee35905c6",
+      "frozen_sa_sha256": "e68c0489ff75e359b8ecf2bd2bb771de6a29ab1b0504564f5fdba23c71f2fdb5",
+      "asm_sha256": "6c1eddcf0febbe510799ea4c433f86b1ef8fe75bc59224c3b71f4356021e76bd",
+      "exe_sha256": "83989e66dd354e76d3232db7a346d9628eec9b2a775f812645dcef481aea2522",
+      "wall": "1.5140475440130103",
+      "ru_maxrss_kib": "87700"
+    }
+  ],
+  "product_elf_sections": {
+    "redis": {
+      "off": {
+        ".text": "5bb0768f05a46581f2ac9700b2433a544cda96b50bac2e6dd32cdf2d52c95a1d",
+        ".rodata": "19b1af35efd1a39561df7a15df8d2cef978cd20f71e6620f7826541c21ffa3b2",
+        ".data": "66655e9608200c114cabaa950fa914732e5f98c80034ecb77870c46298c8a9a1"
+      },
+      "on": {
+        ".text": "50683cd69472dada45eeac2c45c612636e0132a8f6922c03472bf80379c3df2b",
+        ".rodata": "e068cd4097ce515e18b751fa4289d8cccc9a39137549e17247c78022b6eeef05",
+        ".data": "d6e6485b7360ea6bbce094fee07b6df183b0f34ac07186f85261b259f06ffdf2"
+      }
+    },
+    "nginx": {
+      "off": {
+        ".text": "c79047dfdd37b42e2aedd8d706d44a41d927202d833fc540d5bd3bcc46a60439",
+        ".rodata": "05580fec69880e69bfadb94e4bb83b84324ed14439bf3db535456a49258ba00a",
+        ".data": "e254a7bd95eb3e5c506961360810ae0588842acfb4fa60f63850164c563c0d71"
+      },
+      "on": {
+        ".text": "c79047dfdd37b42e2aedd8d706d44a41d927202d833fc540d5bd3bcc46a60439",
+        ".rodata": "05580fec69880e69bfadb94e4bb83b84324ed14439bf3db535456a49258ba00a",
+        ".data": "e254a7bd95eb3e5c506961360810ae0588842acfb4fa60f63850164c563c0d71"
+      }
+    }
+  },
+  "scope": {
+    "redis": {
+      "functions_with_frame_signature": 613,
+      "complete_emitted_input_compared": true,
+      "changed": [
+        "sla__view_eq_vec",
+        "sla__view__view_eq_vec"
+      ]
+    },
+    "nginx": {
+      "functions_with_frame_signature": 239,
+      "complete_emitted_input_compared": true,
+      "changed": []
+    }
+  },
+  "functions": {
+    "A": {
+      "range_start": "0x498c5d",
+      "range_up_to_next_function": "0x498daa",
+      "range_bytes_including_any_alignment": 333,
+      "units": "nm addresses in directly linked executable, not service time"
+    },
+    "B": {
+      "range_start": "0x498c5d",
+      "range_up_to_next_function": "0x498d1a",
+      "range_bytes_including_any_alignment": 189,
+      "units": "nm addresses in directly linked executable, not service time"
+    },
+    "L": {
+      "range_start": "0x458220",
+      "range_up_to_next_function": "0x458280",
+      "range_bytes_including_any_alignment": 96,
+      "units": "nm addresses in directly linked executable, not service time"
+    }
+  },
+  "direct_hashes": {
+    "original-lengths": {
+      "A": "9b346cfbf1ac114dbddcc8ddf2a7c8ee210bcaefae8118a472f16c206f78ae03",
+      "L": "9b5aa76c549d76990edfb1364a804e800499f64bc8243c5a4ebd27f9bc99e604"
+    },
+    "candidate-lengths": {
+      "A": "9b346cfbf1ac114dbddcc8ddf2a7c8ee210bcaefae8118a472f16c206f78ae03",
+      "B": "58e32e7b0a9643f89f2c9513e5dabb8bf629cb41ae124e59a45f6ca4b45bd4de",
+      "L": "9b5aa76c549d76990edfb1364a804e800499f64bc8243c5a4ebd27f9bc99e604"
+    }
+  },
+  "llvm_elf_sha256": {
+    "redis": "55e0804bc46103124e72b8ff56c193cbe9b04da976598f6e7f61acb7c2cad79f",
+    "nginx": "5788341cd10f1f9b13c4a14cb23b488e0dd97249e8bb215cb021231bdd07b335"
+  },
+  "inputs_and_clients_sha256": {
+    "redis-benchmark": "45ca0f3dab87d0205c5c7b503ee40fd6020e736f49358fb9f7c6afcf04311123",
+    "wrk": "3722bf8b31651d8b029b4856af9239dfb491ca93e92447368a4e183e8863b588",
+    "fixed_rate_redis": "35db0c58e21b524c875333f7efdaa4cf73b56c995420e036d70f8ad34ca1506c",
+    "drained_http": "1c2c8327ca97d73d16d8ed4712d6ac6b43e5aaef89175bbeba424d309fefb9e0",
+    "nginx32": "7b774d9e718dc3519982d26a0c4ba157adced5f2ce44ee37a6e3e63325b3c97b",
+    "nginx_config": "f6dbe1efe1bbc4159e4aaf7722a21ec50d8d370ad2194c79e58bf39a7b0d7c70",
+    "sdk": "bc63f4fbed321da17b5452944cfa46500a384fb5bed8642f0adc735fe3f02b64",
+    "hosted_modules": "b3a4b17b97afd8e9e58bae164b0c2e7f1dec3c6831ec4cbbaf50c8b10a542363"
+  },
+  "functional_regular": {
+    "resp_configurations": 12,
+    "aof_restarts_per_model": 1,
+    "nginx_configurations": 8,
+    "redis_log": [
+      "PASS model=poll, carriers_requested=1, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=poll, carriers_requested=1, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=poll, carriers_requested=2, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=poll, carriers_requested=2, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=poll, carriers_requested=default, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=poll, carriers_requested=default, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS poll: 5528-byte AOF, stable expiration, ordered list, two exact decimal scores, 5200-byte value, counter=2 after a fresh process",
+      "PASS model=default, carriers_requested=1, observed_process_threads=3, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=default, carriers_requested=1, observed_process_threads=3, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=default, carriers_requested=2, observed_process_threads=4, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=default, carriers_requested=2, observed_process_threads=4, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=default, carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS model=default, carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+      "PASS default: 5528-byte AOF, stable expiration, ordered list, two exact decimal scores, 5200-byte value, counter=2 after a fresh process"
+    ],
+    "nginx_log": [
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 1 client(s) x 4 keepalive replies, 32 B GET/HEAD/404; 5 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 4 client(s) x 4 keepalive replies, 32 B GET/HEAD/404; 17 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 1 client(s) x 4 churn replies, 32 B GET/HEAD/404; 5 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 4 client(s) x 4 churn replies, 32 B GET/HEAD/404; 17 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 1 client(s) x 4 keepalive replies, 32 B GET/HEAD/404; 5 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 4 client(s) x 4 keepalive replies, 32 B GET/HEAD/404; 17 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 1 client(s) x 4 churn replies, 32 B GET/HEAD/404; 5 exact access lines; server alive",
+      "PASS default merged workers; carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 4 client(s) x 4 churn replies, 32 B GET/HEAD/404; 17 exact access lines; server alive"
+    ]
+  }
+}
