@@ -25,6 +25,23 @@ fn standaloneInstruction(s: Line) bool {
     return false;
 }
 
+/// The density surface never fills an interface. A compound parameter type
+/// is left to the regular signature checker, but no parameter may lack a colon.
+fn typedParams(header: Line) bool {
+    const open = std.mem.indexOfScalar(u8, header, '(') orelse return false;
+    const arrow = std.mem.lastIndexOf(u8, header, "->") orelse return false;
+    const close = std.mem.lastIndexOfScalar(u8, header[0..arrow], ')') orelse return false;
+    if (close <= open) return false;
+    const list = trim(header[open + 1 .. close]);
+    if (list.len == 0) return true;
+    var args = std.mem.splitScalar(u8, list, ',');
+    while (args.next()) |arg| {
+        const k = std.mem.indexOfScalar(u8, arg, ':') orelse return false;
+        if (trim(arg[0..k]).len == 0 or trim(arg[k + 1 ..]).len == 0) return false;
+    }
+    return true;
+}
+
 fn bound(name: Line, header: Line, previous: []const Line) bool {
     const l = std.mem.indexOfScalar(u8, header, '(') orelse return false;
     const r = std.mem.indexOfScalarPos(u8, header, l + 1, ')') orelse return false;
@@ -103,6 +120,7 @@ pub fn tails(a: std.mem.Allocator, lines: []Line, diag: anytype, comptime header
                 continue;
             }
             if (indent == 0 or standaloneInstruction(s) or (!ident(s) and !integer(s))) continue;
+            if (!typedParams(header)) return fail(diag, i, "DENS-007: keep explicit parameter and return types in the function signature", error.DensityInterfaceRequired);
             if (!integer(s) and !bound(s, header, lines[begin + 1 .. i]))
                 return fail(diag, i, "DENS-001: unknown bare operand; use an explicit return of a declared value", error.DensityTailUnknown);
             if (i + 1 != last)
@@ -213,4 +231,80 @@ pub fn semicolons(a: std.mem.Allocator, lines: []Line, diag: anytype) !void {
             lines[i] = try std.mem.concat(a, u8, &.{ line[0..k], line[k + 1 ..] });
         }
     }
+}
+
+fn atom(t: Line) bool {
+    return integer(t) or (ident(t) and !standaloneInstruction(t));
+}
+fn appendOrigin(a: std.mem.Allocator, out: *std.array_list.Managed(Line), numbers: *std.ArrayListUnmanaged(usize), text: Line, n: usize) !void {
+    try out.append(text);
+    try numbers.append(a, n);
+}
+fn armOperand(t: Line) ?Line {
+    if (!std.mem.startsWith(u8, t, "return ")) return null;
+    const body = trim(t["return ".len..]);
+    return if (atom(body)) body else null;
+}
+
+/// Replace a single-line branch / function only with its original multi-line
+/// spelling, keeping a source line map for diagnostics from all older passes.
+/// Arm form explicitly says return; no implicit branch-expression value.
+pub fn compact(a: std.mem.Allocator, lines: *std.array_list.Managed(Line), diag: anytype, comptime headerOf: anytype) !?[]const usize {
+    var out = std.array_list.Managed(Line).init(a);
+    var origins: std.ArrayListUnmanaged(usize) = .empty;
+    var started = false;
+    var p = Protection{};
+    for (lines.items, 0..) |raw, i| {
+        const t = trim(raw);
+        const off = raw.len - std.mem.trimStart(u8, raw, " \t").len;
+        var new: [5]Line = undefined;
+        var count: usize = 0;
+        if (!p.isOpaque(raw)) {
+            if (std.mem.startsWith(u8, t, "if ") and std.mem.indexOf(u8, t, "=>") != null) {
+                const ar = std.mem.indexOf(u8, t, " => ") orelse return fail(diag, i, "DENS-005: use if condition => return atom [else => return atom]; otherwise keep braces", error.DensityCompactBranch);
+                const cond = trim(t[3..ar]);
+                const arms = t[ar + 4 ..];
+                const sep = std.mem.indexOf(u8, arms, " else => ");
+                const v = armOperand(if (sep) |s| arms[0..s] else arms) orelse return fail(diag, i, "DENS-005: each arm must be exactly return followed by one atom; use braces for a block", error.DensityCompactBranch);
+                if (cond.len == 0 or std.mem.indexOfAny(u8, cond, "{};") != null) return fail(diag, i, "DENS-005: invalid compact condition; use braces", error.DensityCompactBranch);
+                const indent = raw[0..off];
+                new[0] = try std.fmt.allocPrint(a, "{s}if {s} {{", .{ indent, cond });
+                new[1] = try std.fmt.allocPrint(a, "{s}    return {s}", .{ indent, v });
+                if (sep) |s| {
+                    const w = armOperand(arms[s + " else => ".len ..]) orelse return fail(diag, i, "DENS-005: else must have exactly one return atom; use braces", error.DensityCompactBranch);
+                    new[2] = try std.fmt.allocPrint(a, "{s}}} else {{", .{indent});
+                    new[3] = try std.fmt.allocPrint(a, "{s}    return {s}", .{ indent, w });
+                    count = 5;
+                } else count = 3;
+                new[count - 1] = try std.fmt.allocPrint(a, "{s}}}", .{indent});
+            } else if (off == 0 and std.mem.indexOf(u8, t, "->") != null and t.len != 0 and t[t.len - 1] != ':') {
+                const arrow = std.mem.lastIndexOf(u8, t, "->").?;
+                if (std.mem.indexOfScalarPos(u8, t, arrow + 2, ':')) |colon| {
+                    if (headerOf(t[0 .. colon + 1])) |h| {
+                        const expr = trim(t[colon + 1 ..]);
+                        if (!typedParams(t[0 .. colon + 1])) return fail(diag, i, "DENS-007: keep explicit parameter and return types in the function signature", error.DensityInterfaceRequired);
+                        if (h.returns_unit or !atom(expr)) return fail(diag, i, "DENS-006: inline body requires an annotated value return and exactly one atom; use a multi-line body", error.DensityCompactFunction);
+                        // Refuse a second body rather than interpreting it as unreachable code.
+                        var j = i + 1;
+                        while (j < lines.items.len and ignored(trim(lines.items[j]))) j += 1;
+                        if (j < lines.items.len and (lines.items[j].len != std.mem.trimStart(u8, lines.items[j], " \t").len or std.mem.startsWith(u8, trim(lines.items[j]), "L_")))
+                            return fail(diag, i, "DENS-006: a one-line function cannot have a second body", error.DensityCompactFunction);
+                        new[0] = t[0 .. colon + 1];
+                        new[1] = try std.fmt.allocPrint(a, "    return {s}", .{expr});
+                        count = 2;
+                    }
+                }
+            }
+        }
+        if (count != 0) {
+            if (!started) {
+                started = true;
+                for (lines.items[0..i], 0..) |prev, j| try appendOrigin(a, &out, &origins, prev, j + 1);
+            }
+            for (new[0..count]) |v| try appendOrigin(a, &out, &origins, v, i + 1);
+        } else if (started) try appendOrigin(a, &out, &origins, raw, i + 1);
+    }
+    if (!started) return null;
+    lines.* = out;
+    return origins.items;
 }
