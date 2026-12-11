@@ -219,8 +219,12 @@ pub const chunk_runtime_arith_convert: [90]HelperDef = .{
     \\  unsigned v = 0; int count = 0; const char *p = t;
     \\  for (;;) { unsigned oct = 0; int digits = 0; while (*p >= '0' && *p <= '9') { oct = oct * 10 + (unsigned)(*p - '0'); p++; digits++; if (digits > 3) return 0; } if (digits == 0 || oct > 255) return 0; v = v * 256 + oct; count++; if (count == 4) { if (*p != 0) return 0; *out = v; return 1; } if (*p != '.') return 0; p++; }
     \\}
-    \\static int sa_pol_net_match(const char *entry, const char *host, unsigned port) {
-    \\  const char *colon = strrchr(entry, ':'); const char *slash; size_t hlen; char hbuf[256];
+    \\static int sa_pol_net_match(const char *entry, const char *host, unsigned port, int listen_dir) {
+    \\  const char *prefix = listen_dir ? "listen:" : "connect:"; size_t plen = strlen(prefix);
+    \\  const char *colon; const char *slash; size_t hlen; char hbuf[256];
+    \\  if (strncmp(entry, prefix, plen) != 0) return 0;
+    \\  entry += plen;
+    \\  colon = strrchr(entry, ':');
     \\  if (!colon) return 0;
     \\  if (!(colon[1] == '*' && colon[2] == 0)) { unsigned ep = 0; const char *p; for (p = colon + 1; *p; p++) { if (*p < '0' || *p > '9') return 0; ep = ep * 10 + (unsigned)(*p - '0'); } if (ep != port) return 0; }
     \\  hlen = (size_t)(colon - entry); if (hlen >= sizeof(hbuf)) return 0; memcpy(hbuf, entry, hlen); hbuf[hlen] = 0;
@@ -251,13 +255,13 @@ pub const chunk_runtime_arith_convert: [90]HelperDef = .{
     \\    case 3: decision = 2; break;
     \\    case 4: decision = 3; break;
     \\    default: /* allow-list */
-    \\      if (cat == 0) { size_t i; decision = 1; for (i = 0; i < cp->allow.len; i++) if (sa_pol_net_match(cp->allow.items[i], res, port)) { decision = 0; break; } }
+    \\      if (cat == 0) { size_t i; decision = 1; for (i = 0; i < cp->allow.len; i++) if (sa_pol_net_match(cp->allow.items[i], res, port, write)) { decision = 0; break; } }
     \\      else if (cat == 1) decision = sa_pol_fs_allows(write ? &cp->write : &cp->read, res) ? 0 : 1;
     \\      else if (cat == 2 || cat == 3) decision = sa_pol_list_has(&cp->allow, res) ? 0 : 1;
     \\      else decision = 1;
     \\      break;
     \\  }
-    \\  if (cat == 0) { snprintf(keybuf, sizeof(keybuf), "%s:%u", res, port); key = keybuf; }
+    \\  if (cat == 0) { snprintf(keybuf, sizeof(keybuf), "%s:%s:%u", write ? "listen" : "connect", res, port); key = keybuf; }
     \\  else if (cat == 1) { snprintf(keybuf, sizeof(keybuf), "%s:%s", write ? "write" : "read", res); key = keybuf; }
     \\  else if (cat == 2 || cat == 3) key = res;
     \\  else key = sa_pol_cat_names[cat];

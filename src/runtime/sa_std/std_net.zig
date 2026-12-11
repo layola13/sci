@@ -126,12 +126,14 @@ pub const addressHostText = @import("../sa_std.zig").addressHostText;
 /// (dotted quad for IPv4; uncompressed hex groups for IPv6, matching
 /// addressHostText), so hostname allow-list entries never match this
 /// form and callers must list IP/CIDR entries instead. That asymmetry
-/// is deliberate and fail-closed; the resourceKey is likewise IP:port
+/// is deliberate and fail-closed; the resourceKey is likewise connect:IP:port
 /// and does not interchange with host-form tokens.
 pub fn policyAllowsNetAddress(address: NetAddress) bool {
     const host = addressHostText(std.heap.page_allocator, address) catch return false;
     defer std.heap.page_allocator.free(host);
-    return policyAllows(.{ .net = .{ .host = host, .port = address.getPort() } });
+    // Both addr-form users (connect_timeout_addr, udp_connect_addr)
+    // are outbound, hence direction .connect.
+    return policyAllows(.{ .net = .{ .host = host, .port = address.getPort(), .direction = .connect } });
 }
 const poll_wait_stack_handles = @import("../sa_std.zig").poll_wait_stack_handles;
 pub const portFromU32 = @import("../sa_std.zig").portFromU32;

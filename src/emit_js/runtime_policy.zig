@@ -138,7 +138,10 @@ pub const policy_runtime_js =
     \\    }
     \\    return v;
     \\  }
-    \\  function netEntryMatches(entry, host, port) {
+    \\  function netEntryMatches(entry, host, port, direction) {
+    \\    const prefix = (direction === 'listen' ? 'listen:' : 'connect:');
+    \\    if (!entry.startsWith(prefix)) return false;
+    \\    entry = entry.slice(prefix.length);
     \\    const colon = entry.lastIndexOf(':');
     \\    if (colon < 0) return false;
     \\    const eHost = entry.slice(0, colon);
@@ -164,13 +167,13 @@ pub const policy_runtime_js =
     \\    if (cp.mode === 'audit') return 'allow_audit';
     \\    if (cp.mode === 'ask') return 'deny_ask_unhandled';
     \\    // allow-list
-    \\    if (resource.kind === 'net') return cp.allow.some((e) => netEntryMatches(e, resource.host, resource.port)) ? 'allow' : 'deny';
+    \\    if (resource.kind === 'net') return cp.allow.some((e) => netEntryMatches(e, resource.host, resource.port, resource.direction)) ? 'allow' : 'deny';
     \\    if (resource.kind === 'fs') return fsListAllows(resource.write ? cp.write : cp.read, resource.path) ? 'allow' : 'deny';
     \\    if (resource.kind === 'str') return cp.allow.indexOf(resource.value) >= 0 ? 'allow' : 'deny';
     \\    return 'deny';
     \\  }
     \\  function resourceKey(category, resource) {
-    \\    if (resource.kind === 'net') return resource.host + ':' + resource.port;
+    \\    if (resource.kind === 'net') return (resource.direction === 'listen' ? 'listen:' : 'connect:') + resource.host + ':' + resource.port;
     \\    if (resource.kind === 'fs') return (resource.write ? 'write:' : 'read:') + resource.path;
     \\    if (resource.kind === 'str') return resource.value;
     \\    return category;
@@ -187,7 +190,7 @@ pub const policy_runtime_js =
     \\  return { check: check };
     \\})();
     \\function __sa_policy_fs(path, write) { return __sa_policy.check('fs', { kind: 'fs', path: path, write: write }); }
-    \\function __sa_policy_net(host, port) { return __sa_policy.check('net', { kind: 'net', host: host, port: port }); }
+    \\function __sa_policy_net(host, port, direction) { return __sa_policy.check('net', { kind: 'net', host: host, port: port, direction: direction === 'listen' ? 'listen' : 'connect' }); }
     \\function __sa_policy_unit(category) { return __sa_policy.check(category, { kind: 'unit' }); }
     \\
 ;

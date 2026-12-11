@@ -163,7 +163,15 @@ pub fn applyPatch(allocator: std.mem.Allocator, base: *const Policy, patch: *con
 // ---------------------------------------------------------------------
 // Resources and decisions
 
-pub const NetResource = struct { host: []const u8, port: u16 };
+/// Direction of a net acquisition. Outbound connection establishment
+/// (connect, connect_timeout family, udp connect/send_to) is .connect;
+/// inbound binding (tcp listen, udp bind) is .listen. Allow-list
+/// entries must carry the matching direction prefix
+/// ("connect:host:port" / "listen:host:port"); unprefixed legacy
+/// entries match nothing (strict invalidation, no compat period).
+pub const NetDirection = enum { connect, listen };
+
+pub const NetResource = struct { host: []const u8, port: u16, direction: NetDirection = .connect };
 pub const FsResource = struct { path: []const u8, write: bool };
 
 pub const Resource = union(enum) {
@@ -221,7 +229,7 @@ pub fn decide(policy: *const Policy, resource: Resource) Decision {
 /// is the key NAME, never the value.
 pub fn resourceKey(allocator: std.mem.Allocator, resource: Resource) ![]u8 {
     return switch (resource) {
-        .net => |net| try std.fmt.allocPrint(allocator, "{s}:{d}", .{ net.host, net.port }),
+        .net => |net| try std.fmt.allocPrint(allocator, "{s}:{s}:{d}", .{ @tagName(net.direction), net.host, net.port }),
         .fs => |fsr| try std.fmt.allocPrint(allocator, "{s}:{s}", .{ if (fsr.write) "write" else "read", fsr.path }),
         .env => |key| try allocator.dupe(u8, key),
         .run => |program| try allocator.dupe(u8, program),
@@ -266,9 +274,18 @@ pub fn parseIpv4(text: []const u8) ?u32 {
 }
 
 pub fn netEntryMatches(entry: []const u8, resource: NetResource) bool {
-    const colon = std.mem.lastIndexOfScalar(u8, entry, ':') orelse return false;
-    const entry_host = entry[0..colon];
-    const entry_port = entry[colon + 1 ..];
+    // Direction prefix is mandatory: "connect:" entries authorize only
+    // outbound acquisitions, "listen:" only inbound binds. Legacy
+    // unprefixed entries are strictly invalid and match nothing.
+    const prefix = switch (resource.direction) {
+        .connect => "connect:",
+        .listen => "listen:",
+    };
+    if (!std.mem.startsWith(u8, entry, prefix)) return false;
+    const rest = entry[prefix.len..];
+    const colon = std.mem.lastIndexOfScalar(u8, rest, ':') orelse return false;
+    const entry_host = rest[0..colon];
+    const entry_port = rest[colon + 1 ..];
     if (!std.mem.eql(u8, entry_port, "*")) {
         const port = std.fmt.parseInt(u32, entry_port, 10) catch return false;
         if (port != resource.port) return false;
@@ -809,7 +826,7 @@ test "policy: design-draft config parses and decides per category" {
     const allocator = std.testing.allocator;
     const text =
         \\{ "permissions": {
-        \\  "net":    { "mode": "allow-list", "allow": ["api.bank.com:443", "10.0.0.0/8:*"] },
+        \\  "net":    { "mode": "allow-list", "allow": ["connect:api.bank.com:443", "connect:10.0.0.0/8:*", "listen:127.0.0.1:8080", "legacy.example.com:443"] },
         \\  "fs":     { "read": ["/data/inbox"], "write": ["/data/outbox"] },
         \\  "env":    { "allow": ["APP_ENV", "TZ"] },
         \\  "run":    { "mode": "deny" },
@@ -823,6 +840,14 @@ test "policy: design-draft config parses and decides per category" {
     try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .net = .{ .host = "api.bank.com", .port = 80 } }));
     try std.testing.expectEqual(Decision.allow, decide(&policy, .{ .net = .{ .host = "10.3.4.5", .port = 9999 } }));
     try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .net = .{ .host = "11.0.0.1", .port = 80 } }));
+    // Direction isolation: connect grants never authorize binds and
+    // listen grants never authorize outbound connections.
+    try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .net = .{ .host = "api.bank.com", .port = 443, .direction = .listen } }));
+    try std.testing.expectEqual(Decision.allow, decide(&policy, .{ .net = .{ .host = "127.0.0.1", .port = 8080, .direction = .listen } }));
+    try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .net = .{ .host = "127.0.0.1", .port = 8080 } }));
+    // Legacy unprefixed entries are strictly invalid in both directions.
+    try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .net = .{ .host = "legacy.example.com", .port = 443 } }));
+    try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .net = .{ .host = "legacy.example.com", .port = 443, .direction = .listen } }));
     try std.testing.expectEqual(Decision.allow, decide(&policy, .{ .fs = .{ .path = "/data/inbox/a.txt", .write = false } }));
     try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .fs = .{ .path = "/data/inbox2/a.txt", .write = false } }));
     try std.testing.expectEqual(Decision.deny, decide(&policy, .{ .fs = .{ .path = "/data/inbox/a.txt", .write = true } }));

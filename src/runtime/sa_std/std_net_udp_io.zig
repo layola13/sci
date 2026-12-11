@@ -157,7 +157,7 @@ pub export fn sa_std_net_udp_send_to(socket: u64, buf: ?[*]const u8, len: u64, h
     const port16 = portFromU32(port) catch |err| return finishErr(err);
     // net-gate A: send_to is gated per packet (each target may differ),
     // before resolution.
-    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16, .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
     lockRegistry();
     const fd = handleToFd(socket) catch |err| {
@@ -231,7 +231,7 @@ pub export fn sa_std_net_udp_send_to_vectored(socket: u64, iovs: [*]const sa_net
     const slices = iovs[0..count];
     const host = hostBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16, .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
 
 

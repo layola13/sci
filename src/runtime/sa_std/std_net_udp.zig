@@ -128,7 +128,7 @@ pub export fn sa_std_net_udp_bind(host_ptr: ?[*]const u8, host_len: u64, port: u
     const port16 = portFromU32(port) catch |err| return finishErr(err);
     // net-gate A: bind checks the same net allow list as connect (the
     // direction split is the follow-up B segment), before resolution.
-    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16, .direction = .listen } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
     const fd = lxSocket(address.storage.family, SOCKT.DGRAM | SOCKT.CLOEXEC, IPPROTOT.UDP) catch |err| return finishErr(err);
     errdefer lxClose(fd);
@@ -212,7 +212,7 @@ pub export fn sa_std_net_udp_connect(socket: u64, host_ptr: ?[*]const u8, host_l
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
     const host = hostBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16, .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
 
 
