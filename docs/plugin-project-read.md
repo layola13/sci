@@ -212,3 +212,24 @@ and current reads; normal independent reopen matched the reference. The same
 logical ID also worked as a second physical column. The prior simple
 create path and predeclared-index workflow still ran. No existing-table
 index build, cross-table atomicity, or hardware power-loss proof is implied.
+
+## One bounded unique-order transaction (optional operation 14)
+
+Operation 14 accepts 2–64 separately bound rows only in a table with the
+declared unique u64 contract from operation 12. It validates one begin, the
+exact number of contiguous full row records, and one commit against the
+locked durable tip. Treat the already committed WAL prefix separately from
+the proposal: a key conflict with the base, prefix, or an earlier proposed row
+rejects the *whole* proposal before the notification or any WAL write. Commit
+uncertainty is not a rollback and never produces a numeric success receipt.
+On success, the row count advances by the whole batch and epoch by one. The
+same per-object grants, limits, synchronization and final identity checks
+apply. An old host cannot emulate this by issuing several single-row writes.
+
+Actual installed CLI confirmed batches of 2, 2 and 64 rows, with an ordinary
+overlapping pair confirming exactly one complete transaction. A losing-only
+row never appeared. Independent reopen matched 68 complete rows against
+SQLite WAL/FULL with one transaction per submission. See companion
+`verification/check_managed_unique_order_cli.py --atomic-batch`; no
+cross-table, arbitrary transaction-control, performance or physical-fault
+claim is made here.

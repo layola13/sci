@@ -107,6 +107,7 @@ pub const BrokerOp = enum(u32) {
     project_table_snapshot = 11,
     project_unique_row = 12,
     project_create_unique_table = 13,
+    project_unique_batch = 14,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,
