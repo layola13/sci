@@ -1,0 +1,93 @@
+[
+ {
+  "target": "fs watch: create/modify/delete events on a directory",
+  "name": "sa_fs_watch.test.fs watch: create/modify/delete events on a directory",
+  "index": 70,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "fs watch: file watch events carry an empty name",
+  "name": "sa_fs_watch.test.fs watch: file watch events carry an empty name; closed handle errors",
+  "index": 71,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "pty: echo output is read back",
+  "name": "sa_pty.test.pty: echo output is read back and exit status is 0",
+  "index": 89,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "pty: winsize applies at spawn",
+  "name": "sa_pty.test.pty: winsize applies at spawn and on resize; stty reports it",
+  "index": 90,
+  "allow-all": "FAIL",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "pty: exec failure surfaces as exit 127",
+  "name": "sa_pty.test.pty: exec failure surfaces as exit 127",
+  "index": 91,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "ssh server vs system ssh client",
+  "name": "sa_ssh_test.test.ssh server vs system ssh client: pubkey auth + exec",
+  "index": 241,
+  "allow-all": "PASS",
+  "no-env": "PASS"
+ },
+ {
+  "target": "exported tcp and udp socket setters update live handles",
+  "name": "sa_std.tests_net.test.exported tcp and udp socket setters update live handles",
+  "index": 298,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "tcp accept_addr returns peer stream",
+  "name": "sa_std.tests_net.test.tcp accept_addr returns peer stream and socket address",
+  "index": 299,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "tcp stream send_file moves file bytes",
+  "name": "sa_std.tests_net.test.tcp stream send_file moves file bytes over loopback",
+  "index": 308,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "net poll wait reports listener",
+  "name": "sa_std.sa_std_tests.test.net poll wait reports listener and stream readiness over loopback",
+  "index": 312,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "sa_fs_mkdir_p creates nested dirs",
+  "name": "sa_std.sa_std_tests.test.sa_fs_mkdir_p creates nested dirs, is idempotent, and rejects file paths",
+  "index": 315,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "sa_std_fs_open_create_excl",
+  "name": "sa_std.sa_std_tests.test.sa_std_fs_open_create_excl: second create reports ALREADY_EXISTS",
+  "index": 316,
+  "allow-all": "PASS",
+  "no-env": "FAIL"
+ },
+ {
+  "target": "policy gate intercepts fs open and process spawn",
+  "name": "sa_std.sa_std_tests.test.policy gate intercepts fs open and process spawn at the std surface",
+  "index": 317,
+  "allow-all": "FAIL",
+  "no-env": "FAIL"
+ }
+]

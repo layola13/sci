@@ -1,0 +1,6 @@
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:300:19: 0x1e5b6b9 in spawnArgv (sa_std.zig)
+    if (rc != OK) return error.SpawnFailed;
+                  ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:362:20: 0x1e5c956 in test.pty: winsize applies at spawn and on resize; stty reports it (sa_std.zig)
+    const handle = try spawnArgv("/bin/sh", &.{ "-c", "stty size" }, 111, 33);
+                   ^

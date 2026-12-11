@@ -1,0 +1,10 @@
+expected 0, found 10
+/tools/zig/lib/std/testing.zig:93:17: 0x1cc2194 in expectEqualInner__func_3330 (std.zig)
+                return error.TestExpectedEqual;
+                ^
+/tools/zig/lib/std/testing.zig:57:5: 0x1f6f0b5 in expectEqual (sa_std.zig)
+    return expectEqualInner(T, expected, actual);
+    ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_std/sa_std_tests.zig:121:5: 0x1f6f142 in test.net poll wait reports listener and stream readiness over loopback (sa_std.zig)
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_tcp_connect(host.ptr, host.len, bound_port, &client));
+    ^

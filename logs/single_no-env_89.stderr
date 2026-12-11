@@ -1,0 +1,6 @@
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:300:19: 0x1e5b6b9 in spawnArgv (sa_std.zig)
+    if (rc != OK) return error.SpawnFailed;
+                  ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:351:20: 0x1e5c1d6 in test.pty: echo output is read back and exit status is 0 (sa_std.zig)
+    const handle = try spawnArgv("/bin/echo", &.{"pty-hello"}, 80, 24);
+                   ^

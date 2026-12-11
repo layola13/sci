@@ -1,0 +1,10 @@
+expected 0, found 10
+/tools/zig/lib/std/testing.zig:93:17: 0x1cc2194 in expectEqualInner__func_3330 (std.zig)
+                return error.TestExpectedEqual;
+                ^
+/tools/zig/lib/std/testing.zig:57:5: 0x1f631bb in expectEqual (sa_std.zig)
+    return expectEqualInner(T, expected, actual);
+    ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_std/sa_std_tests.zig:225:5: 0x1f6327b in test.sa_fs_mkdir_p creates nested dirs, is idempotent, and rejects file paths (sa_std.zig)
+    try std.testing.expectEqual(SA_STD_OK, sa_fs_mkdir_p(deep.ptr, @intCast(deep.len)));
+    ^

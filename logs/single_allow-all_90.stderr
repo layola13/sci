@@ -1,0 +1,7 @@
+[sa-policy] allow-all policy engaged via SA_POLICY_ALLOW_ALL (audit trace)
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:345:5: 0x1e5c0ba in waitDone (sa_std.zig)
+    return error.WaitTimeout;
+    ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:384:48: 0x1e5dbd7 in test.pty: winsize applies at spawn and on resize; stty reports it (sa_std.zig)
+    try std.testing.expectEqual(@as(i32, 137), try waitDone(cat));
+                                               ^

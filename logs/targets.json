@@ -1,0 +1,13 @@
+["fs watch: create/modify/delete events on a directory",
+ "fs watch: file watch events carry an empty name",
+ "pty: echo output is read back",
+ "pty: winsize applies at spawn",
+ "pty: exec failure surfaces as exit 127",
+ "ssh server vs system ssh client",
+ "exported tcp and udp socket setters update live handles",
+ "tcp accept_addr returns peer stream",
+ "tcp stream send_file moves file bytes",
+ "net poll wait reports listener",
+ "sa_fs_mkdir_p creates nested dirs",
+ "sa_std_fs_open_create_excl",
+ "policy gate intercepts fs open and process spawn"]

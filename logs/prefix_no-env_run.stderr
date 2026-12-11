@@ -1,0 +1,38 @@
+expected 0, found 10
+/tools/zig/lib/std/testing.zig:93:17: 0x1cc2194 in expectEqualInner__func_3330 (std.zig)
+                return error.TestExpectedEqual;
+                ^
+/tools/zig/lib/std/testing.zig:57:5: 0x1ea1428 in expectEqual (sa_std.zig)
+    return expectEqualInner(T, expected, actual);
+    ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_fs_watch.zig:258:5: 0x1ea14ea in test.fs watch: create/modify/delete events on a directory (sa_std.zig)
+    try std.testing.expectEqual(OK, sa_fs_watch_add(handle, dir_path.ptr, dir_path.len, IN_CREATE | IN_MODIFY | IN_DELETE | IN_CLOSE_WRITE, &wd));
+    ^
+expected 0, found 10
+/tools/zig/lib/std/testing.zig:93:17: 0x1cc2194 in expectEqualInner__func_3330 (std.zig)
+                return error.TestExpectedEqual;
+                ^
+/tools/zig/lib/std/testing.zig:57:5: 0x1ea2fe9 in expectEqual (sa_std.zig)
+    return expectEqualInner(T, expected, actual);
+    ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_fs_watch.zig:290:5: 0x1ea307e in test.fs watch: file watch events carry an empty name; closed handle errors (sa_std.zig)
+    try std.testing.expectEqual(OK, sa_fs_watch_add(handle, file_path.ptr, file_path.len, IN_MODIFY | IN_CLOSE_WRITE, &wd));
+    ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:300:19: 0x1e5b6b9 in spawnArgv (sa_std.zig)
+    if (rc != OK) return error.SpawnFailed;
+                  ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:351:20: 0x1e5c1d6 in test.pty: echo output is read back and exit status is 0 (sa_std.zig)
+    const handle = try spawnArgv("/bin/echo", &.{"pty-hello"}, 80, 24);
+                   ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:300:19: 0x1e5b6b9 in spawnArgv (sa_std.zig)
+    if (rc != OK) return error.SpawnFailed;
+                  ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:362:20: 0x1e5c956 in test.pty: winsize applies at spawn and on resize; stty reports it (sa_std.zig)
+    const handle = try spawnArgv("/bin/sh", &.{ "-c", "stty size" }, 111, 33);
+                   ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:300:19: 0x1e5b6b9 in spawnArgv (sa_std.zig)
+    if (rc != OK) return error.SpawnFailed;
+                  ^
+/media/vdb/ruili/sa-std-unit-work/src/runtime/sa_pty.zig:389:20: 0x1e5efd8 in test.pty: exec failure surfaces as exit 127 (sa_std.zig)
+    const handle = try spawnArgv("/nonexistent/definitely-missing", &.{}, 80, 24);
+                   ^
