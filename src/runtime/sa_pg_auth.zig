@@ -151,22 +151,25 @@ pub fn scramClientFinal(state: *ScramState, password: []const u8, server_first: 
 
 pub fn scramVerifyServerFinal(expected: *const [32]u8, server_final: []const u8) PgErr!void {
     var it = std.mem.splitScalar(u8, server_final, ',');
+    const first = it.next() orelse return error.Protocol;
+    if (first.len < 3 or first[1] != '=') return error.Protocol;
+    if (first[0] == 'e') return error.ServerError;
+    if (first[0] != 'v') return error.Protocol;
+    var got: [32]u8 = undefined;
+    const n = std.base64.standard.Decoder.calcSizeForSlice(first[2..]) catch return error.Protocol;
+    if (n != got.len) return error.Protocol;
+    std.base64.standard.Decoder.decode(&got, first[2..]) catch return error.Protocol;
+    if (!timingSafeEql32(&got, expected)) return error.Protocol;
+
+    // Optional extension attributes may follow the single server verifier.
+    // No second outcome or unknown mandatory extension is accepted.
+    var used: [256]bool = @splat(false);
+    used['v'] = true;
     while (it.next()) |part| {
-        if (part.len < 2 or part[1] != '=') return error.Protocol;
-        switch (part[0]) {
-            'v' => {
-                var got: [32]u8 = undefined;
-                const n = std.base64.standard.Decoder.calcSizeForSlice(part[2..]) catch return error.Protocol;
-                if (n != 32) return error.Protocol;
-                std.base64.standard.Decoder.decode(&got, part[2..]) catch return error.Protocol;
-                if (!timingSafeEql32(&got, expected)) return error.Protocol;
-                return;
-            },
-            'e' => return error.ServerError,
-            else => return error.Protocol,
-        }
+        if (part.len < 3 or part[1] != '=' or !std.ascii.isAlphabetic(part[0])) return error.Protocol;
+        if (part[0] == 'e' or part[0] == 'm' or used[part[0]]) return error.Protocol;
+        used[part[0]] = true;
     }
-    return error.Protocol;
 }
 
 pub fn timingSafeEql32(a: *const [32]u8, b: *const [32]u8) bool {
@@ -175,20 +178,29 @@ pub fn timingSafeEql32(a: *const [32]u8, b: *const [32]u8) bool {
     return diff == 0;
 }
 
-pub fn sendPassword(conn: *Conn, password: []const u8) PgErr!void {
-    var b = MsgBuilder{};
-    defer b.deinit();
-    try b.cstr(password);
-    try b.send(conn, 'p');
-}
+/// No socket side effects: the state records which valid SCRAM phase has
+/// completed. The only transition to ready verifies the server proof.
+const AuthProgress = struct {
+    const Phase = enum { initial, first_sent, final_sent, server_verified };
+    phase: Phase = .initial,
+    expected: [32]u8 = @splat(0),
+
+    fn verify(self: *AuthProgress, final: []const u8) PgErr!void {
+        if (self.phase != .final_sent) return error.Protocol;
+        try scramVerifyServerFinal(&self.expected, final);
+        self.phase = .server_verified;
+    }
+    fn complete(self: *const AuthProgress) PgErr!void {
+        if (self.phase != .server_verified) return error.Protocol;
+    }
+};
 
 pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!void {
     var scram: ?ScramState = null;
     defer {
         if (scram) |*s| s.deinit();
     }
-    var expected_sig: [32]u8 = undefined;
-    var have_expected_sig = false;
+    var progress = AuthProgress{};
 
     while (true) {
         const msg = try readMessage(conn);
@@ -198,17 +210,12 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                 var r = BodyReader{ .body = msg.body };
                 const code = try r.u32v();
                 switch (code) {
-                    0 => return, // AuthenticationOk; startup continues in caller
-                    3 => try sendPassword(conn, password),
-                    5 => {
-                        const salt = try r.bytes(4);
-                        var salt4: [4]u8 = undefined;
-                        @memcpy(&salt4, salt[0..4]);
-                        var resp: [35]u8 = undefined;
-                        md5AuthResponse(user, password, &salt4, &resp);
-                        try sendPassword(conn, &resp);
-                    },
+                    0 => return progress.complete(),
+                    // v1 has no authenticated TLS channel. Never send a raw
+                    // credential or negotiate legacy/trust in place of SCRAM.
+                    3, 5 => return error.Unsupported,
                     10 => { // SASL: mechanism name list, empty string ends it
+                        if (progress.phase != .initial) return error.Protocol;
                         var offered_scram = false;
                         while (true) {
                             const name = try r.cstr();
@@ -225,20 +232,20 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                         try b.u32v(@intCast(first.len));
                         try b.bytes(first);
                         try b.send(conn, 'p');
+                        progress.phase = .first_sent;
                     },
                     11 => { // SASLContinue: server-first (body after the auth type code)
-                        if (scram == null) return error.Protocol;
-                        const final_msg = try scramClientFinal(&scram.?, password, msg.body[r.pos..], &expected_sig);
+                        if (progress.phase != .first_sent or scram == null) return error.Protocol;
+                        const final_msg = try scramClientFinal(&scram.?, password, msg.body[r.pos..], &progress.expected);
                         defer ALLOC.free(final_msg);
-                        have_expected_sig = true;
                         var b = MsgBuilder{};
                         defer b.deinit();
                         try b.bytes(final_msg);
                         try b.send(conn, 'p');
+                        progress.phase = .final_sent;
                     },
                     12 => { // SASLFinal: verify server signature, then 'R' 0 follows
-                        if (!have_expected_sig) return error.Protocol;
-                        try scramVerifyServerFinal(&expected_sig, msg.body[r.pos..]);
+                        try progress.verify(msg.body[r.pos..]);
                     },
                     else => return error.Unsupported, // e.g. GSSAPI / SSPI / SCM credentials
                 }
@@ -251,4 +258,17 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
             else => return error.Protocol,
         }
     }
+}
+
+test "pg authenticated readiness uses the verified ordinary SCRAM proof" {
+    var p = AuthProgress{};
+    // Local state assertions, not a server emulator or a network transcript.
+    try std.testing.expectError(error.Protocol, p.complete());
+    p.phase = .first_sent;
+    try std.testing.expectError(error.Protocol, p.complete());
+    p.phase = .final_sent;
+    for (&p.expected, 0..) |*b, i| b.* = @intCast(i);
+    try std.testing.expectError(error.Protocol, p.complete());
+    try p.verify("v=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=,x=normal");
+    try p.complete();
 }

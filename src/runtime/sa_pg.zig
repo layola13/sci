@@ -16,7 +16,7 @@
 //! supported set all fail loudly and poison the connection (later
 //! calls return 7 until it is closed).
 //!
-//! v1 scope: startup + trust / cleartext / md5 / SCRAM-SHA-256 auth,
+//! v1 scope: startup + server-verified SCRAM-SHA-256 auth,
 //! simple query, extended query (Parse/Bind/Describe/Execute/Sync)
 //! with text-format parameters and results. TLS is NOT implemented:
 //! ssl_mode != 0 fails with 8 (unsupported) instead of silently
@@ -260,7 +260,6 @@ pub const scramVerifyServerFinal = @import("sa_pg_auth.zig").scramVerifyServerFi
 
 pub const timingSafeEql32 = @import("sa_pg_auth.zig").timingSafeEql32;
 
-pub const sendPassword = @import("sa_pg_auth.zig").sendPassword;
 
 /// Run the post-startup authentication exchange until AuthenticationOk.
 /// `scram` state is threaded through SASL rounds.

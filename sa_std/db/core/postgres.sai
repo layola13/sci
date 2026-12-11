@@ -24,6 +24,9 @@
 // float4 700, float8 701, text 25, varchar 1043, date 1082,
 // timestamp 1114, timestamptz 1184.
 //
+// Authentication requires SCRAM-SHA-256 with a verified server proof.
+// No raw password, MD5 or trust fallback; configure the server accordingly.
+// SCRAM is not TLS: without transport protection the session has no secrecy.
 // timeout_ms bounds socket reads/writes after connect (0 selects
 // the default 10000). ssl_mode: 0 = plaintext; any other value
 // returns 8 in this version -- TLS is not implemented and a request
