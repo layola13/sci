@@ -15,13 +15,13 @@ pub const chunk_runtime_arith_convert: [90]HelperDef = .{
     \\   Same policy JSON, same SA_POLICY_* env vars, same audit JSONL shape
     \\   and decision semantics as the native runtime. Lazily initialized on
     \\   first gated call; with no policy configured the backend stays in
-    \\   legacy mode (everything allowed), exactly like the native default.
+    \\   an uninitialized state; gated operations deny, as on native.
     \\   Categories: 0 net, 1 fs, 2 env, 3 run, 4 time, 5 random.
     \\   Modes: 0 allow, 1 deny, 2 allow-list, 3 audit, 4 ask. */
     \\typedef struct { char **items; size_t len; } sa_pol_list;
     \\typedef struct { int mode; sa_pol_list allow, read, write; } sa_pol_cat;
     \\static sa_pol_cat sa_pol_cats[6];
-    \\static int sa_pol_state = 0; /* 0 uninit, 1 legacy, 2 policy */
+    \\static int sa_pol_state = 0; /* 0 uninit, 1 no policy (deny), 2 policy */
     \\static char *sa_pol_audit_path = 0;
     \\static const char *sa_pol_cat_names[6] = { "net", "fs", "env", "run", "time", "random" };
     \\static void sa_pol_invalid(void) { fputs("[sa-policy] InvalidPolicy\n", stderr); exit(2); }
@@ -247,7 +247,7 @@ pub const chunk_runtime_arith_convert: [90]HelperDef = .{
     \\  sa_pol_cat *cp; int decision; /* 0 allow, 1 deny, 2 allow_audit, 3 deny_ask */
     \\  char keybuf[1024]; const char *key;
     \\  sa_pol_init();
-    \\  if (sa_pol_state == 1) return 1;
+    \\  if (sa_pol_state == 1) return 0; /* no policy configured: deny, as native/JS */
     \\  cp = &sa_pol_cats[cat];
     \\  switch (cp->mode) {
     \\    case 0: decision = 0; break;
