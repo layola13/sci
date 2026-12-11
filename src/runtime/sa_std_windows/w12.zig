@@ -6,6 +6,7 @@ const FallibleU64 = @import("w01.zig").FallibleU64;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("w01.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_INVALID_HANDLE = @import("w01.zig").SA_STD_ERR_INVALID_HANDLE;
 const SA_STD_ERR_IO = @import("w01.zig").SA_STD_ERR_IO;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
 const UdpResource = @import("w01.zig").UdpResource;
@@ -22,6 +23,7 @@ const net_addr_slots = &@import("w02.zig").net_addr_slots;
 const okU64 = @import("w02.zig").okU64;
 const parseIpv4Ascii = @import("w03.zig").parseIpv4Ascii;
 const parsePortAscii = @import("w03.zig").parsePortAscii;
+const policy_bootstrap = @import("../policy_bootstrap.zig");
 const registerNetAddr = @import("w03.zig").registerNetAddr;
 const registerUdp = @import("w03.zig").registerUdp;
 const resolveOne = @import("w03.zig").resolveOne;
@@ -185,6 +187,8 @@ pub export fn sa_std_net_tcp_stream_deferaccept(h: u64, out: ?*u32) i32 {
 }
 
 pub export fn sa_std_net_tcp_stream_from_raw_fd(fd: i32, out_handle: ?*u64) i32 {
+    // net-gate: raw-fd adoption is fail-closed (UNSUPPORTED); any future
+    // implementation must sit behind allowsUnconfinedHostInterop, as native.
     _ = fd;
     if (out_handle) |out| out.* = 0 else return finish(SA_STD_ERR_INVALID_ARGUMENT);
     return finish(SA_STD_ERR_UNSUPPORTED);
@@ -386,6 +390,8 @@ pub export fn sa_std_net_udp_bind(host_ptr: ?[*]const u8, host_len: u64, port: u
     const out = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     out.* = 0;
     const host = udpHost(host_ptr, host_len) catch |err| return finishErr(err);
+    if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .listen } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = udpAddress(host, port) catch |err| return finishErr(err);
     var socket = std.Io.net.IpAddress.bind(&address, sio.io(), .{
         .mode = .dgram,
@@ -397,6 +403,8 @@ pub export fn sa_std_net_udp_bind(host_ptr: ?[*]const u8, host_len: u64, port: u
 }
 
 pub export fn sa_std_net_udp_from_raw_fd(fd: i32, out_handle: ?*u64) i32 {
+    // net-gate: raw-fd adoption is fail-closed (UNSUPPORTED); any future
+    // implementation must sit behind allowsUnconfinedHostInterop, as native.
     _ = fd;
     const out = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     out.* = 0;
@@ -424,6 +432,8 @@ pub export fn sa_std_net_udp_peer_addr(socket: u64, out_handle: ?*u64) i32 {
 
 pub export fn sa_std_net_udp_connect(socket: u64, host_ptr: ?[*]const u8, host_len: u64, port: u32) i32 {
     const host = udpHost(host_ptr, host_len) catch |err| return finishErr(err);
+    if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = udpAddress(host, port) catch |err| return finishErr(err);
     while (!udp_mutex.tryLock()) { std.Thread.yield() catch {}; }
     defer udp_mutex.unlock();
@@ -433,6 +443,20 @@ pub export fn sa_std_net_udp_connect(socket: u64, host_ptr: ?[*]const u8, host_l
 }
 
 pub export fn sa_std_net_udp_connect_addr(socket: u64, addr_handle: u64) i32 {
+    // Addr form: the handle host is literal IP text (addressHostText),
+    // so hostname allow-list entries never match; IP/CIDR entries only,
+    // mirroring native policyAllowsNetAddress.
+    {
+        while (!net_addr_mutex.tryLock()) { std.Thread.yield() catch {}; }
+        const idx = netAddrSlotLocked(addr_handle) orelse {
+            net_addr_mutex.unlock();
+            return finish(SA_STD_ERR_INVALID_HANDLE);
+        };
+        const resource = net_addr_slots.items[idx].?;
+        const allowed = policy_bootstrap.policyAllows(.{ .net = .{ .host = resource.host, .port = resource.port, .direction = .connect } });
+        net_addr_mutex.unlock();
+        if (!allowed) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    }
     const address = udpAddressFromHandle(addr_handle) catch |err| return finishErr(err);
     while (!udp_mutex.tryLock()) { std.Thread.yield() catch {}; }
     defer udp_mutex.unlock();

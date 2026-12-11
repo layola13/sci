@@ -5,6 +5,7 @@ const FallibleI32 = @import("w01.zig").FallibleI32;
 const SA_NET_IOV_MAX = @import("w01.zig").SA_NET_IOV_MAX;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("w01.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_INVALID_HANDLE = @import("w01.zig").SA_STD_ERR_INVALID_HANDLE;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_TRUNCATED = @import("w01.zig").SA_STD_ERR_TRUNCATED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
@@ -25,6 +26,7 @@ const net_addr_mutex = &@import("w02.zig").net_addr_mutex;
 const net_addr_slots = &@import("w02.zig").net_addr_slots;
 const parseIpv4Ascii = @import("w03.zig").parseIpv4Ascii;
 const pathBytes = @import("w02.zig").pathBytes;
+const policy_bootstrap = @import("../policy_bootstrap.zig");
 const registerNetAddrList = @import("w03.zig").registerNetAddrList;
 const registerSocketAddress = @import("w03.zig").registerSocketAddress;
 const registerTcpListenerLocked = @import("w03.zig").registerTcpListenerLocked;
@@ -192,6 +194,7 @@ pub export fn sa_std_net_tcp_connect(host_ptr: ?[*]const u8, host_len: u64, port
     out.* = 0;
     const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
     if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const hn = std.Io.net.HostName.init(host) catch |err| return finishErr(err);
     var stream = hn.connect(sio.io(), @intCast(port), .{ .mode = .stream }) catch |err| return finishErr(err);
     while (!tcp_mutex.tryLock()) { std.Thread.yield() catch {}; }
@@ -208,6 +211,9 @@ pub export fn sa_std_net_tcp_connect_timeout(host_ptr: ?[*]const u8, host_len: u
     out.* = 0;
     if (timeout_ns == 0) return finish(SA_STD_ERR_INVALID_ARGUMENT);
     const timeout_ms = timeoutMs(timeout_ns) catch |err| return finishErr(err);
+    const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
+    if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveSocketAddress(host_ptr, host_len, port) catch |err| return finishErr(err);
     var stream = tcpConnectAddressTimeout(address, timeout_ms) catch |err| return finishErr(err);
     errdefer stream.close(sio.io());
@@ -231,6 +237,13 @@ pub export fn sa_std_net_tcp_connect_timeout_addr(addr_handle: u64, timeout_ns: 
         if (resource.family != 2 and resource.family != 10) {
             net_addr_mutex.unlock();
             return finish(SA_STD_ERR_INVALID_ARGUMENT);
+        }
+        // Addr form: resource.host is literal IP text (addressHostText),
+        // so hostname allow-list entries never match; IP/CIDR entries only,
+        // mirroring native policyAllowsNetAddress.
+        if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = resource.host, .port = resource.port, .direction = .connect } })) {
+            net_addr_mutex.unlock();
+            return finish(SA_STD_ERR_PERMISSION_DENIED);
         }
         var parsed = std.Io.net.IpAddress.resolve(sio.io(), resource.host, resource.port) catch |err| {
             net_addr_mutex.unlock();
@@ -268,6 +281,7 @@ pub export fn sa_std_net_tcp_connect_timeout_all(host_ptr: ?[*]const u8, host_le
     const timeout_ms = timeoutMs(timeout_ns) catch |err| return finishErr(err);
     const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
     if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const addrs = dnsResolveList(std.heap.page_allocator, host, @intCast(port)) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(addrs);
     if (addrs.len == 0) return finishErr(error.HostLacksNetworkAddresses);
@@ -293,6 +307,9 @@ pub export fn sa_std_net_tcp_listen(host_ptr: ?[*]const u8, host_len: u64, port:
     const out = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     out.* = 0;
     if (out_bound_port) |bound| bound.* = 0;
+    const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
+    if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .listen } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveSocketAddress(host_ptr, host_len, port) catch |err| return finishErr(err);
     var server = address.listen(sio.io(), .{ .reuse_address = true, .mode = .stream }) catch |err| return finishErr(err);
     const bound_port = server.socket.address.getPort();
@@ -488,6 +505,8 @@ pub export fn sa_std_net_tcp_stream_peek(handle: u64, out_ptr: ?[*]u8, cap: u64,
 }
 
 pub export fn sa_std_net_tcp_listener_from_raw_fd(fd: i32, out_handle: ?*u64) i32 {
+    // net-gate: raw-fd adoption is fail-closed (UNSUPPORTED); any future
+    // implementation must sit behind allowsUnconfinedHostInterop, as native.
     _ = fd;
     if (out_handle) |out| out.* = 0 else return finish(SA_STD_ERR_INVALID_ARGUMENT);
     return finish(SA_STD_ERR_UNSUPPORTED);

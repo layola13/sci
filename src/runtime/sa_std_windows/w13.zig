@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const sio = @import("sio");
 const SA_STD_ERR_INVALID_ARGUMENT = @import("w01.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_INVALID_HANDLE = @import("w01.zig").SA_STD_ERR_INVALID_HANDLE;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
 const closeUdp = @import("w03.zig").closeUdp;
@@ -11,6 +12,7 @@ const finish = @import("w02.zig").finish;
 const finishErr = @import("w02.zig").finishErr;
 const mutBytes = @import("w02.zig").mutBytes;
 const parsePortAscii = @import("w03.zig").parsePortAscii;
+const policy_bootstrap = @import("../policy_bootstrap.zig");
 const registerAddress = @import("w12.zig").registerAddress;
 const sa_net_iov = @import("w01.zig").sa_net_iov;
 const sa_std_net_udp_bind = @import("w12.zig").sa_std_net_udp_bind;
@@ -35,6 +37,8 @@ pub export fn sa_std_net_udp_send_to(socket: u64, buf: ?[*]const u8, len: u64, h
     out.* = 0;
     const bytes = constBytes(buf, len) catch |err| return finishErr(err);
     const host = udpHost(host_ptr, host_len) catch |err| return finishErr(err);
+    if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = udpAddress(host, port) catch |err| return finishErr(err);
     while (!udp_mutex.tryLock()) { std.Thread.yield() catch {}; }
     defer udp_mutex.unlock();
@@ -92,6 +96,8 @@ pub export fn sa_std_net_udp_send_to_vectored(socket: u64, iovs: [*]const sa_net
     const out = out_written orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     out.* = 0;
     const host = udpHost(host_ptr, host_len) catch |err| return finishErr(err);
+    if (port > std.math.maxInt(u16)) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    if (!policy_bootstrap.policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = udpAddress(host, port) catch |err| return finishErr(err);
     var total: usize = 0;
     const buffer = udpFlattenSlices(iovs, iov_count, std.heap.page_allocator, &total) catch |err| return finishErr(err);
@@ -137,6 +143,9 @@ pub export fn sa_std_net_udp_recv_from_vectored(socket: u64, iovs: [*]const sa_n
 pub const windows_ipproto_ipv6: i32 = 41;
 
 pub fn udpMembership4(socket: u64, multi_ptr: ?[*]const u8, multi_len: u64, interface_ptr: ?[*]const u8, interface_len: u64, join: bool) i32 {
+    // net-gate: multicast join/leave is fail-closed (UNSUPPORTED); any
+    // future implementation must sit behind allowsUnconfinedHostInterop,
+    // as native (join and leave both).
     _ = socket;
     _ = multi_ptr;
     _ = multi_len;
@@ -155,6 +164,9 @@ pub export fn sa_std_net_udp_leave_multicast_v4(socket: u64, m: ?[*]const u8, ml
 }
 
 pub fn udpMembership6(socket: u64, multi_ptr: ?[*]const u8, multi_len: u64, interface_index: u32, join: bool) i32 {
+    // net-gate: multicast join/leave is fail-closed (UNSUPPORTED); any
+    // future implementation must sit behind allowsUnconfinedHostInterop,
+    // as native (join and leave both).
     _ = socket;
     _ = multi_ptr;
     _ = multi_len;
