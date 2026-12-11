@@ -8,6 +8,7 @@ const FallibleU64 = @import("w01.zig").FallibleU64;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("w01.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_INVALID_HANDLE = @import("w01.zig").SA_STD_ERR_INVALID_HANDLE;
 const SA_STD_ERR_NOT_FOUND = @import("w01.zig").SA_STD_ERR_NOT_FOUND;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
 const TimeDate = @import("w01.zig").TimeDate;
@@ -380,6 +381,7 @@ pub export fn sa_std_fs_open_read(path_ptr: ?[*]const u8, path_len: u64, out_han
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return finishErr(err);
     const handle = registerFile(file) catch |err| {
         file.close();
@@ -393,6 +395,7 @@ pub export fn sa_std_fs_open_write(path_ptr: ?[*]const u8, path_len: u64, trunca
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = sio.cwd().createFile(path, .{ .read = true, .truncate = truncate != 0 }) catch |err| return finishErr(err);
     const handle = registerFile(file) catch |err| {
         file.close();
@@ -402,15 +405,78 @@ pub export fn sa_std_fs_open_write(path_ptr: ?[*]const u8, path_len: u64, trunca
     return finish(SA_STD_OK);
 }
 
+// Windows counterpart of the Linux saFsOpenFile flag decoding
+// (1 read, 2 write, 4 create, 8 truncate, 16 append). create_mode and
+// custom_flags have no Windows meaning here and are ignored, as the
+// previous UNSUPPORTED stub ignored every argument.
+fn openFsFile(path: []const u8, flags: u32) !sio.File {
+    const read = (flags & 1) != 0;
+    const write = (flags & 2) != 0;
+    const create = (flags & 4) != 0;
+    const truncate = (flags & 8) != 0;
+    const append = (flags & 16) != 0;
+    const file = if (create)
+        try sio.cwd().createFile(path, .{ .read = read, .truncate = truncate })
+    else
+        try sio.cwd().openFile(path, .{ .mode = if (read and (write or append))
+            .read_write
+        else if (write or append)
+            .write_only
+        else
+            .read_only });
+    errdefer file.close();
+    if (truncate and !create) try file.inner.setLength(sio.io(), 0);
+    if (append) try file.seekTo(try file.length());
+    return file;
+}
+
+// Same central gate as the Linux nine fs mutation/open entrypoints:
+// flags 2/4/8/16 mutate, a read-only open (flags == 1) is a read.
+fn fsOpenGateAllows(path: []const u8, flags: u32) bool {
+    const wants_write = (flags & (2 | 4 | 8 | 16)) != 0;
+    return policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = wants_write } });
+}
+
+pub export fn sa_fs_file_open(path_ptr: ?[*]const u8, path_len: u64, flags: u32) i32 {
+    // Gated like Linux, but the i32 return cannot carry a Windows
+    // tagged u64 stream handle (0x7100...), and every consumer
+    // (sa_fs_file_read/write/close, sa_std_close) takes the u64 form.
+    // Returning a truncated handle would hand back an unusable value,
+    // so the allow arm stays UNSUPPORTED until the ABI grows an
+    // out-handle variant; callers use sa_std_fs_open_options.
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!fsOpenGateAllows(path, flags)) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    return finish(SA_STD_ERR_UNSUPPORTED);
+}
+
 pub export fn sa_std_fs_open_options(path_ptr: ?[*]const u8, path_len: u64, flags: u32, create_mode: u32, custom_flags: u32, out_handle: ?*u64) i32 {
-    _ = path_ptr;
-    _ = path_len;
-    _ = flags;
     _ = create_mode;
     _ = custom_flags;
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
-    return finish(SA_STD_ERR_UNSUPPORTED);
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!fsOpenGateAllows(path, flags)) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    const file = openFsFile(path, flags) catch |err| return finishErr(err);
+    const handle = registerFile(file) catch |err| {
+        file.close();
+        return finishErr(err);
+    };
+    handle_ptr.* = handle;
+    return finish(SA_STD_OK);
+}
+
+pub export fn sa_std_fs_open_create_excl(path_ptr: ?[*]const u8, path_len: u64, out_handle: ?*u64) i32 {
+    const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    handle_ptr.* = 0;
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    const file = sio.cwd().createFile(path, .{ .read = true, .exclusive = true }) catch |err| return finishErr(err);
+    const handle = registerFile(file) catch |err| {
+        file.close();
+        return finishErr(err);
+    };
+    handle_ptr.* = handle;
+    return finish(SA_STD_OK);
 }
 
 pub export fn sa_std_fs_file_from_raw_fd(fd: i32, out_handle: ?*u64) i32 {
@@ -422,6 +488,7 @@ pub export fn sa_std_fs_file_from_raw_fd(fd: i32, out_handle: ?*u64) i32 {
 
 pub export fn sa_std_fs_remove(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().deleteFile(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
