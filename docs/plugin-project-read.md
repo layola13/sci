@@ -36,3 +36,30 @@ the real CLI. The compatible DB plugin independently tests its installed
 platform. A Unix daemon socket smoke check was unavailable on the validation
 runner (`socket(AF_UNIX)` denied); the daemon compatibility change was compiled
 in the real host, not runtime-certified by the DB checks.
+
+## Optional v1 operation 8: publish one generated .sai
+
+`project_publish_interface` takes a single project-root filename and generated
+interface bytes. Both manifest *create* and *write* plus the host's write grant
+for the destination must hold. Replacing a previous entry also needs a manifest
+*delete* grant; without it, an existing file remains unchanged. The supplied
+name cannot select a parent or another filesystem. No FD is exposed.
+
+The trusted broker opens an unnamed regular file using Linux O_TMPFILE in the
+pinned directory, writes it completely and syncs it. A kernel link creates a
+new destination without overwrite. To replace a permitted existing directory
+entry, the broker publishes the already complete inode under a random exclusive
+staging name and renames it in that same directory. It never opens the existing
+destination for writing. Outputs are private (mode 0600, subject to umask); this
+is intentionally not an ACL/ownership preserving general file editor. After
+publication it syncs the directory, and returns a distinct *uncertain* outcome
+if it cannot confirm that barrier. No fallback to cwd, truncation, or ambient
+path reopening occurs. A supported filesystem/kernel with O_TMPFILE, linkat and
+directory fsync is required. An in-process native plugin is still trusted code,
+not isolated from arbitrary OS calls.
+
+Named test: build as above, substituting `--test-filter 'scoped interface
+publication'`. The ordinary test covers the individual broker grants, create,
+unchanged file on denied replacement, permitted replacement, an excluded
+filename, and output still reaching the originally bound project after a
+directory relocation. The DB repository separately exercises the actual CLI.

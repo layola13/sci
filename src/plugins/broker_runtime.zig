@@ -281,6 +281,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.env_get) => BrokerOp.env_get,
         @intFromEnum(BrokerOp.fs_read) => BrokerOp.fs_read,
         @intFromEnum(BrokerOp.project_read_leaf) => BrokerOp.project_read_leaf,
+        @intFromEnum(BrokerOp.project_publish_interface) => BrokerOp.project_publish_interface,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -292,6 +293,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .env_get => runtimeBrokerEnvGet(broker, req, resp),
         .fs_read => runtimeBrokerFsRead(broker, req, resp),
         .project_read_leaf => runtimeBrokerProjectReadLeaf(broker, req, resp),
+        .project_publish_interface => runtimeBrokerProjectPublish(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
         .cache_lookup => runtimeBrokerCacheLookup(broker, req, resp),
@@ -329,6 +331,33 @@ fn runtimeBrokerEnvGet(broker: *const RuntimeBroker, req: ?*const anyopaque, res
         @memcpy(out_ptr[0..value.len], value);
     }
     return .ok;
+}
+fn runtimeBrokerProjectPublish(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
+    const response: *@import("broker.zig").BrokerProjectPublishResponse = @ptrCast(@alignCast(resp orelse return .invalid_request));
+    response.* = .{ .publication = 0 };
+    const request: *const @import("broker.zig").BrokerProjectPublishRequest = @ptrCast(@alignCast(req orelse return .invalid_request));
+    const object = @import("project_root_object.zig");
+    if (request.name_len == 0 or request.name_len > 255 or request.data_len == 0 or request.data_len > object.max_bytes) return .invalid_request;
+    const name = request.name_ptr[0..request.name_len];
+    if (!object.leaf(name) or !std.mem.endsWith(u8, name, ".sai")) return .denied;
+    const root = broker.authorization.project_root orelse return .denied;
+    if (broker.authorization.project_root_object.fd == null) return .denied;
+    const label = std.fs.path.join(broker.allocator, &.{ root, name }) catch return .failed;
+    defer broker.allocator.free(label);
+    if (!(broker.authorization.allowsWrite(broker.allocator, label) catch return .failed)) return .denied;
+    for ([_]@import("plugin_types.zig").FsPermissionOp{ .write, .create }) |op| {
+        if (!(broker.policy.allowsFs(broker.allocator, root, op, label) catch return .failed)) return .denied;
+    }
+    // Without manifest delete permission an existing entry is never replaced.
+    const replace = broker.policy.allowsFs(broker.allocator, root, .delete, label) catch return .failed;
+    const result = broker.authorization.project_root_object.publishInterface(broker.allocator, name, request.data_ptr[0..request.data_len], replace) catch |err| return switch (err) {
+        error.PolicyDenied => .denied,
+        else => .failed,
+    };
+    switch (result) {
+        .confirmed => { response.publication = 1; return .ok; },
+        .uncertain => { response.publication = 2; return .failed; },
+    }
 }
 fn runtimeBrokerProjectReadLeaf(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
     const response: *BrokerFsReadResponse = @ptrCast(@alignCast(resp orelse return .invalid_request));

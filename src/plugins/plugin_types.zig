@@ -323,6 +323,14 @@ pub const RuntimeHostAuthorization = struct {
         return false;
     }
 
+    pub fn allowsWrite(self: *const RuntimeHostAuthorization, allocator: std.mem.Allocator, abs_path: []const u8) !bool {
+        if (self.dev_mode or self.allow_write_declared) return true;
+        for (self.allow_write.items) |entry| {
+            if (try matchesPathPermissionPattern(allocator, entry, self.effectiveProjectRoot(), abs_path)) return true;
+        }
+        return false;
+    }
+
     pub fn allowsNet(self: *const RuntimeHostAuthorization, allocator: std.mem.Allocator, url: []const u8) !bool {
         if (self.dev_mode) return true;
         if (self.allow_net_declared) return true;

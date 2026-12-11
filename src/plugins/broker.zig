@@ -101,6 +101,7 @@ pub const BrokerOp = enum(u32) {
     cache_store = 6,
     /// Optional v1 operation, using the FsRead request/response. Unknown ops deny.
     project_read_leaf = 7,
+    project_publish_interface = 8,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,
@@ -128,6 +129,18 @@ pub const BrokerFsReadRequest = extern struct {
 };
 pub const BrokerFsReadResponse = extern struct {
     value_len: usize,
+};
+/// Scoped publication of a generated .sai in the pinned project root.
+pub const BrokerProjectPublishRequest = extern struct {
+    name_ptr: [*]const u8,
+    name_len: usize,
+    data_ptr: [*]const u8,
+    data_len: usize,
+};
+pub const BrokerProjectPublishResponse = extern struct {
+    // 0: not published; 1: published and directory synced; 2: visibility may
+    // already have changed but directory durability could not be confirmed.
+    publication: u32,
 };
 pub const BrokerHttpRequest = extern struct {
     method_ptr: [*]const u8,
