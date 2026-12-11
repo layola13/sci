@@ -70,6 +70,8 @@ pub const SA_MYSQL_ERR_SERVER: i32 = -101;
 pub const SA_MYSQL_ERR_PROTOCOL: i32 = -102;
 pub const SA_MYSQL_ERR_FULL_AUTH: i32 = -103;
 pub const SA_MYSQL_ERR_AUTH_PLUGIN: i32 = -104;
+pub const SA_MYSQL_ERR_PERMISSION_DENIED: i32 = -105;
+pub const SA_MYSQL_ERR_UNSUPPORTED_TRANSPORT: i32 = -106;
 
 // Client capability flags (protocol reference values).
 const CLIENT_LONG_PASSWORD: u32 = 0x0000_0001;
@@ -1198,6 +1200,7 @@ pub export fn sa_mysql_connect(
     const database = sliceArg(db_ptr, db_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     if (host.len == 0 or user.len == 0) return SA_STD_ERR_INVALID_ARGUMENT;
     if (port == 0 or port > 65535) return SA_STD_ERR_INVALID_ARGUMENT;
+    if (!@import("db_client_net.zig").allowsConnect(host, @intCast(port))) return SA_MYSQL_ERR_PERMISSION_DENIED;
 
     const conn = alloc.create(Conn) catch return SA_STD_ERR_NO_MEMORY;
     conn.* = .{};
@@ -1235,6 +1238,21 @@ pub export fn sa_mysql_connect(
         return rc;
     }
     return SA_STD_OK;
+}
+
+/// The original v1 entry explicitly has plaintext transport semantics. This
+/// additive option lets callers express a secure requirement without any
+/// fallback. Until verified TLS exists, nonzero modes fail before dialing or
+/// consuming a grant. The existing full-auth and unknown-plugin refusals stay.
+pub export fn sa_mysql_connect_with_transport(
+    host: ?[*]const u8, host_len: u64, port: u32,
+    user: ?[*]const u8, user_len: u64, password: ?[*]const u8, password_len: u64,
+    database: ?[*]const u8, database_len: u64, transport_mode: u32, out_conn: ?*u64,
+) i32 {
+    const slot = out_conn orelse return SA_STD_ERR_INVALID_ARGUMENT;
+    slot.* = 0;
+    if (transport_mode != 0) return SA_MYSQL_ERR_UNSUPPORTED_TRANSPORT;
+    return sa_mysql_connect(host, host_len, port, user, user_len, password, password_len, database, database_len, slot);
 }
 
 pub export fn sa_mysql_close(handle: u64) i32 {

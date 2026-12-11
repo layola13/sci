@@ -202,6 +202,8 @@ int32_t sa_hmac_sha1_hex(const uint8_t *key, uint64_t key_len, const uint8_t *ms
  * auth plugin. */
 int32_t sa_mysql_supported(uint32_t *out_supported);
 int32_t sa_mysql_connect(const uint8_t *host, uint64_t host_len, uint32_t port, const uint8_t *user, uint64_t user_len, const uint8_t *pass, uint64_t pass_len, const uint8_t *db, uint64_t db_len, uint64_t *out_conn);
+/* mode 0: explicit legacy TCP. Nonzero secure modes fail closed until implemented. */
+int32_t sa_mysql_connect_with_transport(const uint8_t *host, uint64_t host_len, uint32_t port, const uint8_t *user, uint64_t user_len, const uint8_t *pass, uint64_t pass_len, const uint8_t *db, uint64_t db_len, uint32_t transport_mode, uint64_t *out_conn);
 int32_t sa_mysql_close(uint64_t conn);
 int32_t sa_mysql_ping(uint64_t conn);
 int32_t sa_mysql_query(uint64_t conn, const uint8_t *sql, uint64_t sql_len, uint64_t *out_result);

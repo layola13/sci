@@ -63,6 +63,9 @@
 @extern sa_mysql_supported(&out_supported: ptr) -> i32
 
 @extern sa_mysql_connect(&host: ptr, host_len: u64, port: u32, &user: ptr, user_len: u64, &pass: ptr, pass_len: u64, &db: ptr, db_len: u64, &out_conn: ptr) -> i32
+// -105: host denied endpoint. -106: secure transport requested but unsupported.
+// Mode 0 explicitly selects legacy plaintext transport; there is no TLS fallback.
+@extern sa_mysql_connect_with_transport(&host: ptr, host_len: u64, port: u32, &user: ptr, user_len: u64, &pass: ptr, pass_len: u64, &db: ptr, db_len: u64, transport_mode: u32, &out_conn: ptr) -> i32
 @extern sa_mysql_close(conn: u64) -> i32
 @extern sa_mysql_ping(conn: u64) -> i32
 

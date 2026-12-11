@@ -24,6 +24,7 @@
 // float4 700, float8 701, text 25, varchar 1043, date 1082,
 // timestamp 1114, timestamptz 1184.
 //
+// Host permission for the exact connect endpoint is checked before DNS or socket I/O (10 = denied).
 // Authentication requires SCRAM-SHA-256 with a verified server proof.
 // No raw password, MD5 or trust fallback; configure the server accordingly.
 // SCRAM is not TLS: without transport protection the session has no secrecy.

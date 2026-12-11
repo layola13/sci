@@ -40,6 +40,7 @@ pub const ERR_IO: i32 = 6;
 pub const ERR_NET: i32 = 7;
 pub const ERR_UNSUPPORTED: i32 = 8;
 pub const ERR_TRUNCATED: i32 = 9;
+pub const ERR_PERMISSION_DENIED: i32 = 10;
 pub const ERR_PG_SERVER: i32 = 12;
 
 pub const ALLOC = std.heap.page_allocator;
@@ -312,8 +313,9 @@ pub export fn sa_pg_connect(
     const user = sliceOf(user_ptr, user_len) orelse return ERR_INVALID;
     const password = sliceOf(password_ptr, password_len) orelse return ERR_INVALID;
     const database = sliceOf(database_ptr, database_len) orelse return ERR_INVALID;
-    if (host.len == 0 or user.len == 0 or database.len == 0) return ERR_INVALID;
+    if (host.len == 0 or user.len == 0 or database.len == 0 or port > 65535) return ERR_INVALID;
     const effective_port: u16 = if (port == 0) 5432 else @intCast(port);
+    if (!@import("db_client_net.zig").allowsConnect(host, effective_port)) return ERR_PERMISSION_DENIED;
 
     const stream = dial(host, effective_port) catch return ERR_NET;
     const conn = ALLOC.create(Conn) catch {
