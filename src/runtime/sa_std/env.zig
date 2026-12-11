@@ -71,6 +71,10 @@ pub export fn sa_env_argc() u64 {
 }
 
 pub export fn sa_env_vars_json() u64 {
+    // Exporting the whole host environment cannot be confined by per-key
+    // env grants; like the process-global mutators above, only explicit
+    // unconfined host interop may introduce it.
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return 0;
     const json = envVarsJsonAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedEnvBuffer(json) catch return 0;
 }

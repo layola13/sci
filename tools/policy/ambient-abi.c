@@ -51,6 +51,21 @@ int main(int argc, char **av) {
         return 0;
     }
 
+    if (!strcmp(api, "sa_env_vars_json")) {
+        uint64_t handle = sa_env_vars_json();
+        if (!trusted) { CHECK(handle == 0); return 0; }
+        CHECK(handle != 0);
+        const uint8_t *data = sa_env_buffer_data(handle);
+        uint64_t len = sa_env_buffer_len(handle);
+        CHECK(data != NULL && len > 0);
+        /* The exported table must actually carry the fixture variable. */
+        int found = 0;
+        for (uint64_t i = 0; i + strlen(key) <= len; ++i)
+            if (!memcmp(data + i, key, strlen(key))) { found = 1; break; }
+        CHECK(found);
+        CHECK(sa_env_buffer_free(handle) == SA_STD_OK);
+        return 0;
+    }
     if (!strcmp(api, "sa_fs_chroot")) {
         /* Do not attempt to change a real filesystem root. This path never
            exists; trusted reaches an ordinary OS error, managed denies first. */

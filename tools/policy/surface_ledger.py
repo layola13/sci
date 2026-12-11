@@ -12,7 +12,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from ambient_cases import LAUNCH, MUTATORS
+from ambient_cases import EXPORTERS, LAUNCH, MUTATORS
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNTIME = ROOT / "src/runtime"
@@ -63,6 +63,7 @@ claim("object-tested", "remove-scope.sh", "sa_std_fs_remove sa_fs_remove_file sa
 claim("scoped-deny-only", "remove-scope.sh", "sa_fs_remove_dir_all sa_fs_remove_path")
 
 claim("host-process-mutation-tested", "ambient-abi.py", " ".join(sorted(MUTATORS)))
+claim("host-env-export-tested", "ambient-abi.py", " ".join(sorted(EXPORTERS)))
 claim("host-child-launch-tested", "ambient-abi.py", " ".join(sorted(LAUNCH | {"sa_pty_spawn"})))
 # Positive side reached a kernel error on a deliberately nonexistent fixture
 # path; no successful or privileged root change is part of acceptance.

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from ambient_cases import LAUNCH, MUTATORS, MODES, SATELLITE
+from ambient_cases import EXPORTERS, LAUNCH, MUTATORS, MODES, SATELLITE
 p = argparse.ArgumentParser()
 p.add_argument("archive", type=Path); p.add_argument("libdir", type=Path); p.add_argument("work", type=Path)
 a = p.parse_args()
@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(dir=a.work, prefix="ambient-") as tmp:
             k:{"mode":"allow"} for k in ("env","fs","net","random","run","time")}})
         if mode == "scoped": env["SA_POLICY_JSON"] = json.dumps({"permissions":{
             "env":{"allow":["SALA_FIXTURE_COLOR"]}, "run":{"allow":[str(exe)]}, "fs":{"read":["subdir"]}}})
-        for api in sorted(LAUNCH | MUTATORS | SATELLITE):
+        for api in sorted(LAUNCH | MUTATORS | EXPORTERS | SATELLITE):
             note = root / ("note-" + mode + "-" + api)
             r = subprocess.run([str(exe), mode, api, str(exe), str(note)], cwd=root, env=env,
                                capture_output=True, text=True, timeout=10)

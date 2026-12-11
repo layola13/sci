@@ -8,7 +8,7 @@
 # evidence	45f5ce8e333d170bc29544905f89a89954efa6a7d5cd34cda1ffe52b5f56b2fe	src/runtime/sa_std/core_misc3.zig
 # evidence	037c9dbf4d25061a8cf7f24676ec9a0f46b12e5867ff2552330297060bf0a86a	src/runtime/sa_std/deno.zig
 # evidence	a278fc32c54acc579309a902a0657fc40f4c01cde2634953fa89a07a18a6b8b3	src/runtime/sa_std/dlopen.zig
-# evidence	bc729b7a838ef8c828ee26ce404b8d8a573b1f78dfd12e383df7543d85476a85	src/runtime/sa_std/env.zig
+# evidence	a49d743e8395687ac0edd2a4294f9e21f95912eb0ed742e840f21190448a6d65	src/runtime/sa_std/env.zig
 # evidence	ef766dff0763036be4c6cb3b14e38582b65d5e27eb61c2f118d4c22bca57ab9e	src/runtime/sa_std/fd_core.zig
 # evidence	00e2f97ff3f6d35d32ad38b0814e5140da9889b1d2f57299f2226ffd588fd85c	src/runtime/sa_std/fs.zig
 # evidence	c2509ab235ad32a77d7fded94f74874f97cb5bff10cedb344a4dc900198ae1fa	src/runtime/sa_std/fs_read_scope.zig
@@ -21,11 +21,11 @@
 # evidence	b2a92d5a60d183ae187b4063765c837a44275b00b0993197c447eaa3f745edfd	src/runtime/sa_std/std_net_udp.zig
 # evidence	c303e8508c463a1e788a91c0e7fab95f3a7798167ca85887d4f4cae972bbc48f	src/runtime/sa_std/std_net_unix.zig
 # evidence	811fcd6255711317c4fe5ab7756c22c228d274213357ef637c6886c7e62f02ce	src/runtime/sa_std/std_net_unix_dgram.zig
-# evidence	c589f6170898d5f17056255bea89ae07baa7eeb8a12caea3f9fea76519e08ab9	src/runtime/sa_std/std_process.zig
+# evidence	81a2571b0ed79f1dae89fb414dc1d9d8a5e973101a9c17e36694063b3ebfe95e	src/runtime/sa_std/std_process.zig
 # evidence	feeeb9b2e9bcf4868b39cb9cd4fcf4133ee609893e627df931e1358814d068ac	src/runtime/sa_std/std_process_spawn.zig
-# evidence	a15ee3f1558b32743c2fbd972d0a755395572a6b7dde51e4cdb4a01492315c44	tools/policy/ambient-abi.c
-# evidence	36087e4e55c0fb8281fa1bbfec52921f01e00d45c09e6f4cfa1c12f164f2c6c5	tools/policy/ambient-abi.py
-# evidence	811d5601d767108d7c95e05377afa7bf65f8415fbf6359aa2cdd13ca9ca59cee	tools/policy/ambient_cases.py
+# evidence	870559df4df98fd9f4ecfe078bc48bd2b44ff577f95dc900194b94d3e1a92ed8	tools/policy/ambient-abi.c
+# evidence	b8683ac02c2df53b2f4b8516540527ba02dcbd2591dc175d1ef061f39b4708bc	tools/policy/ambient-abi.py
+# evidence	47f801fb8cad210b4f22aba43a2fe76efff16f49ece826e8431fb7c7109344f3	tools/policy/ambient_cases.py
 # evidence	9941818a2cb72b5f45aad42682eab19cc25bbe0d8b007c764c3b436a7b46e421	tools/policy/content-scope.c
 # evidence	6275a35b71c600cdf0642a9eed71adb9eb43eb0aba77af82c97348d91b464504	tools/policy/content-scope.py
 # evidence	b9495de4f509b75a49aeb16c9f4d9d4b537c570757d211d2791c7949eef75891	tools/policy/fd-generic.c
@@ -93,7 +93,7 @@ sa_env_set_current_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	host-process-mu
 sa_env_set_var	yes	sa_std/env.zig	sa_std_windows/w05.zig	host-process-mutation-tested	ambient-abi.py
 sa_env_split_paths_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_env_temp_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
-sa_env_vars_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
+sa_env_vars_json	yes	sa_std/env.zig	sa_std_windows/w05.zig	host-env-export-tested	ambient-abi.py
 sa_env_xdg_cache_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_env_xdg_config_dirs	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
 sa_env_xdg_config_home_dir	yes	sa_std/env.zig	sa_std_windows/w05.zig	unreviewed	-
