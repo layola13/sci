@@ -1,0 +1,10 @@
+// Control probe (muse 46980): no sa_sys_exit call; must exit 7 on
+// every leg (false-rejection / collateral-damage control).
+@import "sa_std/os/process.sai"
+
+@ffi_wrapper probe() -> i32:
+    return 7
+
+@main() -> i32:
+    probe_result = call @probe()
+    return probe_result

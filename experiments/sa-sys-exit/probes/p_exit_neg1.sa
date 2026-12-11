@@ -1,0 +1,12 @@
+// sa_sys_exit implementation probe (muse 46980): call the declared
+// @extern sa_sys_exit(-1); process must exit 255 (u8 truncation).
+// Returning 99 instead would prove the call silently fell through.
+@import "sa_std/os/process.sai"
+
+@ffi_wrapper probe() -> i32:
+    call @sa_sys_exit(-1)
+    return 99
+
+@main() -> i32:
+    probe_result = call @probe()
+    return probe_result

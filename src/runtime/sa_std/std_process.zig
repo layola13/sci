@@ -232,6 +232,13 @@ pub export fn sa_std_process_abort() noreturn {
     std.process.abort();
 }
 
+// sa_sys_exit is the libsa_std.a implementation behind the
+// sa_std/os/process.sai declaration (clxxi A-case, muse 45177/46980):
+// exit with the code truncated to u8, mirroring native sys_exit.
+pub export fn sa_sys_exit(code: i32) noreturn {
+    std.process.exit(@as(u8, @truncate(@as(u32, @bitCast(code)))));
+}
+
 pub export fn sa_std_process_child_id(handle: u64, out_pid: ?*u32) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
     const pid_ptr = out_pid orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);

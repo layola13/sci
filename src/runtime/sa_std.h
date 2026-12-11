@@ -761,6 +761,7 @@ uint32_t sa_std_process_parent_id(void);
 uint32_t sa_std_process_user_id(void);
 uint32_t sa_std_process_group_id(void);
 void sa_std_process_abort(void);
+void sa_sys_exit(int32_t code);
 int32_t sa_std_process_child_id(uint64_t handle, uint32_t *out_pid);
 int32_t sa_std_process_pidfd(uint64_t handle, uint64_t *out_pidfd);
 int32_t sa_std_process_into_pidfd(uint64_t handle, uint64_t *out_pidfd);
