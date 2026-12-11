@@ -15,6 +15,14 @@ const driver = @import("../driver/zigcc.zig");
 /// objects with `zig ld.lld`, using the exact linker flags the cc driver
 /// passes internally; it keeps the same inputs and archive but avoids the
 /// `zig cc` driver startup. The zigcc path remains available.
+///
+/// The entry/runtime stubs are invariant text, so the `system` and `lld`
+/// drivers pre-assemble them once and cache the objects on disk (see
+/// resolveStubObject): a cache hit spawns `as` only for the program itself.
+/// Merging all three sources into one `as` run is not an option — the entry
+/// stub's weak `main` collides with the program's strong `main` in a single
+/// assembly ("symbol `main' is already defined", measured 2026-12-11), and
+/// local labels that are file-scoped across objects would collide too.
 pub const AsmDriver = enum { system, zigcc, lld, hosted };
 
 pub fn parseAsmDriver(value: []const u8) !AsmDriver {
@@ -639,6 +647,130 @@ fn assemble(allocator: std.mem.Allocator, as: []const u8, source: []const u8, ob
     return true;
 }
 
+/// Directory holding pre-assembled stub objects, or null when the cache is
+/// disabled/unavailable. SA_ASM_STUB_CACHE_DIR wins; setting it empty
+/// disables the cache entirely (escape hatch and A/B bench knob). Otherwise
+/// the same roots as the frontend/std-flatten caches, under sa/asm-stubs/v1.
+fn stubCacheDir(allocator: std.mem.Allocator) ?[]u8 {
+    if (sio.getEnvVarOwned(allocator, "SA_ASM_STUB_CACHE_DIR")) |dir| {
+        if (dir.len == 0) {
+            allocator.free(dir);
+            return null;
+        }
+        return dir;
+    } else |_| {}
+    if (sio.getEnvVarOwned(allocator, "XDG_CACHE_HOME")) |base| {
+        defer allocator.free(base);
+        if (base.len != 0) {
+            return std.fs.path.join(allocator, &.{ base, "sa", "asm-stubs", "v1" }) catch null;
+        }
+    } else |_| {}
+    if (sio.getEnvVarOwned(allocator, "HOME")) |home| {
+        defer allocator.free(home);
+        if (home.len != 0) {
+            return std.fs.path.join(allocator, &.{ home, ".cache", "sa", "asm-stubs", "v1" }) catch null;
+        }
+    } else |_| {}
+    return null;
+}
+
+/// Cache key for one stub object: sha256 over a domain literal, the stub
+/// name, the assembler identity (AS_BIN spelling) and the exact stub source
+/// text. Content-keying means an edited embedded stub or a changed
+/// SA_ASM_ENTRY_STUB/SA_ASM_RUNTIME_STUB file can never revive a stale
+/// object; the worst case is a miss. Stack-only, zero allocation.
+fn stubObjectKeyHex(name: []const u8, src_text: []const u8, as_bin: []const u8) [64]u8 {
+    var hasher = std.crypto.hash.sha2.Sha256.init(.{});
+    hasher.update("sa-asm-stub-v1");
+    hasher.update(&.{0});
+    hasher.update(name);
+    hasher.update(&.{0});
+    hasher.update(as_bin);
+    hasher.update(&.{0});
+    hasher.update(src_text);
+    var digest: [32]u8 = undefined;
+    hasher.final(&digest);
+    return std.fmt.bytesToHex(digest, .lower);
+}
+
+/// True when `bytes` starts with a 64-bit little-endian x86-64 relocatable
+/// ELF header — the only shape `as --64` produces for these stubs. Guards
+/// the cache against truncated/corrupted entries: damage is a miss (the
+/// stub is re-assembled and the entry overwritten), never a link input.
+fn elfRelocatableHeaderOk(bytes: []const u8) bool {
+    if (bytes.len < 64) return false;
+    if (!std.mem.eql(u8, bytes[0..4], "\x7fELF")) return false;
+    if (bytes[4] != 2 or bytes[5] != 1) return false; // ELFCLASS64, ELFDATA2LSB
+    const e_type = std.mem.readInt(u16, bytes[16..18], .little);
+    const e_machine = std.mem.readInt(u16, bytes[18..20], .little);
+    return e_type == 1 and e_machine == 0x3e; // ET_REL, EM_X86_64
+}
+
+fn cachedStubObjectValid(allocator: std.mem.Allocator, path: []const u8) bool {
+    const bytes = sio.cwd().readFileAlloc(allocator, path, 4 * 1024 * 1024) catch return false;
+    defer allocator.free(bytes);
+    return elfRelocatableHeaderOk(bytes);
+}
+
+/// Best-effort atomic store (tmp file + rename, random suffix so concurrent
+/// writers never share a tmp name; mirrors cli/cache.zig:writeFileAtomic).
+/// Every failure is silent: the cache must never turn a good build bad.
+fn storeStubObjectCache(allocator: std.mem.Allocator, cache_path: []const u8, object_path: []const u8) void {
+    const bytes = sio.cwd().readFileAlloc(allocator, object_path, 4 * 1024 * 1024) catch return;
+    defer allocator.free(bytes);
+    if (!elfRelocatableHeaderOk(bytes)) return;
+    ensureParent(cache_path) catch return;
+    var random: [8]u8 = undefined;
+    sio.io().random(&random);
+    const suffix = std.fmt.bytesToHex(random, .lower);
+    const tmp = std.fmt.allocPrint(allocator, "{s}.tmp.{s}", .{ cache_path, suffix[0..] }) catch return;
+    defer allocator.free(tmp);
+    var file = sio.cwd().createFile(tmp, .{ .truncate = true }) catch return;
+    file.writeAll(bytes) catch {
+        file.close();
+        sio.cwd().deleteFile(tmp) catch {};
+        return;
+    };
+    file.sync() catch {};
+    file.close();
+    if (std.fs.path.isAbsolute(cache_path)) {
+        sio.renameAbsolute(tmp, cache_path) catch {
+            sio.cwd().deleteFile(tmp) catch {};
+        };
+    } else {
+        sio.cwd().rename(tmp, sio.cwd(), cache_path) catch {
+            sio.cwd().deleteFile(tmp) catch {};
+        };
+    }
+}
+
+/// Resolve one stub to a linkable object path, assembling it only on a
+/// cache miss. On a hit the cached object is linked directly and no `as`
+/// process is spawned for this stub. On a miss the stub is assembled to
+/// `fallback_o` exactly as before (same failure reporting) and a copy is
+/// stored for later builds. Returns null only when assembly itself failed.
+fn resolveStubObject(
+    allocator: std.mem.Allocator,
+    as: []const u8,
+    name: []const u8,
+    stub_s: []const u8,
+    stub_src: []const u8,
+    fallback_o: []const u8,
+    stderr: anytype,
+) !?[]const u8 {
+    const dir = stubCacheDir(allocator) orelse {
+        if (!try assemble(allocator, as, stub_s, fallback_o, stderr)) return null;
+        return fallback_o;
+    };
+    defer allocator.free(dir);
+    const key = stubObjectKeyHex(name, stub_src, as);
+    const cache_path = try std.fmt.allocPrint(allocator, "{s}/{s}-{s}.o", .{ dir, name, key[0..] });
+    if (cachedStubObjectValid(allocator, cache_path)) return cache_path;
+    if (!try assemble(allocator, as, stub_s, fallback_o, stderr)) return null;
+    storeStubObjectCache(allocator, cache_path, fallback_o);
+    return fallback_o;
+}
+
 /// Assemble + link the emitted `.s`. Returns true on success.
 pub fn linkAsmExe(
     allocator: std.mem.Allocator,
@@ -694,9 +826,9 @@ pub fn linkAsmExe(
 
     return switch (selected) {
         .hosted => unreachable,
-        .system => try linkSystem(la, asm_path, out_path, entry_s, runtime_s, stderr),
+        .system => try linkSystem(la, asm_path, out_path, entry_s, entry_src, runtime_s, runtime_src, stderr),
         .zigcc => try linkZigcc(la, asm_path, out_path, entry_s, runtime_s, stderr),
-        .lld => try linkLld(la, asm_path, out_path, entry_s, runtime_s, stderr),
+        .lld => try linkLld(la, asm_path, out_path, entry_s, entry_src, runtime_s, runtime_src, stderr),
     };
 }
 
@@ -733,20 +865,22 @@ fn linkSystem(
     asm_path: []const u8,
     out_path: []const u8,
     entry_s: []const u8,
+    entry_src: []const u8,
     runtime_s: []const u8,
+    runtime_src: []const u8,
     stderr: anytype,
 ) !bool {
     const as = envOr(allocator, "AS_BIN", "as");
     const asm_o = try std.fmt.allocPrint(allocator, "{s}.o", .{asm_path});
     defer allocator.free(asm_o);
-    const entry_o = try std.fmt.allocPrint(allocator, "{s}.o", .{entry_s});
-    defer allocator.free(entry_o);
-    const runtime_o = try std.fmt.allocPrint(allocator, "{s}.o", .{runtime_s});
-    defer allocator.free(runtime_o);
+    const entry_fallback_o = try std.fmt.allocPrint(allocator, "{s}.o", .{entry_s});
+    defer allocator.free(entry_fallback_o);
+    const runtime_fallback_o = try std.fmt.allocPrint(allocator, "{s}.o", .{runtime_s});
+    defer allocator.free(runtime_fallback_o);
 
     if (!try assemble(allocator, as, asm_path, asm_o, stderr)) return false;
-    if (!try assemble(allocator, as, entry_s, entry_o, stderr)) return false;
-    if (!try assemble(allocator, as, runtime_s, runtime_o, stderr)) return false;
+    const entry_o = (try resolveStubObject(allocator, as, "entry", entry_s, entry_src, entry_fallback_o, stderr)) orelse return false;
+    const runtime_o = (try resolveStubObject(allocator, as, "runtime", runtime_s, runtime_src, runtime_fallback_o, stderr)) orelse return false;
 
     var argv = std.array_list.Managed([]const u8).init(allocator);
     defer argv.deinit();
@@ -809,20 +943,22 @@ fn linkLld(
     asm_path: []const u8,
     out_path: []const u8,
     entry_s: []const u8,
+    entry_src: []const u8,
     runtime_s: []const u8,
+    runtime_src: []const u8,
     stderr: anytype,
 ) !bool {
     const as = envOr(allocator, "AS_BIN", "as");
     const asm_o = try std.fmt.allocPrint(allocator, "{s}.o", .{asm_path});
     defer allocator.free(asm_o);
-    const entry_o = try std.fmt.allocPrint(allocator, "{s}.o", .{entry_s});
-    defer allocator.free(entry_o);
-    const runtime_o = try std.fmt.allocPrint(allocator, "{s}.o", .{runtime_s});
-    defer allocator.free(runtime_o);
+    const entry_fallback_o = try std.fmt.allocPrint(allocator, "{s}.o", .{entry_s});
+    defer allocator.free(entry_fallback_o);
+    const runtime_fallback_o = try std.fmt.allocPrint(allocator, "{s}.o", .{runtime_s});
+    defer allocator.free(runtime_fallback_o);
 
     if (!try assemble(allocator, as, asm_path, asm_o, stderr)) return false;
-    if (!try assemble(allocator, as, entry_s, entry_o, stderr)) return false;
-    if (!try assemble(allocator, as, runtime_s, runtime_o, stderr)) return false;
+    const entry_o = (try resolveStubObject(allocator, as, "entry", entry_s, entry_src, entry_fallback_o, stderr)) orelse return false;
+    const runtime_o = (try resolveStubObject(allocator, as, "runtime", runtime_s, runtime_src, runtime_fallback_o, stderr)) orelse return false;
 
     var inputs = std.array_list.Managed([]const u8).init(allocator);
     defer inputs.deinit();
@@ -939,4 +1075,37 @@ test "asm sys_exit reference scan detects direct calls only" {
     try std.testing.expect(asmTextRefersToSysExit("    call sa_sys_exit\n"));
     try std.testing.expect(!asmTextRefersToSysExit("    call probe\n"));
     try std.testing.expect(!asmTextRefersToSysExit(".global sa_sys_exit\n"));
+}
+
+test "stub cache key is sensitive to name, source text and assembler" {
+    const base = stubObjectKeyHex("entry", entry_stub, "as");
+    try std.testing.expectEqualStrings(&base, &stubObjectKeyHex("entry", entry_stub, "as"));
+    try std.testing.expect(!std.mem.eql(u8, &base, &stubObjectKeyHex("runtime", entry_stub, "as")));
+    try std.testing.expect(!std.mem.eql(u8, &base, &stubObjectKeyHex("entry", runtime_stub, "as")));
+    try std.testing.expect(!std.mem.eql(u8, &base, &stubObjectKeyHex("entry", entry_stub, "/usr/bin/as")));
+    // A one-byte stub edit must mint a different object, never revive stale.
+    var edited = entry_stub[0..].*;
+    edited[0] = '#';
+    try std.testing.expect(!std.mem.eql(u8, &base, &stubObjectKeyHex("entry", &edited, "as")));
+}
+
+test "cached stub object header check accepts only x86-64 relocatables" {
+    var header: [64]u8 = @splat(0);
+    header[0] = 0x7f;
+    header[1] = 'E';
+    header[2] = 'L';
+    header[3] = 'F';
+    header[4] = 2; // ELFCLASS64
+    header[5] = 1; // ELFDATA2LSB
+    std.mem.writeInt(u16, header[16..18], 1, .little); // ET_REL
+    std.mem.writeInt(u16, header[18..20], 0x3e, .little); // EM_X86_64
+    try std.testing.expect(elfRelocatableHeaderOk(&header));
+    try std.testing.expect(!elfRelocatableHeaderOk(header[0..32])); // truncated
+    try std.testing.expect(!elfRelocatableHeaderOk("not an object at all, padded to sixty-four bytes........"));
+    var exe = header;
+    std.mem.writeInt(u16, exe[16..18], 2, .little); // ET_EXEC is not a stub object
+    try std.testing.expect(!elfRelocatableHeaderOk(&exe));
+    var arm = header;
+    std.mem.writeInt(u16, arm[18..20], 0xb7, .little); // EM_AARCH64
+    try std.testing.expect(!elfRelocatableHeaderOk(&arm));
 }
