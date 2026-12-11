@@ -1,0 +1,113 @@
+{
+  "app_commit": "7e63f7d40c142ad6119fbc6bb8b91f175e1a628f",
+  "parent_remote_data_commit": "2f1abb11a998d1af94e861353027c1ba1bdae2f7",
+  "fixed": {
+    "elf": {
+      "A": "6e6296a78c04c09d9bd69d87fff624bd08d8e5a035edfce83a17c484d9eb9f3c",
+      "B": "0916a02ddbc39eb9259e63cee1f33ef9e18796fe9e85ed352427b599cf817261",
+      "L": "55e0804bc46103124e72b8ff56c193cbe9b04da976598f6e7f61acb7c2cad79f",
+      "a": "6e6296a78c04c09d9bd69d87fff624bd08d8e5a035edfce83a17c484d9eb9f3c"
+    },
+    "client": "e1b85de8f3f5bff51a20cf4c1c10feb22884b34c1a3321d287f7c4c6f0b9ebe7",
+    "source": "d877ba29ab54ee54fa2c10917c0fe934f32aee79ed2ec239855344a71d696672",
+    "cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "tick_hz": 100,
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "clock": "CLOCK_MONOTONIC"
+  },
+  "burst": {
+    "elf": {
+      "A": "6e6296a78c04c09d9bd69d87fff624bd08d8e5a035edfce83a17c484d9eb9f3c",
+      "B": "0916a02ddbc39eb9259e63cee1f33ef9e18796fe9e85ed352427b599cf817261",
+      "L": "55e0804bc46103124e72b8ff56c193cbe9b04da976598f6e7f61acb7c2cad79f",
+      "a": "6e6296a78c04c09d9bd69d87fff624bd08d8e5a035edfce83a17c484d9eb9f3c"
+    },
+    "client": "357ac959c1831f9e08604ff9306dac745936714ab17940ddc5846b4a26479a52",
+    "source": "cbcbeec264d81e2681051a12c8c21999f8fc1377667328c9e01196f93600bc62",
+    "cpus": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8
+    ],
+    "tick_hz": 100,
+    "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "clock": "CLOCK_MONOTONIC"
+  },
+  "pure": {
+    "original_public_asm": "784b3605867ddd744384df702ef8e358822302a0677141cd60185a7d4b3ca573",
+    "frozen_sa": "af95487ab246aad2638818f9a23b321b40460d3f69c494361a959f77bde5438f",
+    "llvm_product": "55e0804bc46103124e72b8ff56c193cbe9b04da976598f6e7f61acb7c2cad79f",
+    "llvm_objects": [
+      "53c5bd407cbe27f44a348ae3de942558f014a0ca539b988a0f0bb465264ff452",
+      "8347480ea3b199522dc85b32a0cc989e7fa378b90da09fe0a5db73c98a5cbf25",
+      "bbfcbdae984c82030989babc1fa1c8a4bee48173744bc2015141d68e86b55435",
+      "e9f203a2338a4cc2a793d4080ec04cb75295094f65ae0318a8b046825c1642bf"
+    ],
+    "sdk": "bc63f4fbed321da17b5452944cfa46500a384fb5bed8642f0adc735fe3f02b64",
+    "modules": "b3a4b17b97afd8e9e58bae164b0c2e7f1dec3c6831ec4cbbaf50c8b10a542363",
+    "public_original_fixture": "d0556f2c95070e75471e992c0c749de194d4c85d87b459c688fa30677c6aee24",
+    "wire_matched_fixture": "f9fda00a645cd1449e56e6c9d3b6a80a669d2fb54503b6f45ff32cbadd897796",
+    "diagnostic_elves": {
+      "A": "3e4caa73c6a6bb9e49e13cd6c56b96a1e93607b9e4d25475a030d63cbcdef7c7",
+      "a": "3e4caa73c6a6bb9e49e13cd6c56b96a1e93607b9e4d25475a030d63cbcdef7c7",
+      "L": "b3cedbe3874d216a3863b025fa1ffc91fd74d9dac363d5e24b1c4c139b565386"
+    },
+    "exec_sections_verified": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "cpu": 1
+  },
+  "normal_original_clock_sampling": {
+    "outcome": "800000 normal complete replies verified, no PC samples; collector reported itimer could not be set",
+    "scope": "original poll GET; no archive; excluded from timing"
+  },
+  "self_user_only_cycles_probe": "ENOENT; unavailable in this observation; no elevation or host configuration changes",
+  "published_artifacts": "ordinary measurements and bounded reproducibility tools only; no emitter or service source or binary",
+  "raw_integrity": {
+    "burst-shape.csv": "fe9d39fe40f8c02e281de116ea258e93e859e886758320a03349d9c97c61300e",
+    "fixed-150k.csv": "94feb547d1418a62bbe84ce67131b7a4b449cfa33f012d7ec5d6103555ff969c",
+    "pure-control.csv": "c83e18d97363f5e5980cfde2cdb116e0568eb4cbf94698eaafdc6a8c26c4a9ee"
+  },
+  "local_diagnostic_source_sha256": {
+    "make_client.py": "a22e9c256f833eadfbe2ed75f2669da64d9e5567b19cec71b91770278b98b080",
+    "make_group.py": "01229beb54a2f27bb194c3952b32e05b471f116be5873c1e02132c49d910a500",
+    "paced_clock.c": "d877ba29ab54ee54fa2c10917c0fe934f32aee79ed2ec239855344a71d696672",
+    "paced_groups.c": "cbcbeec264d81e2681051a12c8c21999f8fc1377667328c9e01196f93600bc62",
+    "pure_control.py": "9522ffb38b5234495df255fde186d8a12107b717c7c142379cc8059e4ff67ef1",
+    "run.py": "744effbbe5786deb14b5f4ba2918effe242c40ee87fe99f7f37355abc122d53d",
+    "run_group.py": "736ab394d02e235459fe8ff8944f7755fd8345654e7d49a088b6a39b9b8cc3a5",
+    "software_time.py": "2a21e1444a960d2a9c279ae02081274bc8ee3d7dea840d4648b0c5340c3fb5aa"
+  },
+  "published_tools_sha256": {
+    "paced-clock.c": "d877ba29ab54ee54fa2c10917c0fe934f32aee79ed2ec239855344a71d696672",
+    "paced-groups.c": "cbcbeec264d81e2681051a12c8c21999f8fc1377667328c9e01196f93600bc62",
+    "pure-control.py": "2703c4062851588c3a9895aec9c21c7a3ea8361e808538a407af26b117a7dca3",
+    "replay.py": "00e6d64d95525ea6df115dc71ca3df927e07670abd87aa82d632d4792ba3e066"
+  },
+  "raw_source_csv_sha256": {
+    "burst-shape.csv": "b2a8650596dbd12b2f88e225fb2a962616a13384c830b30a9e9a5de850eb0b0f",
+    "fixed-150k.csv": "3feca5e15b50bb6de58862a4ae42656e11377ab8ab543693406cfdcc1fb5494f",
+    "pure-control.csv": "a66e1dcfbcbd207ad2c6a0e2720e69e792e944b1ec2fbaa587c417c261228b3f"
+  },
+  "csv_line_endings": "LF in Git; original work-disk receipt retained, every parsed row and field value unchanged."
+}
