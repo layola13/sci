@@ -1,0 +1,203 @@
+{
+  "redis": {
+    "old_asm_sha256": "784b3605867ddd744384df702ef8e358822302a0677141cd60185a7d4b3ca573",
+    "new_asm_sha256": "1cbdefd7821bc19f6eb3852c4d847b4ababfd9abe6ae35fedfce58f43a6868c3",
+    "old_elf_sha256": "17aa5f349500c45d665d53889ef74d6d334fba1e2a46b766cb3dd6c9ea5852a6",
+    "new_elf_sha256": "feb7095ad25f9c901187bc7f988686008633a50a5ccc8d1c9a88813280ccfca5",
+    "forms": {
+      "all_state": 369,
+      "scaled": 20
+    },
+    "changed_functions": 103,
+    "total_sites": 389,
+    "whole_assembly_else_unchanged": true,
+    "linked_sections": {
+      "old": {
+        ".text": {
+          "bytes": 1750877,
+          "sha256": "5bb0768f05a46581f2ac9700b2433a544cda96b50bac2e6dd32cdf2d52c95a1d"
+        },
+        ".rodata": {
+          "bytes": 174516,
+          "sha256": "19b1af35efd1a39561df7a15df8d2cef978cd20f71e6620f7826541c21ffa3b2"
+        },
+        ".data": {
+          "bytes": 19640,
+          "sha256": "66655e9608200c114cabaa950fa914732e5f98c80034ecb77870c46298c8a9a1"
+        }
+      },
+      "new": {
+        ".text": {
+          "bytes": 1748365,
+          "sha256": "a26642b0cab11ce50a2d8844a7a1ffd0c59a9f2830784631d75fc4fb2347909f"
+        },
+        ".rodata": {
+          "bytes": 174516,
+          "sha256": "0fb974204a94e121dd8b026fb09d2d18eedb5f676a9722ce7cc2bebe7bbe1e74"
+        },
+        ".data": {
+          "bytes": 19640,
+          "sha256": "fc1160e7c236237f3eeb0e58648918ebabe465ee010d48aecff2b9653bfee6c8"
+        }
+      }
+    },
+    "target": {
+      "old": {
+        "start": "0x499b41",
+        "bytes": 1413,
+        "instructions": 340,
+        "frame_memory": 115,
+        "scaled_operands": 0,
+        "returns": 7,
+        "calls": 1
+      },
+      "new": {
+        "start": "0x4992a1",
+        "bytes": 1380,
+        "instructions": 329,
+        "frame_memory": 115,
+        "scaled_operands": 1,
+        "returns": 7,
+        "calls": 1
+      }
+    }
+  },
+  "nginx": {
+    "old_asm_sha256": "6c1eddcf0febbe510799ea4c433f86b1ef8fe75bc59224c3b71f4356021e76bd",
+    "new_asm_sha256": "4d926fc405fe8321b2ced224ee40b979db1522398c4806fdda2b5608baa0fe28",
+    "old_elf_sha256": "703402792e162d1d0698a48a8dede64ed60d9fba625754ce05392905731de1ff",
+    "new_elf_sha256": "13eedab1d0d9e47f8e8dfb6c986d8a5177251f5649edce342ac9d62684c325b5",
+    "forms": {
+      "all_state": 7
+    },
+    "changed_functions": 7,
+    "total_sites": 7,
+    "whole_assembly_else_unchanged": true,
+    "linked_sections": {
+      "old": {
+        ".text": {
+          "bytes": 1606317,
+          "sha256": "c79047dfdd37b42e2aedd8d706d44a41d927202d833fc540d5bd3bcc46a60439"
+        },
+        ".rodata": {
+          "bytes": 199144,
+          "sha256": "05580fec69880e69bfadb94e4bb83b84324ed14439bf3db535456a49258ba00a"
+        },
+        ".data": {
+          "bytes": 19600,
+          "sha256": "e254a7bd95eb3e5c506961360810ae0588842acfb4fa60f63850164c563c0d71"
+        }
+      },
+      "new": {
+        ".text": {
+          "bytes": 1606285,
+          "sha256": "41b3ea7c116c518af0741aca94652a93b89e3be3661ea9dcede49d803d01ec9d"
+        },
+        ".rodata": {
+          "bytes": 199144,
+          "sha256": "0d3d3243abbc98ce61d50d1cc76a339d7558e82134b24c322e20cb52c6e01cad"
+        },
+        ".data": {
+          "bytes": 19600,
+          "sha256": "3d4f7d228824b786692542876b22cd702b96700fb904073ae0cad0243d1a86c4"
+        }
+      }
+    },
+    "target": {}
+  },
+  "named_exec_path": {
+    "returns": 4096,
+    "sites": [
+      {
+        "function": "sla__idx_probe_view__sret",
+        "label": "sla__idx_probe_view__sret_L_VEC_INDEX_OK_10218",
+        "unconditional_since_label": true,
+        "kind": "all_state",
+        "removed": 2,
+        "hits": 4096
+      },
+      {
+        "function": "sla__idx_probe_view__sret",
+        "label": "sla__idx_probe_view__sret_L_VEC_INDEX_OK_10232",
+        "unconditional_since_label": true,
+        "kind": "all_state",
+        "removed": 2,
+        "hits": 4096
+      },
+      {
+        "function": "sla__idx_probe_view__sret",
+        "label": "sla__idx_probe_view__sret_L_VEC_INDEX_OK_10237",
+        "unconditional_since_label": true,
+        "kind": "scaled",
+        "removed": 5,
+        "hits": 4096
+      },
+      {
+        "function": "sla__idx_probe_view__sret",
+        "label": "sla__idx_probe_view__sret_L_VEC_INDEX_OK_10242",
+        "unconditional_since_label": true,
+        "kind": "all_state",
+        "removed": 2,
+        "hits": 4096
+      }
+    ],
+    "dynamic_instruction_delta": -45056,
+    "frame_counts": [
+      "matched-machine-frame-word counts: returns=4096 loads=167936 stores=176128 save-subset=0 restore-subset=0",
+      "matched-machine-frame-word counts: returns=4096 loads=167936 stores=176128 save-subset=0 restore-subset=0"
+    ],
+    "exit_paths": {
+      "sla__idx_probe_view__sret_L_THEN_10244": 4096
+    },
+    "complete_output": "both independent product versions had 4162/4162 normal owned responses and preserved 2 SysV sentinels plus hidden sret pointer. Additional 4096 counted hits had identical true basic-block hit vectors."
+  },
+  "stage_vs_timed": {
+    "redis-off": {
+      "identical_linked_code_and_static_data": true,
+      "narrow_elf": "d3aa9a00418959e1f77b42641e34e21e165e7fa6ec3d1104f808549388b348f0",
+      "timed_elf": "17aa5f349500c45d665d53889ef74d6d334fba1e2a46b766cb3dd6c9ea5852a6"
+    },
+    "redis-on": {
+      "identical_linked_code_and_static_data": true,
+      "narrow_elf": "d5b22cceb2eb1be977910e5d89f8d6cf4158b524043272c8eb23a9572fdf48df",
+      "timed_elf": "feb7095ad25f9c901187bc7f988686008633a50a5ccc8d1c9a88813280ccfca5"
+    },
+    "nginx-off": {
+      "identical_linked_code_and_static_data": true,
+      "narrow_elf": "ce8b3ea5194753845413bdbca180a3c94a2c3beaf5871890e3fd5173add06a81",
+      "timed_elf": "703402792e162d1d0698a48a8dede64ed60d9fba625754ce05392905731de1ff"
+    },
+    "nginx-on": {
+      "identical_linked_code_and_static_data": true,
+      "narrow_elf": "532c8aad8b4a252c2c4e304e7976a77452b5633a5cc9b7c8828c86b7fd11fa67",
+      "timed_elf": "13eedab1d0d9e47f8e8dfb6c986d8a5177251f5649edce342ac9d62684c325b5"
+    }
+  },
+  "client_sha256": "45ca0f3dab87d0205c5c7b503ee40fd6020e736f49358fb9f7c6afcf04311123",
+  "incomplete_duration_fixed_wrk": {
+    "completed_accepted_arms": 10,
+    "interrupted_arm": "keepalive round 4 LLVM",
+    "wrk_timed_completions": 609054,
+    "real_log_counts": {
+      "before-32B": 2,
+      "warm-32B": 213793,
+      "timed-32B": 609098,
+      "timed-0B": 2,
+      "after-32B": 2
+    },
+    "dissenting_records": [
+      {
+        "line": 822894,
+        "phase": "timed",
+        "bytes": 0
+      },
+      {
+        "line": 822895,
+        "phase": "timed",
+        "bytes": 0
+      }
+    ],
+    "real_log_sha256": "0a32e82d31da1350e55ab86f7083dacd7cb271be2058620fc21370c9ddd375d7",
+    "decision": "incomplete, not a successful wrk comparison or evidence of a candidate-only error"
+  }
+}
