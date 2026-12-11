@@ -2,8 +2,8 @@
 import argparse,json,re,subprocess
 from pathlib import Path
 H=Path(__file__).resolve().parent; F=H/'fixtures'
-CASES={"tail":42}
-NEG={"tail.nonfinal":("DensityTailNotFinal",3),"tail.unit":("DensityTailUnit",3),"tail.unknown":("DensityTailUnknown",3)}
+CASES={"tail":42,"semi":5}
+NEG={"semi.inline":("DensitySemicolonBoundary",3),"semi.brace":("DensitySemicolonBoundary",3),"tail.nonfinal":("DensityTailNotFinal",3),"tail.unit":("DensityTailUnit",3),"tail.unknown":("DensityTailUnknown",3)}
 def invoke(argv,where):
     return subprocess.run([str(x) for x in argv],cwd=where,capture_output=True,timeout=90)
 def ok(argv,where):
