@@ -442,6 +442,9 @@ pub export fn sa_pg_exec(handle: u64, sql_ptr: ?[*]const u8, sql_len: u64) i32 {
     if (conn.dead) return ERR_NET;
     const sql = sliceOf(sql_ptr, sql_len) orelse return ERR_INVALID;
     if (sql.len == 0) return ERR_INVALID;
+    // SQL travels as a cstr; an embedded NUL would silently truncate
+    // the statement server-side. Reject instead of truncating.
+    if (std.mem.indexOfScalar(u8, sql, 0) != null) return ERR_INVALID;
     conn.clearError();
     conn.result.clear();
     conn.has_result = false;
@@ -549,6 +552,7 @@ pub export fn sa_pg_prepare(handle: u64, sql_ptr: ?[*]const u8, sql_len: u64, ou
     if (conn.dead) return ERR_NET;
     const sql = sliceOf(sql_ptr, sql_len) orelse return ERR_INVALID;
     if (sql.len == 0) return ERR_INVALID;
+    if (std.mem.indexOfScalar(u8, sql, 0) != null) return ERR_INVALID;
     conn.clearError();
     out.* = prepareInner(conn, handle, sql) catch |err| return statusOf(err);
     return OK;

@@ -40,6 +40,7 @@ run_case() {
 # Server cases need a server; NUL cases must never reach one, but the
 # fake server only speaks SCRAM, so run it and expect SAW=0 timeout.
 run_case good 0 1
+run_case sql-nul 0 1
 run_case bad 7 1
 run_case skip 7 1
 run_case trailing 7 1

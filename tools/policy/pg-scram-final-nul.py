@@ -91,7 +91,7 @@ salted = hashlib.pbkdf2_hmac("sha256", PASSWORD, SALT, ITERATIONS)
 server_key = hmac.new(salted, b"Server Key", hashlib.sha256).digest()
 server_sig = hmac.new(server_key, auth_message.encode(), hashlib.sha256).digest()
 
-if case == "good":
+if case in ("good", "sql-nul"):
     final = "v=" + base64.b64encode(server_sig).decode()
     conn.sendall(msg(b"R", struct.pack(">I", 12) + final.encode()))
 elif case == "bad":
