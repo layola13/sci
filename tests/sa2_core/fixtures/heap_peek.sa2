@@ -1,0 +1,18 @@
+@export sa_binary_heap_peek(&heap: ptr) -> u64:
+L_ENTRY:
+    len = load heap+BinaryHeap_len as u64
+    empty = eq len, 0
+    if empty {
+        !empty
+        !len
+        !heap
+        return 0
+    } else {
+        buf = take heap+BinaryHeap_buf
+        root = load buf+0 as u64
+        !buf
+        !empty
+        !len
+        !heap
+        return root
+    }

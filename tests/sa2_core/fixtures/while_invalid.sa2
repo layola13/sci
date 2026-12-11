@@ -1,0 +1,6 @@
+@main() -> i32:
+L_ENTRY:
+    while x
+        return 1
+    }
+    return 0

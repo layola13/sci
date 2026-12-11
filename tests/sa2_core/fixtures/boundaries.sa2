@@ -1,0 +1,10 @@
+@first() -> i32:
+L_ENTRY:
+    p = alloc 8
+    return 2
+@main() -> i32:
+L_ENTRY:
+    p = alloc 8
+    n = call @first()
+    sum = add n, 3
+    return sum

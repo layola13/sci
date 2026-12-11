@@ -1,0 +1,6 @@
+@main() -> i32:
+L_ENTRY:
+    p = alloc 8
+    !p
+    !p
+    return 0

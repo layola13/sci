@@ -1,0 +1,19 @@
+@main() -> i32:
+L_ENTRY:
+    heap = stack_alloc BinaryHeap_SIZE
+    data = stack_alloc 8
+    store data+0, 37 as u64
+    store heap+BinaryHeap_buf, data as ptr
+    store heap+BinaryHeap_cap, 1 as u64
+    store heap+BinaryHeap_len, 0 as u64
+    miss = call @sa_binary_heap_peek(&heap)
+    store heap+BinaryHeap_len, 1 as u64
+    hit = call @sa_binary_heap_peek(&heap)
+    empty_ok = eq miss, 0
+    full_ok = eq hit, 37
+    ok = and empty_ok, full_ok
+    br ok -> L_PASS, L_FAIL
+L_PASS:
+    return 37
+L_FAIL:
+    return 1
