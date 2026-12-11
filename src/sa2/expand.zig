@@ -6888,7 +6888,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v23";
+pub const expander_version = "sa2-expand-v24";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -6961,6 +6961,7 @@ pub fn expandSourceWithImports(
         try lines_list.append(line);
     }
 
+    if (std.mem.indexOfScalar(u8, source, ';') != null) try @import("density.zig").semicolons(a, lines_list.items, diag);
     try @import("density.zig").tails(a, lines_list.items, diag, parseFuncHeader);
 
     var ctx = Ctx{};
@@ -11112,7 +11113,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v24", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -11313,7 +11314,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v24", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -11499,7 +11500,7 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v24", expander_version);
 }
 
 // ---- Segment 41: struct methods (C-style) -------------------------------
@@ -11653,7 +11654,7 @@ test "segment41: expansion is deterministic and version is v18" {
         "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
         "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v24", expander_version);
 }
 
 // ---- Segment 42: trait contracts (checked, zero-footprint) ---------------
@@ -11797,7 +11798,7 @@ test "segment42: a typed receiver in a trait signature is a loud boundary" {
         error.TraitSigSelfTyped);
 }
 
-test "segment42: expansion is deterministic and version is v23" {
+test "segment42: expansion is deterministic and version is v24" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const src =
@@ -11805,7 +11806,7 @@ test "segment42: expansion is deterministic and version is v23" {
         "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
         "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v24", expander_version);
 }
 
 test "scope exits: ownership and moves start fresh in each function" {
