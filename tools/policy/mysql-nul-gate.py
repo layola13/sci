@@ -41,6 +41,23 @@ def serve(listener, results, key):
     c.sendall(packet(handshake(), 0))
     resp = read_packet(c)
     results[key] = resp
+    if key == 'switch-loop':
+        # Ping-pong AuthSwitchRequest; count token replies until the
+        # client hangs up. A bounded client replies at most once.
+        replies = 0
+        c.settimeout(5)
+        try:
+            for seq in range(2, 12):
+                c.sendall(packet(b'\xfe' + b'mysql_native_password\x00' + b'12345678abcdefghijkl\x00', seq))
+                r = read_packet(c)
+                if r is None:
+                    break
+                replies += 1
+        except (ConnectionError, socket.timeout, BrokenPipeError):
+            pass
+        results[key] = replies
+        c.close()
+        return
     c.sendall(packet(b'\x00\x00\x00\x02\x00\x00\x00', 2))  # OK
     c.close()
 
@@ -64,6 +81,10 @@ def main():
     out, resp = run_case(probe, 'good')
     good = out.startswith('rc=0') and resp not in (None, 'no-conn') and b'alice\x00' in resp and b'app\x00' in resp
     print('good    ', out, 'PASS' if good else 'FAIL')
+    ok &= good
+    out, replies = run_case(probe, 'switch-loop')
+    good = out.startswith('rc=-102') and isinstance(replies, int) and replies <= 1
+    print('switch-loop', out, 'replies:', replies, 'PASS' if good else 'FAIL')
     ok &= good
     for mode in ('nul-user', 'nul-db'):
         out, resp = run_case(probe, mode)
