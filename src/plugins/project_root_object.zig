@@ -132,6 +132,27 @@ pub const Root = struct {
         return .confirmed;
     }
 
+    /// Internal broker handle; never returned to a plugin. The mode is chosen
+    /// by the fixed operation after both permission checks, not by its caller.
+    pub const DbAccess = enum { read, lock, signal, append };
+    pub fn openDbRegular(self: Root, a: std.mem.Allocator, name: []const u8, access: DbAccess) !i32 {
+        if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+        const dir = self.fd orelse return error.PolicyDenied;
+        if (!leaf(name)) return error.PolicyDenied;
+        const object = try open(a, dir, name, .{ .PATH = true, .CLOEXEC = true }, beneath | no_xdev | no_magiclinks | no_symlinks);
+        defer _ = linux.close(object);
+        const before = try identity(object);
+        var buf: [48]u8 = undefined;
+        const pinned = try std.fmt.bufPrintSentinel(&buf, "/proc/self/fd/{d}", .{object}, 0);
+        const mode: linux.O = .{ .ACCMODE = switch (access) { .read => .RDONLY, .signal => .WRONLY, .lock,.append => .RDWR },
+            .APPEND = access == .append, .NONBLOCK = true, .CLOEXEC = true, .NOCTTY = true };
+        const fd: i32 = @intCast(try checked(linux.openat(linux.AT.FDCWD, pinned.ptr, mode, 0)));
+        errdefer _ = linux.close(fd);
+        const after = try identity(fd);
+        if (before.ino != after.ino or before.mnt_id != after.mnt_id or before.dev_major != after.dev_major or before.dev_minor != after.dev_minor) return error.PolicyDenied;
+        return fd;
+    }
+
     /// Pinned directory + one ordinary regular file. An O_PATH inspection
     /// precedes obtaining read access, so special files are never opened for I/O.
     /// The second handle is derived from our live object via the host's procfs;

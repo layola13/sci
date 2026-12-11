@@ -58,7 +58,7 @@ pub fn shape(a: std.mem.Allocator, req: *const Request, table: []const u8, paths
         !std.mem.eql(u8, v.schema_path, paths[0]) or !std.mem.eql(u8, v.schema_hash, &std.fmt.bytesToHex(req.schema_sha, .lower))) return error.BadInput;
 }
 
-fn sync(fd: i32) !void {
+pub fn sync(fd: i32) !void {
     while (true) switch (linux.errno(linux.fsync(fd))) {
         .SUCCESS => return,
         .INTR => continue,
@@ -66,7 +66,7 @@ fn sync(fd: i32) !void {
     };
 }
 
-fn prepared(parent: i32, bytes: []const u8) !i32 {
+pub fn prepared(parent: i32, bytes: []const u8) !i32 {
     const fd: i32 = while (true) {
         // Prepare anonymously: missing grants or an unsupported filesystem
         // cannot unexpectedly truncate or create a user-visible output.
@@ -94,7 +94,7 @@ fn prepared(parent: i32, bytes: []const u8) !i32 {
     return fd;
 }
 
-fn attachNew(parent: i32, fd: i32, name: [:0]const u8) !bool {
+pub fn attachNew(parent: i32, fd: i32, name: [:0]const u8) !bool {
     while (true) switch (linux.errno(linux.linkat(fd, "", parent, name.ptr, linux.AT.EMPTY_PATH))) {
         .SUCCESS => return true,
         .EXIST => return false,

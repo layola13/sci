@@ -100,3 +100,37 @@ The named case ran, the actual host build was 3/3. From the installed DB plugin,
 and two normal competing first creators received only one confirmation. The new
 catalog was opened and used by independent native business transactions in the
 companion plugin test `verification/check_managed_create_cli.py`.
+
+## Conditional native DB append (operation 10; Linux x86-64 verified)
+
+A managed DB plugin proposes exactly one complete native WAL INSERT on a plain,
+unindexed integer table. The broker copies the proposal, derives nine table
+leaves and checks caller and plugin grants before any mutation. The same pinned
+regular writer lock as the native engine protects rereading manifest, metadata,
+the existing WAL bytes and recovery guards. Missing, changed or unsupported views
+are not accepted as an empty WAL. Records are length/CRC checked and the
+proposed row must advance the actual tip exactly once. The 1 MiB WAL bound
+includes the new frame. The broker prepublishes the table notification, writes
+and synchronizes the WAL and directory, and confirms object identities before
+returning the new row count and epoch. A possible publication without final
+confirmation is uncertain (no receipt, not rollback); a busy/stale refused
+proposal was not published. A notification may advance without a new row.
+
+The installed client needs read grants on TABLE.manifest, TABLE.meta.E,
+TABLE.meta, TABLE.meta.(E+1), TABLE.tx.(E+1).pending, TABLE.tx.(E+1).commit,
+TABLE.write.lock, TABLE.wal, TABLE.epoch, plus write grants on the last three.
+The capability is operation-specific, does not export descriptors, and does not
+grant free-form file access. Indexed, nullable, noninteger, oversized, mixed
+or recovery-pending states are outside this step. Cooperative writers only.
+
+```sh
+zig test -OReleaseSafe --dep sio -Mroot=src/test_db_project_read.zig -OReleaseSafe -Msio=src/sa_io.zig -lc --test-filter 'two ordinary order plans'
+zig build -j2 -Doptimize=ReleaseSmall -Dllvm=false sa-cli-compile --summary all
+```
+
+The named two-plan case passed: missing plugin create authority left both leaves
+absent; one approved plan committed; a valid plan from the earlier tip was
+refused with an empty receipt and identical WAL. The Linux host build passed
+3/3. The companion installed-plugin check is
+`verification/check_managed_insert_cli.py` in sa_plugin_db. No current managed
+read, managed uniqueness, hardware power-loss or general SQL claim follows.

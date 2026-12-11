@@ -103,6 +103,7 @@ pub const BrokerOp = enum(u32) {
     project_read_leaf = 7,
     project_publish_interface = 8,
     project_create_table = 9,
+    project_append_row = 10,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,

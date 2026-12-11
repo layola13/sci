@@ -154,3 +154,65 @@ test "managed DB first creation checks every grant before publishing new catalog
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.failed), runtime.runtimeBrokerCall(&broker,op,&req,&out));
     try std.testing.expectEqual(@as(u32,3), out.publication);
 }
+
+fn orderDigest(bytes: []const u8) [32]u8 {
+    var h:[32]u8=undefined;std.crypto.hash.sha2.Sha256.hash(bytes,&h,.{});return h;
+}
+
+fn orderFixtureFrame(a:std.mem.Allocator,txid:u64,order:u64,cents:i64)![]u8 {
+    var begin:[17]u8=undefined;begin[0]=1;std.mem.writeInt(u64,begin[1..9],txid,.little);std.mem.writeInt(u64,begin[9..17],0,.little);
+    var row:[26]u8=undefined;row[0]=2;row[1]=1;std.mem.writeInt(u64,row[2..10],0,.little);
+    std.mem.writeInt(u64,row[10..18],order,.little);std.mem.writeInt(i64,row[18..26],cents,.little);
+    var commit:[17]u8=undefined;commit[0]=5;std.mem.writeInt(u64,commit[1..9],txid,.little);std.mem.writeInt(u64,commit[9..17],1,.little);
+    var bytes=std.array_list.Managed(u8).init(a);errdefer bytes.deinit();
+    for([_][]const u8{&begin,&row,&commit})|record|{
+        var length:[4]u8=undefined;std.mem.writeInt(u32,&length,@intCast(record.len),.little);try bytes.appendSlice(&length);
+        try bytes.appendSlice(record);var crc:[8]u8=undefined;std.mem.writeInt(u64,&crc,std.hash.crc.@"CRC-64/XZ".hash(record),.little);try bytes.appendSlice(&crc);
+    }
+    return bytes.toOwnedSlice();
+}
+
+test "two ordinary order plans on one base publish only the granted first transaction" {
+    if (@import("builtin").os.tag!=.linux) return error.SkipZigTest;
+    const db=@import("plugins/project_db_append.zig");
+    const a=std.testing.allocator;
+    var tmp=std.testing.tmpDir(.{});defer tmp.cleanup();
+    var directory:sio.Dir=.{.inner=tmp.dir};
+    const path=try directory.realpathAlloc(a,".");defer a.free(path);
+    const meta=try std.json.Stringify.valueAlloc(a,.{
+        .magic="sa-db-table-meta",.version=@as(u32,1),.table_name="Orders",.schema_path="Orders.sadb-schema",.schema_hash=@as([]const u8,&std.fmt.bytesToHex(orderDigest("owned schema"),.lower)),
+        .locked=false,.epoch=@as(u64,0),.row_count=@as(u64,0),.max_rows=@as(u64,256),.row_bytes=@as(u64,16),.next_segment_id=@as(u64,0),
+        .columns=.{.{.name="ID",.ty="u64",.stride=@as(u32,8)},.{.name="CENTS",.ty="i64",.stride=@as(u32,8)}},
+        .segments=@as([]const u32,&.{}),.indexes=@as([]const u32,&.{}),.dicts=@as([]const u32,&.{}),.blobs=@as([]const u32,&.{}),
+    },.{});defer a.free(meta);
+    const manifest=try std.json.Stringify.valueAlloc(a,.{
+        .magic="sa-db-table-manifest",.version=@as(u32,1),.table_name="Orders",.epoch=@as(u64,0),.meta_path="Orders.meta.0",
+        .meta_sha256=@as([]const u8,&std.fmt.bytesToHex(orderDigest(meta),.lower)),.meta_bytes=meta.len,
+    },.{});defer a.free(manifest);
+    try directory.writeFile(.{.sub_path="Orders.manifest",.data=manifest});
+    try directory.writeFile(.{.sub_path="Orders.meta.0",.data=meta});
+    try directory.writeFile(.{.sub_path="Orders.write.lock",.data=""});
+    const names=[_] []const u8{"$PROJECT/Orders.manifest","$PROJECT/Orders.meta.0","$PROJECT/Orders.meta","$PROJECT/Orders.meta.1","$PROJECT/Orders.tx.1.pending","$PROJECT/Orders.tx.1.commit","$PROJECT/Orders.write.lock","$PROJECT/Orders.wal","$PROJECT/Orders.epoch"};
+    var auth=try types.RuntimeHostAuthorization.init(a,.{.project_root=path,.allow_read=&names,.allow_write=names[6..]});defer auth.deinit(a);
+    var policy:types.RuntimePermissionPolicy=.{};defer policy.deinit(a);
+    for([_]types.FsPermissionOp{.read,.write})|op|try policy.fs_permissions.append(a,.{.op=op,.path=try a.dupe(u8,"$PROJECT/**")});
+    var broker=types.RuntimeBroker{.allocator=a,.policy=&policy,.authorization=&auth};
+    const first=try orderFixtureFrame(a,1,62401,-495);defer a.free(first);
+    const second=try orderFixtureFrame(a,2,62402,725);defer a.free(second);
+    var rq=db.Request{.table_ptr="Orders".ptr,.table_len=6,.disk_epoch=0,.before_rows=0,.before_epoch=0,.wal_len=0,.wal_present=0,
+        .manifest_sha=orderDigest(manifest),.meta_sha=orderDigest(meta),.wal_sha=orderDigest(""),.frame_ptr=first.ptr,.frame_len=first.len};
+    var response:db.Response=undefined;
+    const op=@intFromEnum(br.BrokerOp.project_append_row);
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied),runtime.runtimeBrokerCall(&broker,op,&rq,&response));
+    try std.testing.expectEqual(@as(u64,0),response.rows);try std.testing.expectEqual(@as(u64,0),response.epoch);
+    try std.testing.expectError(error.FileNotFound,directory.access("Orders.wal",.{}));
+    try std.testing.expectError(error.FileNotFound,directory.access("Orders.epoch",.{}));
+    try policy.fs_permissions.append(a,.{.op=.create,.path=try a.dupe(u8,"$PROJECT/**")});
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok),runtime.runtimeBrokerCall(&broker,op,&rq,&response));
+    try std.testing.expectEqual(@as(u32,1),response.state);try std.testing.expectEqual(@as(u64,1),response.rows);try std.testing.expectEqual(@as(u64,1),response.epoch);
+    rq.frame_ptr=second.ptr;rq.frame_len=second.len;
+    try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.failed),runtime.runtimeBrokerCall(&broker,op,&rq,&response));
+    try std.testing.expectEqual(@as(u32,3),response.state);try std.testing.expectEqual(@as(u64,0),response.rows);try std.testing.expectEqual(@as(u64,0),response.epoch);
+    const actual=try directory.readFileAlloc(a,"Orders.wal",4096);defer a.free(actual);
+    try std.testing.expectEqualSlices(u8,first,actual);
+}
