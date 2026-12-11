@@ -204,6 +204,12 @@ test "socket helper round trip on raw udp socket" {
 }
 
 test "generic sockopt passthrough updates live udp handle" {
+    // net-gate A: bind/connect/send entries are policy-gated now; run
+    // under an explicit net=allow context (fixture defined with the
+    // net-gate probes below) instead of relying on no context.
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
     const host = "127.0.0.1";
     var handle: u64 = 0;
     try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_bind(host.ptr, host.len, 0, &handle));
@@ -235,6 +241,12 @@ test "generic sockopt passthrough updates live udp handle" {
 }
 
 test "udp recv_msg reports pktinfo and timestamp" {
+    // net-gate A: bind/connect/send entries are policy-gated now; run
+    // under an explicit net=allow context (fixture defined with the
+    // net-gate probes below) instead of relying on no context.
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
     const host = "127.0.0.1";
     var receiver: u64 = 0;
     try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_bind(host.ptr, host.len, 0, &receiver));
@@ -290,6 +302,12 @@ test "udp recv_msg reports pktinfo and timestamp" {
 }
 
 test "udp recv_multi drains queued datagrams" {
+    // net-gate A: bind/connect/send entries are policy-gated now; run
+    // under an explicit net=allow context (fixture defined with the
+    // net-gate probes below) instead of relying on no context.
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
     const host = "127.0.0.1";
     var receiver: u64 = 0;
     try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_bind(host.ptr, host.len, 0, &receiver));
@@ -637,6 +655,12 @@ test "tcp stream send_file moves file bytes over loopback" {
 }
 
 test "TCP connect timeout by resolved address" {
+    // net-gate A: bind/connect/send entries are policy-gated now; run
+    // under an explicit net=allow context (fixture defined with the
+    // net-gate probes below) instead of relying on no context.
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
     const host = "127.0.0.1";
     var listener: u64 = 0;
     var port: u32 = 0;
@@ -670,6 +694,12 @@ test "TCP connect timeout rejects zero duration" {
 }
 
 test "UDP connect by resolved address" {
+    // net-gate A: bind/connect/send entries are policy-gated now; run
+    // under an explicit net=allow context (fixture defined with the
+    // net-gate probes below) instead of relying on no context.
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
     const host = "127.0.0.1";
     var server: u64 = 0;
     var client: u64 = 0;
@@ -696,4 +726,581 @@ test "UDP connect by resolved address" {
     try std.testing.expectEqual(@as(u32, 2), sa_net_addr_family(peer_addr));
     try std.testing.expectEqual(SA_STD_ERR_INVALID_HANDLE, sa_std_net_udp_connect_addr(client, 0));
     try std.testing.expectEqual(SA_STD_ERR_INVALID_HANDLE, sa_std_net_udp_connect_addr(0, target_addr));
+}
+
+
+// ---------------------------------------------------------------------
+// host-authority net-gate probes (muse 47641/47657, plan §3 N01-N20).
+//
+// In-process direct calls to the sa_std_net_* surface (no frontend
+// emission), policy injected through the existing PolicyContext
+// install path. Every probe asserts the post-fix expectation, so on
+// unfixed main the deny probes fail (the pre-fix red table) and turn
+// green when the A-segment gates land. Each probe prints its actual
+// status before asserting so a red run still yields the full table.
+// Targets are loopback + ephemeral ports only. Setup handles are
+// acquired under P2 (net=allow); the probed call runs under the
+// tier named in the plan. Fixtures save/restore the previously
+// active context so neighbouring tests are unaffected.
+
+const NetGateTier = enum { p0, p1, p1b, p1_host, p2, p3 };
+
+const NetGateFixture = struct {
+    ctx: sa_policy.PolicyContext,
+    prev: ?*sa_policy.PolicyContext = null,
+    installed: bool = false,
+    finished: bool = false,
+
+    fn create(tier: NetGateTier) !NetGateFixture {
+        const text: []const u8 = switch (tier) {
+            .p0 => "{\"permissions\":{\"net\":{\"mode\":\"deny\"}}}",
+            .p1 => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"127.0.0.1:*\"]}}}",
+            .p1b => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"127.0.0.0/8:*\"]}}}",
+            .p1_host => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"localhost:*\"]}}}",
+            .p2 => "{\"permissions\":{\"net\":{\"mode\":\"allow\"}}}",
+            .p3 => "{\"permissions\":{\"net\":{\"mode\":\"allow\"},\"fs\":{\"mode\":\"allow\"},\"env\":{\"mode\":\"allow\"},\"run\":{\"mode\":\"allow\"},\"time\":{\"mode\":\"allow\"},\"random\":{\"mode\":\"allow\"}}}",
+        };
+        const policy = try sa_policy.parsePolicyJson(std.testing.allocator, text);
+        var self = NetGateFixture{
+            .ctx = sa_policy.PolicyContext.init(std.testing.allocator, 47641, policy),
+        };
+        self.ctx.trusted_native = tier == .p3;
+        return self;
+    }
+
+    fn install(self: *NetGateFixture) void {
+        self.prev = sa_policy.active_context;
+        sa_policy.installContext(&self.ctx);
+        self.installed = true;
+    }
+
+    fn deinit(self: *NetGateFixture) void {
+        if (self.finished) return;
+        self.finished = true;
+        if (self.installed) {
+            if (self.prev) |prev| {
+                sa_policy.installContext(prev);
+            } else {
+                sa_policy.clearContext();
+            }
+            self.installed = false;
+        }
+        self.ctx.deinit(std.testing.allocator);
+    }
+};
+
+fn netGateCheck(id: []const u8, actual: i32, expected: i32) bool {
+    std.debug.print("NETGATE {s} actual={d} expected={d}\n", .{ id, actual, expected });
+    return actual == expected;
+}
+
+fn netGateCheckBool(id: []const u8, label: []const u8, actual: bool) bool {
+    std.debug.print("NETGATE {s} {s}={}\n", .{ id, label, actual });
+    return actual;
+}
+
+fn netGateClose(handle: u64) void {
+    if (handle != 0) _ = sa_std_close(handle);
+}
+
+const NetGateTcpListener = struct { handle: u64, port: u32 };
+
+fn netGateTcpListener() !NetGateTcpListener {
+    const host = "127.0.0.1";
+    var handle: u64 = 0;
+    var port: u32 = 0;
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_tcp_listen(host.ptr, host.len, 0, &handle, &port));
+    try std.testing.expect(handle != 0);
+    try std.testing.expect(port != 0);
+    return .{ .handle = handle, .port = port };
+}
+
+/// Positive control: accept the queued connection and move one byte.
+fn netGateAcceptEcho(listener: u64, client: u64) bool {
+    var server: u64 = 0;
+    if (sa_std_net_tcp_accept(listener, &server) != SA_STD_OK) return false;
+    defer netGateClose(server);
+    const payload = "x";
+    var written: u64 = 0;
+    if (sa_std_net_tcp_stream_write(client, payload.ptr, payload.len, &written) != SA_STD_OK) return false;
+    if (written != payload.len) return false;
+    var buf: [8]u8 = undefined;
+    var read: u64 = 0;
+    if (sa_std_net_tcp_stream_read(server, &buf, buf.len, &read) != SA_STD_OK) return false;
+    return read == 1 and buf[0] == 'x';
+}
+
+const NetGateUdp = struct { handle: u64, port: u32 };
+
+fn netGateUdpBind(host: []const u8) !NetGateUdp {
+    var handle: u64 = 0;
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_bind(host.ptr, host.len, 0, &handle));
+    try std.testing.expect(handle != 0);
+    var local: u64 = 0;
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_local_addr(handle, &local));
+    defer netGateClose(local);
+    const port = sa_net_addr_port(local);
+    try std.testing.expect(port != 0);
+    return .{ .handle = handle, .port = port };
+}
+
+const NetGateRecv = struct { status: i32, read: u64 };
+
+fn netGateUdpRecv(handle: u64, buf: []u8) NetGateRecv {
+    var read: u64 = 0;
+    var addr: u64 = 0;
+    const status = sa_std.sa_std_net_udp_recv_from(handle, buf.ptr, buf.len, &read, &addr);
+    netGateClose(addr);
+    return .{ .status = status, .read = read };
+}
+
+fn netGateAddrHandle(host: []const u8, port: u32) !u64 {
+    var handle: u64 = 0;
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_to_socket_addr_first(host.ptr, host.len, port, &handle));
+    try std.testing.expect(handle != 0);
+    return handle;
+}
+
+test "net-gate N01 connect_timeout denied under P0" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var client: u64 = 0;
+    const status = sa_std_net_tcp_connect_timeout(host.ptr, host.len, listener.port, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N01", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N01", "no_handle", client == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N02 connect_timeout allowed under P1" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var client: u64 = 0;
+    const status = sa_std_net_tcp_connect_timeout(host.ptr, host.len, listener.port, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N02", status, SA_STD_OK);
+    ok = netGateCheckBool("N02", "echo", status == SA_STD_OK and netGateAcceptEcho(listener.handle, client)) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N03 connect_timeout_all denied under P0" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var client: u64 = 0;
+    const status = sa_std.sa_std_net_tcp_connect_timeout_all(host.ptr, host.len, listener.port, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N03", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N03", "no_handle", client == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N04 connect_timeout_addr allowed under P1b CIDR" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    const addr = try netGateAddrHandle("127.0.0.1", listener.port);
+    defer netGateClose(addr);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p1b);
+    defer fx.deinit();
+    fx.install();
+    var client: u64 = 0;
+    const status = sa_std_net_tcp_connect_timeout_addr(addr, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N04", status, SA_STD_OK);
+    ok = netGateCheckBool("N04", "echo", status == SA_STD_OK and netGateAcceptEcho(listener.handle, client)) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N05 connect_timeout_addr denied under P0" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    const addr = try netGateAddrHandle("127.0.0.1", listener.port);
+    defer netGateClose(addr);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    var client: u64 = 0;
+    const status = sa_std_net_tcp_connect_timeout_addr(addr, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N05", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N05", "no_handle", client == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N06 connect_timeout_addr hostname entry does not match IP" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    const addr = try netGateAddrHandle("127.0.0.1", listener.port);
+    defer netGateClose(addr);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p1_host);
+    defer fx.deinit();
+    fx.install();
+    var client: u64 = 0;
+    const status = sa_std_net_tcp_connect_timeout_addr(addr, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N06", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N06", "no_handle", client == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N07 tcp_listen denied under P0" {
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var handle: u64 = 0;
+    var port: u32 = 0;
+    const status = sa_std_net_tcp_listen(host.ptr, host.len, 0, &handle, &port);
+    defer netGateClose(handle);
+    var ok = netGateCheck("N07", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N07", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N08 tcp_listen allowed under P1" {
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var handle: u64 = 0;
+    var port: u32 = 0;
+    const status = sa_std_net_tcp_listen(host.ptr, host.len, 0, &handle, &port);
+    defer netGateClose(handle);
+    var ok = netGateCheck("N08", status, SA_STD_OK);
+    ok = netGateCheckBool("N08", "bound_port_nonzero", port != 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N09 tcp_listen wildcard denied under P1 loopback list" {
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    const host = "0.0.0.0";
+    var handle: u64 = 0;
+    var port: u32 = 0;
+    const status = sa_std_net_tcp_listen(host.ptr, host.len, 0, &handle, &port);
+    defer netGateClose(handle);
+    var ok = netGateCheck("N09", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N09", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N10 udp_bind denied under P0" {
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var handle: u64 = 0;
+    const status = sa_std_net_udp_bind(host.ptr, host.len, 0, &handle);
+    defer netGateClose(handle);
+    var ok = netGateCheck("N10", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N10", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N11 udp_connect denied under P0" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const receiver = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(receiver.handle);
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_set_read_timeout(receiver.handle, 300_000_000));
+    const sender = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(sender.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    const status = sa_std.sa_std_net_udp_connect(sender.handle, host.ptr, host.len, receiver.port);
+    var ok = netGateCheck("N11", status, SA_STD_ERR_PERMISSION_DENIED);
+    // Positive evidence on the unfixed path: if connect went
+    // through, a datagram must actually arrive.
+    var received = false;
+    if (status == SA_STD_OK) {
+        const payload = "n11";
+        var written: u64 = 0;
+        if (sa_std_net_udp_send(sender.handle, payload.ptr, payload.len, &written) == SA_STD_OK) {
+            var buf: [16]u8 = undefined;
+            const got = netGateUdpRecv(receiver.handle, &buf);
+            received = got.status == SA_STD_OK and got.read == payload.len;
+        }
+    }
+    ok = netGateCheckBool("N11", "datagram_received", received) == false and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N12 udp_send_to non-listed host denied under P1" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const receiver = try netGateUdpBind("127.0.0.2");
+    defer netGateClose(receiver.handle);
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_set_read_timeout(receiver.handle, 300_000_000));
+    const sender = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(sender.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.2";
+    const payload = "n12";
+    var written: u64 = 0;
+    const status = sa_std.sa_std_net_udp_send_to(sender.handle, payload.ptr, payload.len, host.ptr, host.len, receiver.port, &written);
+    var ok = netGateCheck("N12", status, SA_STD_ERR_PERMISSION_DENIED);
+    var buf: [16]u8 = undefined;
+    const got = netGateUdpRecv(receiver.handle, &buf);
+    std.debug.print("NETGATE N12 recv_status={d} recv_read={d}\n", .{ got.status, got.read });
+    ok = netGateCheckBool("N12", "not_received", got.read == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N13 udp_send_to_vectored non-listed host denied under P1" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const receiver = try netGateUdpBind("127.0.0.2");
+    defer netGateClose(receiver.handle);
+    try std.testing.expectEqual(SA_STD_OK, sa_std_net_udp_set_read_timeout(receiver.handle, 300_000_000));
+    const sender = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(sender.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.2";
+    var payload = [_]u8{ 'n', '1', '3' };
+    const iovs = [_]sa_std.sa_net_iov{.{ .base = &payload, .len = payload.len }};
+    var written: u64 = 0;
+    const status = sa_std.sa_std_net_udp_send_to_vectored(sender.handle, &iovs, iovs.len, host.ptr, host.len, receiver.port, &written);
+    var ok = netGateCheck("N13", status, SA_STD_ERR_PERMISSION_DENIED);
+    var buf: [16]u8 = undefined;
+    const got = netGateUdpRecv(receiver.handle, &buf);
+    std.debug.print("NETGATE N13 recv_status={d} recv_read={d}\n", .{ got.status, got.read });
+    ok = netGateCheckBool("N13", "not_received", got.read == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N14 udp_connect_addr denied under P0" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const receiver = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(receiver.handle);
+    const sender = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(sender.handle);
+    const addr = try netGateAddrHandle("127.0.0.1", receiver.port);
+    defer netGateClose(addr);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const status = sa_std_net_udp_connect_addr(sender.handle, addr);
+    try std.testing.expect(netGateCheck("N14", status, SA_STD_ERR_PERMISSION_DENIED));
+}
+
+test "net-gate N15 raw_socket denied under P2 managed allow" {
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    // AF_INET / SOCK_DGRAM / IPPROTO_ICMP (ping socket form).
+    // OS refusal maps to SA_STD_ERR_ACCESS, policy refusal to
+    // SA_STD_ERR_PERMISSION_DENIED; the codes must not conflate.
+    const status = sa_std_net_raw_socket(2, 2, 1, &handle);
+    defer netGateClose(handle);
+    var ok = netGateCheck("N15", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N15", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N16 raw_socket not policy-denied under P3 trusted" {
+    var fx = try NetGateFixture.create(.p3);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = sa_std_net_raw_socket(2, 2, 1, &handle);
+    defer netGateClose(handle);
+    std.debug.print("NETGATE N16 actual={d} handle_nonzero={}\n", .{ status, handle != 0 });
+    // OK, or an OS-layer refusal (ACCESS/UNSUPPORTED); never a
+    // policy PERMISSION_DENIED misjudgement under trusted_native.
+    try std.testing.expect(status == SA_STD_OK or status == SA_STD_ERR_ACCESS or status == SA_STD_ERR_UNSUPPORTED);
+    if (status == SA_STD_OK) try std.testing.expect(handle != 0);
+}
+
+test "net-gate N17 multicast join strong gate" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const socket = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(socket.handle);
+    setup.deinit();
+
+    const group = "239.255.0.1";
+    const iface = "127.0.0.1";
+    var ok = true;
+    for ([_]NetGateTier{ .p0, .p1, .p2 }) |tier| {
+        var fx = try NetGateFixture.create(tier);
+        defer fx.deinit();
+        fx.install();
+        const status = sa_std.sa_std_net_udp_join_multicast_v4(socket.handle, group.ptr, group.len, iface.ptr, iface.len);
+        std.debug.print("NETGATE N17 tier={s} ", .{@tagName(tier)});
+        ok = netGateCheck("N17", status, SA_STD_ERR_PERMISSION_DENIED) and ok;
+        if (status == SA_STD_OK) {
+            // Undo a successful unfixed join so later tiers and
+            // the P3 leg start from the same state.
+            var cleanup = try NetGateFixture.create(.p3);
+            defer cleanup.deinit();
+            cleanup.install();
+            _ = sa_std.sa_std_net_udp_leave_multicast_v4(socket.handle, group.ptr, group.len, iface.ptr, iface.len);
+            cleanup.deinit();
+        }
+        fx.deinit();
+    }
+    {
+        var fx = try NetGateFixture.create(.p3);
+        defer fx.deinit();
+        fx.install();
+        const status = sa_std.sa_std_net_udp_join_multicast_v4(socket.handle, group.ptr, group.len, iface.ptr, iface.len);
+        std.debug.print("NETGATE N17 tier=p3 actual={d}\n", .{status});
+        ok = (status == SA_STD_OK or status == SA_STD_ERR_ACCESS or status == SA_STD_ERR_UNSUPPORTED or status == SA_STD_ERR_NET or status == SA_STD_ERR_IO) and ok;
+        if (status == SA_STD_OK) {
+            const leave = sa_std.sa_std_net_udp_leave_multicast_v4(socket.handle, group.ptr, group.len, iface.ptr, iface.len);
+            std.debug.print("NETGATE N17 leave_p3 actual={d}\n", .{leave});
+            ok = (leave == SA_STD_OK) and ok;
+        }
+    }
+    try std.testing.expect(ok);
+}
+
+test "net-gate N18 tcp_connect regression anchor P0 deny P1 allow" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    defer netGateClose(listener.handle);
+    setup.deinit();
+
+    const host = "127.0.0.1";
+    var ok = true;
+    {
+        var fx = try NetGateFixture.create(.p0);
+        defer fx.deinit();
+        fx.install();
+        var client: u64 = 0;
+        const status = sa_std_net_tcp_connect(host.ptr, host.len, listener.port, &client);
+        defer netGateClose(client);
+        ok = netGateCheck("N18-p0", status, SA_STD_ERR_PERMISSION_DENIED) and ok;
+        ok = netGateCheckBool("N18-p0", "no_handle", client == 0) and ok;
+    }
+    {
+        var fx = try NetGateFixture.create(.p1);
+        defer fx.deinit();
+        fx.install();
+        var client: u64 = 0;
+        const status = sa_std_net_tcp_connect(host.ptr, host.len, listener.port, &client);
+        defer netGateClose(client);
+        ok = netGateCheck("N18-p1", status, SA_STD_OK) and ok;
+        ok = netGateCheckBool("N18-p1", "echo", status == SA_STD_OK and netGateAcceptEcho(listener.handle, client)) and ok;
+    }
+    try std.testing.expect(ok);
+}
+
+test "net-gate N19 sa_net wrapper layer denied under P0" {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const receiver = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(receiver.handle);
+    const sender = try netGateUdpBind("127.0.0.1");
+    defer netGateClose(sender.handle);
+    setup.deinit();
+
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    const host = "127.0.0.1";
+    var ok = true;
+    {
+        const result = sa_std.sa_net_tcp_listener_bind(host.ptr, host.len, 0);
+        std.debug.print("NETGATE N19 listener_bind status={d} value={d}\n", .{ result.status, result.value });
+        ok = (result.status == SA_STD_ERR_PERMISSION_DENIED and result.value == 0) and ok;
+        netGateClose(result.value);
+    }
+    {
+        // Wrapper returns the handle cast to i32 on success, the
+        // bare status code on failure.
+        const result = sa_std.sa_net_udp_bind(host.ptr, host.len, 0);
+        std.debug.print("NETGATE N19 udp_bind result={d}\n", .{result});
+        ok = (result == SA_STD_ERR_PERMISSION_DENIED) and ok;
+        if (result > 0 and result != SA_STD_ERR_PERMISSION_DENIED) netGateClose(@intCast(result));
+    }
+    {
+        // Count wrapper negates error statuses.
+        const payload = "n19";
+        const result = sa_std.sa_net_udp_send_to(sender.handle, payload.ptr, payload.len, host.ptr, host.len, @intCast(receiver.port));
+        std.debug.print("NETGATE N19 udp_send_to result={d}\n", .{result});
+        ok = (result == -SA_STD_ERR_PERMISSION_DENIED) and ok;
+    }
+    try std.testing.expect(ok);
+}
+
+test "net-gate N20 connect_timeout DNS oracle denied before resolution" {
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    // Unresolvable name: a gate-before-DNS implementation answers
+    // PERMISSION_DENIED; resolving first leaks a DNS error code.
+    const host = "net-gate-nonexistent.invalid";
+    var client: u64 = 0;
+    const status = sa_std_net_tcp_connect_timeout(host.ptr, host.len, 443, 500_000_000, &client);
+    defer netGateClose(client);
+    var ok = netGateCheck("N20", status, SA_STD_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N20", "no_handle", client == 0) and ok;
+    try std.testing.expect(ok);
 }
