@@ -1,8 +1,10 @@
 @main() -> i32:
 L_ENTRY:
     p = alloc 32
-    a = p
+    a = &p
     store a+0, 7 as u64
+    !a
     store p+0, 0 as u64
     v = load p+0 as u64
+    !p
     return v

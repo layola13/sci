@@ -1,13 +1,14 @@
-@touch(p: ptr) -> i32:
+@touch(&p: ptr) -> i32:
 L_ENTRY:
     store p+0, 99 as u64
     return 0
 @main() -> i32:
 L_ENTRY:
     p = alloc 32
-    s = call @touch(p)
+    s = call @touch(&p)
     store p+0, 0 as u64
     a = load p+0 as u64
     c = add a, s
     c = add c, 13
+    !p
     return c

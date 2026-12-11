@@ -7,4 +7,5 @@ L_ENTRY:
     a = load p+24 as u64
     b = load p+28 as u32
     c = add a, b
+    !p
     return c

@@ -4,4 +4,5 @@ L_ENTRY:
     store p+0, 0 as u64
     store p+0, 9 as u64
     a = load p+0 as u64
+    !p
     return a

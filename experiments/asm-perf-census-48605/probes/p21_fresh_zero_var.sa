@@ -8,4 +8,5 @@ L_ENTRY:
     a = load p+0 as u64
     b = load p+8 as u64
     c = add a, b
+    !p
     return c
