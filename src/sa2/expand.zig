@@ -6888,7 +6888,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v22";
+pub const expander_version = "sa2-expand-v23";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -6960,6 +6960,8 @@ pub fn expandSourceWithImports(
         const line = if (raw.len > 0 and raw[raw.len - 1] == '\r') raw[0 .. raw.len - 1] else raw;
         try lines_list.append(line);
     }
+
+    try @import("density.zig").tails(a, lines_list.items, diag, parseFuncHeader);
 
     var ctx = Ctx{};
     // Segment 36: scope 0 of the fnptr table is the function-body scope.
@@ -11110,7 +11112,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -11311,7 +11313,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -11497,7 +11499,7 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
 }
 
 // ---- Segment 41: struct methods (C-style) -------------------------------
@@ -11651,7 +11653,7 @@ test "segment41: expansion is deterministic and version is v18" {
         "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
         "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
 }
 
 // ---- Segment 42: trait contracts (checked, zero-footprint) ---------------
@@ -11795,7 +11797,7 @@ test "segment42: a typed receiver in a trait signature is a loud boundary" {
         error.TraitSigSelfTyped);
 }
 
-test "segment42: expansion is deterministic and version is v22" {
+test "segment42: expansion is deterministic and version is v23" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const src =
@@ -11803,7 +11805,7 @@ test "segment42: expansion is deterministic and version is v22" {
         "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
         "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v23", expander_version);
 }
 
 test "scope exits: ownership and moves start fresh in each function" {
@@ -11862,4 +11864,16 @@ test "scope exits: a declared scalar result is not an owned value at another raw
         "@main(flag: i32) -> i32:\nL_ENTRY:\n    br flag -> L_HIT, L_END\n" ++
         "L_HIT:\n    n = call @size()\n    jmp L_END\nL_END:\n    return 0\n");
     try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, text, "!n\n"));
+}
+
+test "density: typed terminal atom is identical to explicit return" {
+    var arena=std.heap.ArenaAllocator.init(std.testing.allocator); defer arena.deinit();
+    const a=arena.allocator();
+    try std.testing.expectEqualStrings(try expandForTest(a,"@f(n: i32) -> i32:\nL_ENTRY:\n    return n\n"),try expandForTest(a,"@f(n: i32) -> i32:\nL_ENTRY:\n    n\n"));
+    try std.testing.expectEqualStrings(try expandForTest(a,"@main() -> i32:\n    return 3\n"),try expandForTest(a,"@main() -> i32:\n    3\n"));
+    var d=Diag{};
+    try std.testing.expectError(error.DensityTailNotFinal,expandSource(a,"@main() -> i32:\n    3\n    return 5\n",&d));
+    try std.testing.expectEqual(@as(usize,2),d.line_no);
+    try std.testing.expectError(error.DensityTailUnknown,expandSource(a,"@main() -> i32:\n    absent\n",&d));
+    try std.testing.expectError(error.DensityTailUnit,expandSource(a,"@main() -> void:\n    7\n",&d));
 }
