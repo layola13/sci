@@ -1,4 +1,5 @@
 const std = @import("std");
+const handleFromU64 = @import("sa_tls_shaped.zig").handleFromU64;
 const sa_std_tls_shaped_negotiated_json = @import("sa_tls_shaped.zig").sa_std_tls_shaped_negotiated_json;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("sa_tls_shaped.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_IO = @import("sa_tls_shaped.zig").SA_STD_ERR_IO;
@@ -29,6 +30,31 @@ test "supported reports the dlopen result and validates the slot" {
     try testing.expectEqual(@as(i32, SA_STD_OK), sa_std_tls_shaped_supported(&flag));
     try testing.expect(flag == 0 or flag == 1);
     try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_shaped_supported(null));
+}
+
+test "misaligned handle (e.g. 10) returns INVALID_ARGUMENT instead of panicking" {
+    // Regression (build3, 5 shaped crashes): error code 10 mistaken for a
+    // handle reached @alignCast in handleFromU64 and panicked
+    // ("incorrect alignment"). 10 is not @alignOf(ShapedHandle)-aligned,
+    // so the guard must reject it before any dereference.
+    try testing.expect(handleFromU64(0) == null);
+    try testing.expect(handleFromU64(1) == null);
+    try testing.expect(handleFromU64(10) == null);
+    var buf: [4]u8 = undefined;
+    var n: u64 = 0;
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_shaped_read(10, &buf, buf.len, &n));
+    try testing.expectEqual(@as(u64, 0), n);
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_shaped_write(10, "x".ptr, 1, &n));
+    try testing.expectEqual(@as(u64, 0), n);
+    var out: u64 = 0;
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_shaped_negotiated_json(10, &out));
+    try testing.expectEqual(@as(u64, 0), out);
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_shaped_session_blob(10, &out));
+    try testing.expectEqual(@as(u64, 0), out);
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_shaped_peer_cert_chain_json(10, &out));
+    try testing.expectEqual(@as(u64, 0), out);
+    // close treats a null handle as idempotent success, same as handle 0.
+    try testing.expectEqual(@as(i32, SA_STD_OK), sa_std_tls_shaped_close(10));
 }
 
 test "profile validation rejects bad documents before any dial" {

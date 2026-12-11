@@ -69,10 +69,16 @@ const WsError = error{
     OutOfMemory,
 };
 
-fn handleFromU64(handle: u64) *WsClientHandle {
+fn handleFromU64(handle: u64) ?*WsClientHandle {
     // Heap pointers from page_allocator are 16-byte aligned; alignCast keeps
     // this sound on targets (aarch64) where @ptrFromInt is stricter.
     // wasm32-wasi: usize is 32-bit, handle is u64 ABI (zero-extended pointer).
+    // A non-zero, misaligned value cannot be a live handle (e.g. a small
+    // error code such as 10 mistaken for a handle); return null instead of
+    // letting @alignCast below panic with "incorrect alignment". Callers map
+    // null to SA_STD_ERR_INVALID_ARGUMENT (close keeps 0 -> OK).
+    if (handle == 0) return null;
+    if (handle % @alignOf(WsClientHandle) != 0) return null;
     const p: *WsClientHandle = @ptrFromInt(@as(usize, @intCast(handle)));
     return @alignCast(p);
 }
@@ -385,7 +391,7 @@ pub export fn sa_std_ws_client_add_ca_file(path_ptr: ?[*]const u8, path_len: u64
 
 fn sendImpl(handle: u64, opcode: u8, buf: ?[*]const u8, len: u64) i32 {
     if (handle == 0) return SA_STD_ERR_INVALID_ARGUMENT;
-    const h = handleFromU64(handle);
+    const h = handleFromU64(handle) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const payload: []const u8 = if (len == 0) "" else (buf orelse return SA_STD_ERR_INVALID_ARGUMENT)[0..@as(usize, @intCast(len))];
     // Control payloads are capped at 125 bytes by the frame format.
     if (opcode >= 0x8 and payload.len > 125) return SA_STD_ERR_INVALID_ARGUMENT;
@@ -468,7 +474,7 @@ pub export fn sa_std_ws_client_recv(handle: u64, out_opcode: ?*u32, out_buf_hand
     opcode_slot.* = 0;
     buf_slot.* = 0;
     if (handle == 0) return SA_STD_ERR_INVALID_ARGUMENT;
-    const h = handleFromU64(handle);
+    const h = handleFromU64(handle) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     recvImpl(h, opcode_slot, buf_slot) catch |err| {
         return switch (err) {
             WsError.OutOfMemory => SA_STD_ERR_NO_MEMORY,
@@ -480,7 +486,7 @@ pub export fn sa_std_ws_client_recv(handle: u64, out_opcode: ?*u32, out_buf_hand
 
 pub export fn sa_std_ws_client_close(handle: u64, code: u16, reason_ptr: ?[*]const u8, reason_len: u64) i32 {
     if (handle == 0) return SA_STD_OK;
-    const h = handleFromU64(handle);
+    const h = handleFromU64(handle) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     // close() consumes the handle on every path below.
     if (reason_len > 123) {
         freeHandle(h);
@@ -616,6 +622,20 @@ test "send/recv/close contract on the invalid (0) handle" {
     // ping payload over 125 bytes is a protocol violation at the API boundary
     var big: [126]u8 = undefined;
     try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_ws_client_ping(0, &big, big.len));
+}
+
+test "misaligned handle (e.g. 10) returns INVALID_ARGUMENT instead of panicking" {
+    // Regression: a small integer such as error code 10 used to reach
+    // @alignCast inside handleFromU64 and panic ("incorrect alignment").
+    // 10 is not @alignOf(WsClientHandle)-aligned, so it must be rejected.
+    try testing.expect(handleFromU64(0) == null);
+    try testing.expect(handleFromU64(1) == null);
+    try testing.expect(handleFromU64(10) == null);
+    var opcode: u32 = 0;
+    var msg: u64 = 0;
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_ws_client_send_text(10, "x".ptr, 1));
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_ws_client_recv(10, &opcode, &msg));
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_ws_client_close(10, 1000, null, 0));
 }
 
 test "status json + buffer trio round-trips" {

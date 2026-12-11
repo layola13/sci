@@ -190,6 +190,12 @@ pub fn freeHandle(h: *ShapedHandle) void {
 
 pub fn handleFromU64(handle: u64) ?*ShapedHandle {
     if (handle == 0) return null;
+    // A non-zero, misaligned value cannot be a live handle: heap pointers
+    // from page_allocator are 16-byte aligned, and ShapedHandle requires
+    // @alignOf(ShapedHandle). A small integer (e.g. an error code such as
+    // 10 mistaken for a handle) must return null here instead of letting
+    // @alignCast below panic with "incorrect alignment".
+    if (handle % @alignOf(ShapedHandle) != 0) return null;
     const p: *ShapedHandle = @ptrFromInt(@as(usize, @intCast(handle)));
     return @alignCast(p);
 }

@@ -280,10 +280,16 @@ pub export fn sa_std_tls_client_add_ca_file(path_ptr: ?[*]const u8, path_len: u6
     return SA_STD_OK;
 }
 
-fn handleFromU64(handle: u64) *TlsClientHandle {
+fn handleFromU64(handle: u64) ?*TlsClientHandle {
     // Heap pointers from page_allocator are 16-byte aligned; alignCast keeps
     // this sound on targets (aarch64) where @ptrFromInt is stricter.
     // wasm32-wasi: usize is 32-bit, handle is u64 ABI (zero-extended pointer).
+    // A non-zero, misaligned value cannot be a live handle (e.g. a small
+    // error code such as 10 mistaken for a handle); return null instead of
+    // letting @alignCast below panic with "incorrect alignment". Callers map
+    // null to SA_STD_ERR_INVALID_ARGUMENT (close keeps 0 -> OK).
+    if (handle == 0) return null;
+    if (handle % @alignOf(TlsClientHandle) != 0) return null;
     const p: *TlsClientHandle = @ptrFromInt(@as(usize, @intCast(handle)));
     return @alignCast(p);
 }
@@ -293,7 +299,7 @@ pub export fn sa_std_tls_client_read(handle: u64, out: ?[*]u8, cap: u64, out_rea
     slot.* = 0;
     if (handle == 0) return SA_STD_ERR_INVALID_ARGUMENT;
     const buf = out orelse return SA_STD_ERR_INVALID_ARGUMENT;
-    const h = handleFromU64(handle);
+    const h = handleFromU64(handle) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const cap_len: usize = @min(cap, @as(u64, @intCast(std.math.maxInt(c_int))));
     if (cap_len == 0) return SA_STD_OK;
     // NOTE(Zig 0.17): single-shot read (not fill-or-EOF) to preserve the old
@@ -329,7 +335,7 @@ pub export fn sa_std_tls_client_write(handle: u64, buf: ?[*]const u8, len: u64, 
     slot.* = 0;
     if (handle == 0) return SA_STD_ERR_INVALID_ARGUMENT;
     const src = buf orelse return SA_STD_ERR_INVALID_ARGUMENT;
-    const h = handleFromU64(handle);
+    const h = handleFromU64(handle) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const chunk = src[0..@min(len, @as(u64, @intCast(std.math.maxInt(c_int))))];
     // NOTE(Zig 0.17): encrypted bytes land in the stream writer's buffer, so
     // both layers must flush (writer flush, then socket flush).
@@ -348,7 +354,7 @@ pub export fn sa_std_tls_client_write(handle: u64, buf: ?[*]const u8, len: u64, 
 
 pub export fn sa_std_tls_client_close(handle: u64) i32 {
     if (handle == 0) return SA_STD_OK;
-    const h = handleFromU64(handle);
+    const h = handleFromU64(handle) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     // Best-effort close_notify so the peer sees a clean shutdown; the peer
     // may already be gone, hence catch {}.
     h.client.end() catch {};
@@ -588,6 +594,22 @@ test "read/write/close contract on the invalid (0) handle" {
     try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_read(0, null, 4, &n));
     try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_read(0, &buf, 4, null));
     try testing.expectEqual(@as(i32, SA_STD_OK), sa_std_tls_client_close(0));
+}
+
+test "misaligned handle (e.g. 10) returns INVALID_ARGUMENT instead of panicking" {
+    // Regression: a small integer such as error code 10 used to reach
+    // @alignCast inside handleFromU64 and panic ("incorrect alignment").
+    // 10 is not @alignOf(TlsClientHandle)-aligned, so it must be rejected.
+    try testing.expect(handleFromU64(0) == null);
+    try testing.expect(handleFromU64(1) == null);
+    try testing.expect(handleFromU64(10) == null);
+    var buf: [4]u8 = undefined;
+    var n: u64 = 0;
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_read(10, &buf, buf.len, &n));
+    try testing.expectEqual(@as(u64, 0), n);
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_write(10, "x".ptr, 1, &n));
+    try testing.expectEqual(@as(u64, 0), n);
+    try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_close(10));
 }
 
 test "add_ca_file rejects bad paths" {
