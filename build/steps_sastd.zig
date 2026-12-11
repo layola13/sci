@@ -5,6 +5,32 @@ const addHostThreadShimToModule = @import("llvm.zig").addHostThreadShimToModule;
 const addTaskCtxToModule = @import("llvm.zig").addTaskCtxToModule;
 const addB64SwizzleToModule = @import("llvm.zig").addB64SwizzleToModule;
 
+/// ISA ceiling for the shipped sa_std archive (muse 48197).
+///
+/// The archive is linked into every user program, and sa_std only
+/// assumes x86-64-v3 (AVX2). Building it for the build host's native
+/// CPU (the standardTargetOptions default) bakes EVEX/AVX-512 into
+/// libsa_std.a on an AVX512 host (measured zmm=2425), and every
+/// program linking it then SIGILLs on a v3-only machine. Pin any
+/// x86_64 archive target -- native or cross, whatever -Dcpu said --
+/// to x86_64_v3, mirroring the zigcc (47937) and LLVM shim (48081)
+/// caps. Non-x86_64 targets are returned unchanged. The sync path
+/// still derives from the original target, so the archive lands in
+/// the same artifacts/sa_std location as before.
+fn cappedSaStdTarget(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.ResolvedTarget {
+    if (target.result.cpu.arch != .x86_64) return target;
+    // Start from the original query, not fromTarget: a native query
+    // must stay native (arch/os unset) or zig stops searching the
+    // host paths for the ICU system libraries the archive links.
+    // Only the CPU model and feature sets are overridden -- the same
+    // shape as a manual -Dcpu=x86_64_v3 build.
+    var query = target.query;
+    query.cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 };
+    query.cpu_features_add = .empty;
+    query.cpu_features_sub = .empty;
+    return b.resolveTargetQuery(query);
+}
+
 /// build.zig lines 135-220.
 pub fn buildSaStd(ctx: *BuildCtx) void {
     const b = ctx.b;
@@ -14,6 +40,33 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
     const sa_net_primitives_module = ctx.sa_net_primitives_module;
     const sa_ws_stream_module = ctx.sa_ws_stream_module;
     const sa_std_root = ctx.sa_std_root;
+    const archive_target = cappedSaStdTarget(b, target);
+    // The shared import modules were created for the (possibly native)
+    // build target; the archive must compile its copies of sio / net
+    // primitives / ws stream under the same ISA ceiling, so it gets
+    // its own module instances rooted at the capped target. When the
+    // target is not x86_64 the cap is a no-op and the shared modules
+    // are reused as before.
+    const capped = target.result.cpu.arch == .x86_64;
+    const archive_sio_module = if (capped) b.createModule(.{
+        .root_source_file = b.path("src/sa_io.zig"),
+        .target = archive_target,
+        .optimize = optimize,
+    }) else sio_module;
+    const archive_net_module = if (capped) b.createModule(.{
+        .root_source_file = b.path("src/runtime/sa_net_primitives.zig"),
+        .target = archive_target,
+        .optimize = optimize,
+    }) else sa_net_primitives_module;
+    const archive_ws_module = if (capped) blk: {
+        const m = b.createModule(.{
+            .root_source_file = b.path("src/runtime/sa_ws_stream.zig"),
+            .target = archive_target,
+            .optimize = optimize,
+        });
+        m.addImport("sa_net_primitives", archive_net_module);
+        break :blk m;
+    } else sa_ws_stream_module;
 
     // wasm32-wasi baseline has no atomics. The archive's forced export set
     // retains host-thread code whose Zig std.Thread.join emits
@@ -25,7 +78,7 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
     const lib_optimize: std.builtin.OptimizeMode = if (target.result.os.tag == .wasi) .ReleaseFast else optimize;
     const sa_std_static_module = b.createModule(.{
         .root_source_file = b.path(sa_std_root),
-        .target = target,
+        .target = archive_target,
         .optimize = lib_optimize,
         .link_libc = true,
         // The wasm sa_std archive is a single 8009-function object; ~4.4 MB
@@ -36,9 +89,9 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
         // Native archives keep debug info for debugger-friendly dev builds.
         .strip = if (target.result.os.tag == .wasi) true else null,
     });
-    sa_std_static_module.addImport("sio", sio_module);
-    sa_std_static_module.addImport("sa_net_primitives", sa_net_primitives_module);
-    sa_std_static_module.addImport("sa_ws_stream", sa_ws_stream_module);
+    sa_std_static_module.addImport("sio", archive_sio_module);
+    sa_std_static_module.addImport("sa_net_primitives", archive_net_module);
+    sa_std_static_module.addImport("sa_ws_stream", archive_ws_module);
     addHostThreadShimToModule(b, sa_std_static_module, target.result.os.tag);
     addB64SwizzleToModule(b, sa_std_static_module);
     addTaskCtxToModule(b, sa_std_static_module, target.result);
@@ -68,13 +121,13 @@ pub fn buildSaStd(ctx: *BuildCtx) void {
 
     const sa_std_shared_module = b.createModule(.{
         .root_source_file = b.path(sa_std_root),
-        .target = target,
+        .target = archive_target,
         .optimize = optimize,
         .link_libc = true,
     });
-    sa_std_shared_module.addImport("sio", sio_module);
-    sa_std_shared_module.addImport("sa_net_primitives", sa_net_primitives_module);
-    sa_std_shared_module.addImport("sa_ws_stream", sa_ws_stream_module);
+    sa_std_shared_module.addImport("sio", archive_sio_module);
+    sa_std_shared_module.addImport("sa_net_primitives", archive_net_module);
+    sa_std_shared_module.addImport("sa_ws_stream", archive_ws_module);
     addHostThreadShimToModule(b, sa_std_shared_module, target.result.os.tag);
     addB64SwizzleToModule(b, sa_std_shared_module);
     addTaskCtxToModule(b, sa_std_shared_module, target.result);
