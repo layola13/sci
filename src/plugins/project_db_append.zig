@@ -22,7 +22,7 @@ pub const Request = extern struct {
     frame_len: usize,
 };
 pub const Response = extern struct { state: u32, rows: u64, epoch: u64 };
-pub const State = enum(u32) { not_published = 0, confirmed = 1, uncertain = 2, stale = 3, unsupported = 4, busy = 5 };
+pub const State = enum(u32) { not_published = 0, confirmed = 1, uncertain = 2, stale = 3, unsupported = 4, busy = 5, constraint = 6 };
 pub const Names = [9][]const u8;
 pub fn names(a: std.mem.Allocator, table: []const u8, epoch: u64) !Names {
     if (table.len == 0 or table.len > 128 or !(std.ascii.isAlphabetic(table[0]) or table[0] == '_')) return error.BadInput;
@@ -71,6 +71,10 @@ const Header = struct { magic: []const u8, version: u32, table_name: []const u8,
 const Column = struct { name: []const u8, stride: u32, ty: []const u8, logical_type: u32 = 0, logical_scale: u32 = 0, nullable: bool = false };
 const Entry = struct { path: []const u8, sha256: []const u8, bytes: u64, block_size: u64 = 0, block_sha256: []const []const u8 = &.{} };
 const Segment = struct { id: u64, rows: u64, files: []const Entry };
+const Index = struct { name: []const u8, kind: []const u8, column_index: u64, column_index2: ?u64 = null, store_name: ?[]const u8 = null, unique: bool, path: []const u8, sha256: []const u8, bytes: u64, block_size: u64 = 0, block_sha256: []const []const u8 = &.{} };
+pub const UniqueRequest = extern struct { base: Request, name_ptr: [*]const u8, name_len: usize };
+pub const KeyGate = struct { column: []const u8, context: *const anyopaque, authorize: *const fn (*const anyopaque, std.mem.Allocator, []const u8) anyerror!bool };
+const KeyTrace = struct { offset: usize, a: std.mem.Allocator, wal: std.ArrayList(u64) = .empty };
 const Meta = struct {
     magic: []const u8,
     version: u32,
@@ -85,13 +89,13 @@ const Meta = struct {
     next_segment_id: u64,
     columns: []const Column,
     segments: []const Segment,
-    indexes: []const std.json.Value = &.{},
+    indexes: []const Index = &.{},
     dicts: []const std.json.Value = &.{},
     blobs: []const std.json.Value = &.{},
 };
 const Tip = struct { epoch: u64, rows: u64 };
-fn schemaWidth(v: Meta) !usize {
-    if (v.locked or v.indexes.len != 0 or v.dicts.len != 0 or v.blobs.len != 0 or v.columns.len == 0 or v.columns.len > 8 or
+fn schemaWidth(v: Meta, unique: bool) !usize {
+    if (v.locked or v.indexes.len != @intFromBool(unique) or v.dicts.len != 0 or v.blobs.len != 0 or v.columns.len == 0 or v.columns.len > 8 or
         v.segments.len > 4096 or v.row_bytes == 0 or v.row_bytes > 64 or v.row_count > v.max_rows) return error.Unsupported;
     var width: usize = 0;
     var rows: u64 = 0;
@@ -111,7 +115,7 @@ fn schemaWidth(v: Meta) !usize {
 }
 /// The broker accepts only native v1 complete INSERT records. It does not
 /// implement recovery, skip stale frames, or silently accept a new record type.
-fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, one: bool) !Tip {
+fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, one: bool, keys: ?*KeyTrace) !Tip {
     var pos: usize = 0;
     var tip = start;
     var id: ?u64 = null;
@@ -131,6 +135,10 @@ fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, one: b
             },
             2 => {
                 if (id == null or n != width + 10 or p[1] != 1 or std.mem.readInt(u64, p[2..10], .little) != tip.rows or tip.rows >= max_rows) return error.Unsupported;
+                if (keys) |k| {
+                    if (k.offset > width or 8 > width - k.offset) return error.Unsupported;
+                    try k.wal.append(k.a, std.mem.readInt(u64, p[10 + k.offset ..][0..8], .little));
+                }
                 tip.rows += 1;
                 staged += 1;
             },
@@ -173,7 +181,98 @@ fn advance(root: Root, a: std.mem.Allocator, parent: i32, name: []const u8) !i32
     if (!(try root.stillSameLeaf(a, name, fd))) return error.SourceChanged;
     return fd;
 }
-pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request) !State {
+fn keyOffset(v: Meta, name: []const u8) !usize {
+    const ix = v.indexes[0];
+    if (!ix.unique or !std.mem.eql(u8, ix.kind, "u64") or ix.column_index2 != null or ix.store_name != null or ix.column_index >= v.columns.len)
+        return error.Unsupported;
+    const target: usize = @intCast(ix.column_index);
+    const c = v.columns[target];
+    if (!std.ascii.eqlIgnoreCase(c.name, name) or c.stride != 8 or !std.mem.eql(u8, c.ty, "u64")) return error.Unsupported;
+    for (v.columns, 0..) |other, i| if (i != target and std.ascii.eqlIgnoreCase(other.name, name)) return error.Unsupported;
+    var off: usize = 0;
+    for (v.columns[0..target]) |prior| off += prior.stride;
+    return off;
+}
+
+/// Never treat an index or metadata string as a resource grant. Construct
+/// current-version index and segment/column leaves, check both read policies,
+/// and verify exact full contents against the selected immutable generation.
+fn verifiedKeyObject(root: Root, a: std.mem.Allocator, g: KeyGate, leaf: []const u8, n: u64, hash: []const u8) ![]u8 {
+    if (!try g.authorize(g.context, a, leaf)) return error.PolicyDenied;
+    if (n > 1024 * 1024 or hash.len != 64) return error.Unsupported;
+    const fd = try root.openDbRegular(a, leaf, .read);
+    defer _ = linux.close(fd);
+    const bytes = try readHeld(a, fd, @intCast(n));
+    errdefer a.free(bytes);
+    if (bytes.len != n or !std.mem.eql(u8, &std.fmt.bytesToHex(digest(bytes), .lower), hash) or !(try root.stillSameLeaf(a, leaf, fd))) return error.Unsupported;
+    return bytes;
+}
+
+fn canonicalKeyColumn(a: std.mem.Allocator, v: Meta, s: Segment, col: usize, stored: []const u8) ![]u8 {
+    const base = try std.fmt.allocPrint(a, "{s}.col{d}.{d}.dat", .{ v.table_name, col, s.id });
+    if (std.mem.eql(u8, stored, base)) return base;
+    defer a.free(base);
+    if (!std.mem.startsWith(u8, stored, base) or stored.len < base.len + 3 or !std.mem.eql(u8, stored[base.len..][0..2], ".e")) return error.Unsupported;
+    const ep = std.fmt.parseUnsigned(u64, stored[base.len + 2 ..], 10) catch return error.Unsupported;
+    if (ep > v.epoch) return error.Unsupported;
+    const named = try std.fmt.allocPrint(a, "{s}.e{d}", .{ base, ep });
+    errdefer a.free(named);
+    if (!std.mem.eql(u8, stored, named)) return error.Unsupported;
+    return named;
+}
+
+fn validateDeclaredKey(root: Root, a: std.mem.Allocator, v: Meta, g: KeyGate, all: []const u64) !bool {
+    if (all.len == 0 or v.row_count > 65536 or all.len > 65536 - v.row_count) return error.Unsupported;
+    const ix = v.indexes[0];
+    const col: usize = @intCast(ix.column_index);
+    const expected = try std.fmt.allocPrint(a, "{s}.idx.u64.{d}.{d}.dat", .{ v.table_name, col, v.epoch });
+    defer a.free(expected);
+    if (!std.mem.eql(u8, ix.path, expected) or ix.bytes != 16 * v.row_count) return error.Unsupported;
+    const records = try verifiedKeyObject(root, a, g, expected, ix.bytes, ix.sha256);
+    defer a.free(records);
+    const count: usize = @intCast(v.row_count);
+    const physical = try a.alloc(u64, count);
+    defer a.free(physical);
+    var n: usize = 0;
+    for (v.segments) |seg| {
+        if (seg.rows == 0 or seg.rows > count - n or seg.files.len != v.columns.len) return error.Unsupported;
+        const f = seg.files[col];
+        if (f.bytes != seg.rows * 8) return error.Unsupported;
+        const leaf = try canonicalKeyColumn(a, v, seg, col, f.path);
+        defer a.free(leaf);
+        const data = try verifiedKeyObject(root, a, g, leaf, f.bytes, f.sha256);
+        defer a.free(data);
+        for (0..@intCast(seg.rows)) |i| {
+            physical[n] = std.mem.readInt(u64, data[i * 8 ..][0..8], .little);
+            n += 1;
+        }
+    }
+    if (n != count) return error.Unsupported;
+    const visited = try a.alloc(bool, count);
+    defer a.free(visited);
+    @memset(visited, false);
+    var seen = std.AutoHashMap(u64, void).init(a);
+    defer seen.deinit();
+    try seen.ensureTotalCapacity(@intCast(count + all.len));
+    var prev: ?u64 = null;
+    for (0..count) |i| {
+        const k = std.mem.readInt(u64, records[16 * i ..][0..8], .little);
+        const row = std.mem.readInt(u64, records[16 * i + 8 ..][0..8], .little);
+        if (row >= count or visited[@intCast(row)] or physical[@intCast(row)] != k or (prev != null and k <= prev.?)) return error.Unsupported;
+        visited[@intCast(row)] = true;
+        prev = k;
+        try seen.putNoClobber(k, {});
+    }
+    // Already committed records in this prefix are part of the current
+    // uniqueness set, even though the native index only covers the base.
+    for (all[0 .. all.len - 1]) |k| {
+        if (seen.contains(k)) return error.Unsupported;
+        try seen.putNoClobber(k, {});
+    }
+    return !seen.contains(all[all.len - 1]);
+}
+
+pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request, key: ?KeyGate) !State {
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
     const pin = root.fd orelse return error.PolicyDenied;
     if (req.wal_present > 1 or req.frame_len < 80 or req.frame_len > 160 or req.wal_len > 1024 * 1024 or
@@ -207,7 +306,14 @@ pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request
     if (!std.mem.eql(u8, h.magic, "sa-db-table-manifest") or !std.mem.eql(u8, v.magic, "sa-db-table-meta") or h.version != 1 or v.version != 1 or
         !std.mem.eql(u8, h.table_name, table) or !std.mem.eql(u8, v.table_name, table) or h.epoch != req.disk_epoch or v.epoch != req.disk_epoch or
         !std.mem.eql(u8, h.meta_path, paths[1]) or h.meta_bytes != meta.len or !std.mem.eql(u8, h.meta_sha256, &std.fmt.bytesToHex(req.meta_sha, .lower))) return .unsupported;
-    const width = schemaWidth(v) catch return .unsupported;
+    const width = schemaWidth(v, key != null) catch return .unsupported;
+    var trace: KeyTrace = .{ .offset = 0, .a = a };
+    defer trace.wal.deinit(a);
+    if (key) |gate| {
+        if (v.row_count >= 65536) return .unsupported;
+        trace.offset = keyOffset(v, gate.column) catch return .unsupported;
+    }
+    const capture: ?*KeyTrace = if (key != null) &trace else null;
     const wal: ?i32 = root.openDbRegular(a, paths[7], .append) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,
@@ -219,11 +325,20 @@ pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request
     const prefix = if (wal) |fd| try readHeld(a, fd, 1024 * 1024) else try a.alloc(u8, 0);
     defer a.free(prefix);
     if (prefix.len != req.wal_len or !same(prefix, req.wal_sha)) return .stale;
-    const tip = checkFrames(prefix, .{ .epoch = v.epoch, .rows = v.row_count }, width, v.max_rows, false) catch return .unsupported;
+    const tip = checkFrames(prefix, .{ .epoch = v.epoch, .rows = v.row_count }, width, v.max_rows, false, capture) catch return .unsupported;
     if (tip.rows != req.before_rows or tip.epoch != req.before_epoch) return .stale;
-    _ = checkFrames(proposed, tip, width, v.max_rows, true) catch return .unsupported;
+    _ = checkFrames(proposed, tip, width, v.max_rows, true, capture) catch return .unsupported;
     if (!(try root.stillSameLeaf(a, paths[0], mf)) or !(try root.stillSameLeaf(a, paths[1], df)) or !(try root.stillSameLeaf(a, paths[6], lockfd))) return .stale;
     if (wal) |fd| if (!(try root.stillSameLeaf(a, paths[7], fd))) return .stale;
+    if (key) |gate| {
+        if (tip.rows >= 65536) return .unsupported;
+        const unique = validateDeclaredKey(root, a, v, gate, trace.wal.items) catch |err| return switch (err) {
+            error.PolicyDenied => error.PolicyDenied,
+            error.OutOfMemory => error.OutOfMemory,
+            else => .unsupported,
+        };
+        if (!unique) return .constraint;
+    }
     const parent: i32 = while (true) {
         const rc = linux.openat(pin, ".", .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
         switch (linux.errno(rc)) {

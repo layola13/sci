@@ -155,3 +155,28 @@ full valid WAL. The real installed CLI also read before and after a checkpoint
 without changing project files; older hosts refused current, not just a
 checkpointed miss. General recovery, writer exclusion outside the cooperative
 protocol, other operating systems and arbitrary SQL are not claimed.
+
+## Declared order key (optional operation 12)
+
+This is a distinct append request, not an implicit uniqueness promise from
+normal operation 10. It requires one specified, actually declared UNIQUE u64
+field, an unambiguous matching column, and no other constraint/index shapes.
+Under the same exclusive election as operation 10, verify the canonical
+current-version persisted index and every segment's key column against their
+digests and sizes. A strictly sorted index entry must point to the same actual
+key at a distinct in-range physical row; all base rows are accounted for.
+Include every already committed row in the bounded contiguous WAL prefix in
+the uniqueness set. Only then decide the new key. Both independent read grants
+are required for each derived index and key-column leaf; absence does not mean
+empty. Refuse unsupported states, including oversized (>65,536 including the
+proposal), and verify standard WAL durability before any successful receipt.
+
+A confirmed duplicate is not published (state 6, no count or epoch) and does
+not advance the notification. An authorized writer racing on a stale proposal
+can instead get a busy/stale refusal. Older hosts never silently accept an
+unconstrained append in place of this operation. The installed companion test
+`verification/check_managed_unique_order_cli.py` verified both WAL and
+checkpointed conflicts, unchanged files on refusal, an ordinary same-ID race
+with exactly one confirmation, and explicit refusal on an older host. No raw
+descriptor, native-child isolation, arbitrary SQL/index support or hardware
+power-loss conclusion follows.

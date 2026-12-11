@@ -285,6 +285,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.project_create_table) => BrokerOp.project_create_table,
         @intFromEnum(BrokerOp.project_append_row) => BrokerOp.project_append_row,
         @intFromEnum(BrokerOp.project_table_snapshot) => BrokerOp.project_table_snapshot,
+        @intFromEnum(BrokerOp.project_unique_row) => BrokerOp.project_unique_row,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -298,7 +299,8 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .project_read_leaf => runtimeBrokerProjectReadLeaf(broker, req, resp),
         .project_publish_interface => runtimeBrokerProjectPublish(broker, req, resp),
         .project_create_table => runtimeBrokerProjectCreateTable(broker, req, resp),
-        .project_append_row => runtimeBrokerProjectAppendRow(broker, req, resp),
+        .project_append_row => runtimeBrokerProjectAppendRow(broker, req, resp, false),
+        .project_unique_row => runtimeBrokerProjectAppendRow(broker, req, resp, true),
         .project_table_snapshot => runtimeBrokerTableSnapshot(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
@@ -372,12 +374,20 @@ fn runtimeBrokerProjectCreateTable(broker: *const RuntimeBroker, req: ?*const an
     return if (result == .confirmed) .ok else .failed;
 }
 
-fn runtimeBrokerProjectAppendRow(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
+fn authorizeIndexLeaf(raw:*const anyopaque,a:std.mem.Allocator,name:[]const u8) anyerror!bool {
+    const broker:*const RuntimeBroker=@ptrCast(@alignCast(raw));
+    const root=broker.authorization.effectiveProjectRoot();
+    const label=try std.fs.path.join(a,&.{root,name});defer a.free(label);
+    return try broker.authorization.allowsRead(a,label) and try broker.policy.allowsFs(a,root,.read,label);
+}
+fn runtimeBrokerProjectAppendRow(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque, unique:bool) BrokerStatus {
     const db = @import("project_db_append.zig");
     const out: *db.Response = @ptrCast(@alignCast(resp orelse return .invalid_request));
     out.* = .{ .state = 0, .rows = 0, .epoch = 0 };
-    const input: *const db.Request = @ptrCast(@alignCast(req orelse return .invalid_request));
-    var request = input.*;
+    const raw=req orelse return .invalid_request;
+    // Snapshot the entire selected ABI record before interpreting any pointers.
+    const key_req:?db.UniqueRequest=if(unique)@as(*const db.UniqueRequest,@ptrCast(@alignCast(raw))).* else null;
+    var request=if(key_req)|k| k.base else @as(*const db.Request,@ptrCast(@alignCast(raw))).*;
     if (request.table_len == 0 or request.table_len > 128 or request.frame_len < 80 or request.frame_len > 160) return .invalid_request;
     if (broker.authorization.project_root_object.fd == null) return .denied;
     const root = broker.authorization.effectiveProjectRoot();
@@ -388,6 +398,13 @@ fn runtimeBrokerProjectAppendRow(broker: *const RuntimeBroker, req: ?*const anyo
     // authorized and validated below are the very same bytes we publish.
     const name = a.dupe(u8, request.table_ptr[0..request.table_len]) catch return .failed;
     const frame = a.dupe(u8, request.frame_ptr[0..request.frame_len]) catch return .failed;
+    const key:?db.KeyGate=if(key_req)|k| blk:{
+        if(k.name_len==0 or k.name_len>128)return .invalid_request;
+        const requested=a.dupe(u8,k.name_ptr[0..k.name_len]) catch return .failed;
+        if(!(std.ascii.isAlphabetic(requested[0]) or requested[0]=='_'))return .invalid_request;
+        for(requested[1..])|c|if(!(std.ascii.isAlphanumeric(c) or c=='_'))return .invalid_request;
+        break :blk .{.column=requested,.context=broker,.authorize=authorizeIndexLeaf};
+    }else null;
     request.table_ptr = name.ptr;
     request.frame_ptr = frame.ptr;
     const paths = db.names(a, name, request.disk_epoch) catch return .invalid_request;
@@ -402,7 +419,7 @@ fn runtimeBrokerProjectAppendRow(broker: *const RuntimeBroker, req: ?*const anyo
         }
         if (i >= 7 and !(broker.policy.allowsFs(a, root, .create, label) catch return .failed)) return .denied;
     }
-    const state = db.apply(broker.authorization.project_root_object, a, paths, &request) catch |err| return switch (err) {
+    const state = db.apply(broker.authorization.project_root_object, a, paths, &request, key) catch |err| return switch (err) {
         error.PolicyDenied => .denied, error.FileNotFound => .not_found, else => .failed,
     };
     out.state = @intFromEnum(state);
