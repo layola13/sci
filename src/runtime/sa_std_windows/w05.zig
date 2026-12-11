@@ -41,6 +41,7 @@ const registerDirEntriesLocked = @import("w03.zig").registerDirEntriesLocked;
 const registerDirEntryLocked = @import("w03.zig").registerDirEntryLocked;
 const registerFile = @import("w03.zig").registerFile;
 const registerMetadata = @import("w03.zig").registerMetadata;
+const policy_bootstrap = @import("../policy_bootstrap.zig");
 const sa_deno_chdir = @import("w04.zig").sa_deno_chdir;
 const sa_deno_cwd = @import("w04.zig").sa_deno_cwd;
 const sa_deno_env_delete = @import("w04.zig").sa_deno_env_delete;
@@ -118,6 +119,8 @@ pub export fn sa_deno_date_now_iso() u64 {
 
 pub export fn sa_env_get(key_ptr: ?[*]const u8, key_len: u64) u64 {
     const key = envKeyBytes(key_ptr, key_len) catch return 0;
+    // Per-key env gate, mirroring the Linux sa_env_get.
+    if (!policy_bootstrap.policyAllows(.{ .env = key })) return 0;
     const owned = envGetOwned(key) catch return 0;
     return openOwnedByteBuffer(owned) catch return 0;
 }
@@ -198,6 +201,9 @@ pub export fn sa_env_argc() u64 {
 }
 
 pub export fn sa_env_vars_json() u64 {
+    // Whole-environment export cannot be confined by per-key grants;
+    // unconfined host authority only, mirroring the Linux gate.
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return 0;
     const json = envVarsJsonAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedByteBuffer(json) catch return 0;
 }

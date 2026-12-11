@@ -72,7 +72,8 @@ claim("host-only-deny-and-os-error-tested", "ambient-abi.py", "sa_fs_chroot")
 # An edit to these shared decisions or to a cited fixture invalidates the
 # frozen evidence stamp even if no public function was renamed or moved.
 EVIDENCE = [
-    "src/runtime/sa_policy.zig", "src/runtime/sa_std/hub.zig",
+    "src/runtime/sa_policy.zig",
+    "src/runtime/policy_bootstrap.zig", "src/runtime/sa_std/hub.zig",
     "src/runtime/sa_std/policy.zig", "src/runtime/sa_std/fs_read_scope.zig",
     "src/runtime/sa_std/core_misc.zig", "src/interp/installpolicyfromenv.zig", "src/emit_js/runtime_policy.zig",
     "tools/policy/content-scope.c", "tools/policy/ambient-abi.c", "tools/policy/ambient_cases.py",

@@ -22,6 +22,8 @@ const SA_STD_ERR_IO = @import("w01.zig").SA_STD_ERR_IO;
 const SA_STD_ERR_NET = @import("w01.zig").SA_STD_ERR_NET;
 const SA_STD_ERR_NOT_FOUND = @import("w01.zig").SA_STD_ERR_NOT_FOUND;
 const SA_STD_ERR_NO_MEMORY = @import("w01.zig").SA_STD_ERR_NO_MEMORY;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
+const policy_bootstrap = @import("../policy_bootstrap.zig");
 const SA_STD_ERR_TRUNCATED = @import("w01.zig").SA_STD_ERR_TRUNCATED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
@@ -515,12 +517,16 @@ pub export fn sa_deno_cwd() u64 {
 }
 
 pub export fn sa_deno_chdir(path_ptr: ?[*]const u8, path_len: u64) i32 {
+    // Process-global host state mutation: unconfined authority only,
+    // mirroring the Linux env mutators (w05 sa_env_* delegate here).
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     sio.changeCurDir(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_deno_env_set(key_ptr: ?[*]const u8, key_len: u64, value_ptr: ?[*]const u8, value_len: u64) i32 {
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const key = envKeyBytes(key_ptr, key_len) catch |err| return finishErr(err);
     const value = constBytes(value_ptr, value_len) catch |err| return finishErr(err);
     setEnvValue(key, value) catch |err| return finishErr(err);
@@ -528,6 +534,7 @@ pub export fn sa_deno_env_set(key_ptr: ?[*]const u8, key_len: u64, value_ptr: ?[
 }
 
 pub export fn sa_deno_env_delete(key_ptr: ?[*]const u8, key_len: u64) i32 {
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const key = envKeyBytes(key_ptr, key_len) catch |err| return finishErr(err);
     setEnvValue(key, "") catch |err| return finishErr(err);
     return finish(SA_STD_OK);

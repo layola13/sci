@@ -323,8 +323,7 @@ pub const sa_time_utc_now = @import("sa_std/time.zig").sa_time_utc_now; pub cons
 // With nothing set the process may start, but gated acquisitions deny.
 // SA_POLICY_REQUIRED also rejects startup. Trusted legacy tools must opt in
 // explicitly; mixed allow-all and scoped policy settings are rejected.
-
-pub var policy_audit_fd: ?std.posix.fd_t = null;
+// Implementation: policy_bootstrap.zig (shared with the Windows runtime).
 
 // ---------------------------------------------------------------------
 // DEF-R7: SIGPIPE policy (Jev ruling 2026-10-31:

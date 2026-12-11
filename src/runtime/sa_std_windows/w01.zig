@@ -160,6 +160,9 @@ pub const SA_STD_ERR_UNSUPPORTED: i32 = 8;
 
 pub const SA_STD_ERR_TRUNCATED: i32 = 9;
 
+// Runtime authorization denied (host policy gate); matches sa_std.h.
+pub const SA_STD_ERR_PERMISSION_DENIED: i32 = 10;
+
 pub const SA_STD_ERR_UNKNOWN: i32 = 127;
 
 /// Mirrors C sa_net_iov in sa_std.h.

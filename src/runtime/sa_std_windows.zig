@@ -24,6 +24,7 @@ pub const SA_STD_ERR_INVALID_HANDLE = @import("sa_std_windows/w01.zig").SA_STD_E
 pub const SA_STD_ERR_ACCESS = @import("sa_std_windows/w01.zig").SA_STD_ERR_ACCESS; pub const SA_STD_ERR_NO_MEMORY = @import("sa_std_windows/w01.zig").SA_STD_ERR_NO_MEMORY;
 pub const SA_STD_ERR_IO = @import("sa_std_windows/w01.zig").SA_STD_ERR_IO; pub const SA_STD_ERR_NET = @import("sa_std_windows/w01.zig").SA_STD_ERR_NET;
 pub const SA_STD_ERR_UNSUPPORTED = @import("sa_std_windows/w01.zig").SA_STD_ERR_UNSUPPORTED; pub const SA_STD_ERR_TRUNCATED = @import("sa_std_windows/w01.zig").SA_STD_ERR_TRUNCATED;
+pub const SA_STD_ERR_PERMISSION_DENIED = @import("sa_std_windows/w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 pub const SA_STD_ERR_UNKNOWN = @import("sa_std_windows/w01.zig").SA_STD_ERR_UNKNOWN; pub const sa_net_iov = @import("sa_std_windows/w01.zig").sa_net_iov;
 pub const SA_NET_IOV_MAX = @import("sa_std_windows/w01.zig").SA_NET_IOV_MAX; pub const SA_JSON_KIND_INVALID = @import("sa_std_windows/w01.zig").SA_JSON_KIND_INVALID;
 pub const SA_JSON_KIND_NULL = @import("sa_std_windows/w01.zig").SA_JSON_KIND_NULL; pub const SA_JSON_KIND_BOOL = @import("sa_std_windows/w01.zig").SA_JSON_KIND_BOOL;
