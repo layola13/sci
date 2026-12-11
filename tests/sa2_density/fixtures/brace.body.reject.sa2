@@ -1,2 +1,0 @@
-@main() -> i32: 4
-    return 5

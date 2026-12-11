@@ -1,3 +1,0 @@
-@f() -> i32: 2
-@main() -> i32:
-    no_such_var

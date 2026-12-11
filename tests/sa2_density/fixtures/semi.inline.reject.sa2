@@ -1,3 +1,0 @@
-@main() -> i32:
-L_ENTRY:
-    n = add 2, 3; return n
