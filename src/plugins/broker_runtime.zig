@@ -286,6 +286,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.project_append_row) => BrokerOp.project_append_row,
         @intFromEnum(BrokerOp.project_table_snapshot) => BrokerOp.project_table_snapshot,
         @intFromEnum(BrokerOp.project_unique_row) => BrokerOp.project_unique_row,
+        @intFromEnum(BrokerOp.project_create_unique_table) => BrokerOp.project_create_unique_table,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -301,6 +302,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .project_create_table => runtimeBrokerProjectCreateTable(broker, req, resp),
         .project_append_row => runtimeBrokerProjectAppendRow(broker, req, resp, false),
         .project_unique_row => runtimeBrokerProjectAppendRow(broker, req, resp, true),
+        .project_create_unique_table => runtimeBrokerCreateUniqueTable(broker, req, resp),
         .project_table_snapshot => runtimeBrokerTableSnapshot(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
@@ -372,6 +374,34 @@ fn runtimeBrokerProjectCreateTable(broker: *const RuntimeBroker, req: ?*const an
     };
     out.publication = @intFromEnum(result);
     return if (result == .confirmed) .ok else .failed;
+}
+
+fn runtimeBrokerCreateUniqueTable(broker:*const RuntimeBroker,req:?*const anyopaque,resp:?*anyopaque) BrokerStatus{
+    const db=@import("project_db_unique_create.zig");
+    const catalog=@import("project_db_create.zig");
+    const out:*catalog.Response=@ptrCast(@alignCast(resp orelse return .invalid_request));out.publication=0;
+    const in:*const db.Request=@ptrCast(@alignCast(req orelse return .invalid_request));
+    if(broker.authorization.project_root_object.fd==null)return .denied;
+    var arena=std.heap.ArenaAllocator.init(broker.allocator);defer arena.deinit();const a=arena.allocator();
+    const r=db.owned(&arena,in.*) catch |err|return if(err==error.OutOfMemory).failed else .invalid_request;
+    const table=r.base.table_ptr[0..r.base.table_len];
+    const names=db.names(a,table,r.column) catch return .invalid_request;
+    const root=broker.authorization.effectiveProjectRoot();
+    for(names,0..)|n,i|{
+        const label=std.fs.path.join(a,&.{root,n}) catch return .failed;
+        if(i<db.first_output){
+            if(!(broker.authorization.allowsRead(a,label) catch return .failed) or !(broker.policy.allowsFs(a,root,.read,label) catch return .failed))return .denied;
+        }else{
+            if(!(broker.authorization.allowsWrite(a,label) catch return .failed))return .denied;
+            for([_]@import("plugin_types.zig").FsPermissionOp{.create,.write})|op|if(!(broker.policy.allowsFs(a,root,op,label) catch return .failed))return .denied;
+        }
+    }
+    db.check(a,r,names) catch |err|return if(err==error.OutOfMemory).failed else .invalid_request;
+    const results=[_][]const u8{"",r.base.iface_ptr[0..r.base.iface_len],r.base.meta_ptr[0..r.base.meta_len],"",r.meta_ptr[0..r.meta_len],r.manifest_ptr[0..r.manifest_len]};
+    const result=catalog.publishFresh(broker.authorization.project_root_object,a,&names,db.first_output,&results,r.base.schema_sha) catch |err|return switch(err){
+        error.PolicyDenied=>.denied,error.FileNotFound=>.not_found,else=>.failed,
+    };
+    out.publication=@intFromEnum(result);return if(result==.confirmed).ok else .failed;
 }
 
 fn authorizeIndexLeaf(raw:*const anyopaque,a:std.mem.Allocator,name:[]const u8) anyerror!bool {

@@ -118,6 +118,15 @@ pub fn attachNew(parent: i32, fd: i32, name: [:0]const u8) !bool {
 }
 
 pub fn publish(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request) !Result {
+    const data=[_][]const u8{"",req.iface_ptr[0..req.iface_len],req.meta_ptr[0..req.meta_len],req.manifest_ptr[0..req.manifest_len]};
+    return publishFresh(root,a,&paths,3,&data,req.schema_sha);
+}
+
+/// The catalogue shape and every grant have already been checked. The first
+/// output is the private election and the last the final manifest. No target
+/// is replaced; each candidate is fully prepared before the first link.
+pub fn publishFresh(root:Root,a:std.mem.Allocator,paths:[]const []const u8,first:usize,data:[]const []const u8,source_sha:[32]u8)!Result{
+    if(data.len<4 or data.len>6 or first==0 or first>=paths.len or paths.len-first!=data.len or data[0].len!=0)return error.BadInput;
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
     const pinned = root.fd orelse return error.PolicyDenied;
     // Fixed "." resolves the already-held directory, not a process cwd.
@@ -133,15 +142,14 @@ pub fn publish(root: Root, a: std.mem.Allocator, paths: Names, req: *const Reque
     for (paths[1..]) |path| if (try root.hasLeaf(a, path)) return .already_present;
     const source = try root.read(a, paths[0]);
     defer a.free(source);
-    if (!sameDigest(source, req.schema_sha)) return error.SourceChanged;
-    const data = [_][]const u8{ "", req.iface_ptr[0..req.iface_len], req.meta_ptr[0..req.meta_len], req.manifest_ptr[0..req.manifest_len] };
-    var fds: [4]i32 = undefined;
+    if (!sameDigest(source, source_sha)) return error.SourceChanged;
+    var fds: [6]i32 = undefined;
     var count: usize = 0;
     defer for (fds[0..count]) |fd| {
         _ = linux.close(fd);
     };
-    var leaves: [4][:0]const u8 = undefined;
-    for (data, paths[3..], 0..) |bytes, path, i| {
+    var leaves: [6][:0]const u8 = undefined;
+    for (data, paths[first..], 0..) |bytes, path, i| {
         leaves[i] = try a.dupeSentinel(u8, path, 0);
         fds[i] = try prepared(parent, bytes);
         count += 1;
@@ -155,16 +163,16 @@ pub fn publish(root: Root, a: std.mem.Allocator, paths: Names, req: *const Reque
     // At least the election file is visible now. Any further unconfirmed
     // failure leaves a recovery/reconciliation task, not a safe blind retry.
     for (paths[1..], 1..) |path, i| {
-        if (i != 3 and (root.hasLeaf(a, path) catch return .uncertain)) return .uncertain;
+        if (i != first and (root.hasLeaf(a, path) catch return .uncertain)) return .uncertain;
     }
-    for (1..3) |i| if (!(attachNew(parent, fds[i], leaves[i]) catch return .uncertain)) return .uncertain;
+    for (1..data.len-1) |i| if (!(attachNew(parent, fds[i], leaves[i]) catch return .uncertain)) return .uncertain;
     sync(parent) catch return .uncertain;
     const latest = root.read(a, paths[0]) catch return .uncertain;
     defer a.free(latest);
-    if (!sameDigest(latest, req.schema_sha)) return .uncertain;
+    if (!sameDigest(latest, source_sha)) return .uncertain;
     // Manifest is the final publication point; no existing file is replaced.
-    if (!(attachNew(parent, fds[3], leaves[3]) catch return .uncertain)) return .uncertain;
+    if (!(attachNew(parent, fds[data.len-1], leaves[data.len-1]) catch return .uncertain)) return .uncertain;
     sync(parent) catch return .uncertain;
-    for (fds, paths[3..]) |fd, path| if (!(root.stillSameLeaf(a, path, fd) catch return .uncertain)) return .uncertain;
+    for (fds[0..count], paths[first..]) |fd, path| if (!(root.stillSameLeaf(a, path, fd) catch return .uncertain)) return .uncertain;
     return .confirmed;
 }

@@ -189,3 +189,26 @@ the named create-permission unit passed, the Linux SCI host built 3/3, and the
 real installed-plugin create test again refused all eight missing grants,
 confirmed exactly one of two ordinary concurrent creators, and reopened 256
 complete orders. This narrows an ownership boundary; it is not process isolation.
+
+## Fresh catalogue with one declared UNIQUE u64 key (optional operation 13)
+
+This is fresh creation only. It does not edit or upgrade an existing
+instance. The broker owns all provided bytes, checks two native metadata
+generations, their hashes, ordinary integer columns, a matching u64 key at
+its declared physical position, and the exact canonical empty index.
+Nine caller+plugin read grants cover the schema, compatibility/WAL/signal
+and known first/successor recovery controls; six caller write and plugin
+create/write grants cover the lock, interface, both versioned metadata files,
+empty index and final manifest. Every policy check precedes publication.
+Make each file privately, elect a single creator on the new pinned lock,
+link only new entries, sync outputs before the manifest, then sync and confirm
+identities. No in-place replacement or suppression of ambiguous publication.
+A partial, not fully confirmed result is not permission to try creation again.
+
+Linux installed CLI: each of 15 omitted grants, and a host without operation
+13, refused without file changes. Two legitimate creators produced exactly
+one confirmation. The resulting real table accepted managed unique writes
+and current reads; normal independent reopen matched the reference. The same
+logical ID also worked as a second physical column. The prior simple
+create path and predeclared-index workflow still ran. No existing-table
+index build, cross-table atomicity, or hardware power-loss proof is implied.
