@@ -257,6 +257,7 @@ pub const RuntimePermissionPolicy = struct {
 pub const RuntimeHostAuthorization = struct {
     dev_mode: bool = false,
     project_root: ?[]u8 = null,
+    project_root_object: @import("project_root_object.zig").Root = .{},
     allow_env_declared: bool = false,
     allow_read_declared: bool = false,
     allow_write_declared: bool = false,
@@ -282,6 +283,7 @@ pub const RuntimeHostAuthorization = struct {
             try allocator.dupe(u8, root)
         else
             try sio.cwd().realpathAlloc(allocator, ".");
+        auth.project_root_object = try @import("project_root_object.zig").Root.bind(allocator, auth.project_root.?);
         try appendOwnedStrings(allocator, &auth.allow_env, input.allow_env);
         try appendOwnedStrings(allocator, &auth.allow_read, input.allow_read);
         try appendOwnedStrings(allocator, &auth.allow_write, input.allow_write);
@@ -291,6 +293,7 @@ pub const RuntimeHostAuthorization = struct {
     }
 
     pub fn deinit(self: *RuntimeHostAuthorization, allocator: std.mem.Allocator) void {
+        self.project_root_object.close();
         if (self.project_root) |root| allocator.free(root);
         freeOwnedStringList(allocator, &self.allow_env);
         freeOwnedStringList(allocator, &self.allow_read);

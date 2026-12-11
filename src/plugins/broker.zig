@@ -99,6 +99,8 @@ pub const BrokerOp = enum(u32) {
     process_spawn = 4,
     cache_lookup = 5,
     cache_store = 6,
+    /// Optional v1 operation, using the FsRead request/response. Unknown ops deny.
+    project_read_leaf = 7,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,

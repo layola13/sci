@@ -280,6 +280,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
     const op = switch (op_value) {
         @intFromEnum(BrokerOp.env_get) => BrokerOp.env_get,
         @intFromEnum(BrokerOp.fs_read) => BrokerOp.fs_read,
+        @intFromEnum(BrokerOp.project_read_leaf) => BrokerOp.project_read_leaf,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -290,6 +291,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
     return @intFromEnum(switch (op) {
         .env_get => runtimeBrokerEnvGet(broker, req, resp),
         .fs_read => runtimeBrokerFsRead(broker, req, resp),
+        .project_read_leaf => runtimeBrokerProjectReadLeaf(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
         .cache_lookup => runtimeBrokerCacheLookup(broker, req, resp),
@@ -326,6 +328,32 @@ fn runtimeBrokerEnvGet(broker: *const RuntimeBroker, req: ?*const anyopaque, res
         const out_ptr = request.value_ptr orelse return .invalid_request;
         @memcpy(out_ptr[0..value.len], value);
     }
+    return .ok;
+}
+fn runtimeBrokerProjectReadLeaf(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
+    const response: *BrokerFsReadResponse = @ptrCast(@alignCast(resp orelse return .invalid_request));
+    response.* = .{ .value_len = 0 };
+    const request: *const BrokerFsReadRequest = @ptrCast(@alignCast(req orelse return .invalid_request));
+    if (request.path_len == 0 or request.path_len > 255 or (request.value_cap != 0 and request.value_ptr == null)) return .invalid_request;
+    const name = request.path_ptr[0..request.path_len];
+    if (!@import("project_root_object.zig").leaf(name)) return .denied;
+    const root = broker.authorization.project_root orelse return .denied;
+    if (broker.authorization.project_root_object.fd == null) return .denied;
+    // Policy labels are not I/O paths. All object resolution is relative to the
+    // descriptor acquired by the host when this authorization was constructed.
+    const label = std.fs.path.join(broker.allocator, &.{ root, name }) catch return .failed;
+    defer broker.allocator.free(label);
+    if (!(broker.policy.allowsFs(broker.allocator, root, .read, label) catch return .failed)) return .denied;
+    if (!(broker.authorization.allowsRead(broker.allocator, label) catch return .failed)) return .denied;
+    const bytes = broker.authorization.project_root_object.read(broker.allocator, name) catch |err| return switch (err) {
+        error.FileNotFound => .not_found,
+        error.PolicyDenied => .denied,
+        else => .failed,
+    };
+    defer broker.allocator.free(bytes);
+    response.value_len = bytes.len;
+    if (bytes.len > request.value_cap) return .insufficient_buffer;
+    if (bytes.len != 0) @memcpy(request.value_ptr.?[0..bytes.len], bytes);
     return .ok;
 }
 fn runtimeBrokerFsRead(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
