@@ -17,12 +17,24 @@
     !__sa_sqlite_close_status_%db
 [END_MACRO]
 
+// RAW SQL entry: fixed SQL/DDL only. The SQL text is executed
+// verbatim; there is no parameter binding here and sa_std/db
+// provides no escaping helper, so concatenating untrusted input
+// into this SQL is SQL injection. Anything carrying untrusted
+// values must use SA_SQLITE_PREPARE + SA_SQLITE_BIND_* +
+// SA_SQLITE_STEP_JSON below.
 [MACRO] SA_SQLITE_EXEC %out_status, %db, %sql, %sql_len
     __sa_sqlite_exec_status_%out_db = call @sa_node_plugin_sqlite_exec(%db, %sql, %sql_len)
     %out_status = add __sa_sqlite_exec_status_%out_db, 0
     !__sa_sqlite_exec_status_%out_db
 [END_MACRO]
 
+// RAW SQL entry: fixed SQL/DDL only. The SQL text is executed
+// verbatim; there is no parameter binding here and sa_std/db
+// provides no escaping helper, so concatenating untrusted input
+// into this SQL is SQL injection. Anything carrying untrusted
+// values must use SA_SQLITE_PREPARE + SA_SQLITE_BIND_* +
+// SA_SQLITE_STEP_JSON below.
 [MACRO] SA_SQLITE_QUERY_JSON %out_status, %out_ptr, %out_len, %db, %sql, %sql_len
     __sa_sqlite_query_ptr_slot_%out_ptr = stack_alloc 8
     __sa_sqlite_query_len_slot_%out_ptr = stack_alloc 8

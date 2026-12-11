@@ -38,6 +38,13 @@
 @extern sa_pg_last_error_detail(handle: u64, &out: ptr, cap: u64, &out_len: ptr) -> i32
 
 // Simple query protocol. Multi-statement SQL keeps the last result.
+//
+// RAW SQL entry: fixed SQL/DDL only. The SQL text is sent to the
+// server verbatim; there is no parameter binding here and
+// sa_std/db provides no escaping helper, so concatenating
+// untrusted input into this SQL is SQL injection. Anything
+// carrying untrusted values must use the extended protocol
+// below: sa_pg_prepare + sa_pg_bind_* + sa_pg_execute.
 @extern sa_pg_exec(handle: u64, &sql: ptr, sql_len: u64) -> i32
 
 // Extended query protocol: prepare once, bind (1-based), execute.

@@ -72,6 +72,13 @@
 // whenever allocation succeeded, purely so the caller can read the
 // recorded handshake/auth error and must close it; issuing commands
 // on it returns -102.
+//
+// RAW SQL entry: fixed SQL/DDL only. The SQL text is sent to the
+// server verbatim; there is no parameter binding here and
+// sa_std/db provides no escaping helper, so concatenating
+// untrusted input into this SQL is SQL injection. Anything
+// carrying untrusted values must use sa_mysql_prepare +
+// sa_mysql_stmt_bind_* + sa_mysql_stmt_execute below.
 @extern sa_mysql_query(conn: u64, &sql: ptr, sql_len: u64, &out_result: ptr) -> i32
 
 @extern sa_mysql_prepare(conn: u64, &sql: ptr, sql_len: u64, &out_stmt: ptr) -> i32
