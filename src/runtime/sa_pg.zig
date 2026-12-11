@@ -317,6 +317,12 @@ pub export fn sa_pg_connect(
     const password = sliceOf(password_ptr, password_len) orelse return ERR_INVALID;
     const database = sliceOf(database_ptr, database_len) orelse return ERR_INVALID;
     if (host.len == 0 or user.len == 0 or database.len == 0) return ERR_INVALID;
+    // Startup/password fields are NUL-terminated on the wire: an
+    // embedded NUL would truncate the field and inject extra startup
+    // parameters (or a second password field). Reject, never sanitize.
+    for ([_][]const u8{ host, user, password, database }) |field| {
+        if (std.mem.indexOfScalar(u8, field, 0) != null) return ERR_INVALID;
+    }
     if (port > 65535) return ERR_INVALID;
     const effective_port: u16 = if (port == 0) 5432 else @intCast(port);
     // Host-authority net gate (muse 48308): this client dials

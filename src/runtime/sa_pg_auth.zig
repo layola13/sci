@@ -150,23 +150,22 @@ pub fn scramClientFinal(state: *ScramState, password: []const u8, server_first: 
 }
 
 pub fn scramVerifyServerFinal(expected: *const [32]u8, server_final: []const u8) PgErr!void {
-    var it = std.mem.splitScalar(u8, server_final, ',');
-    while (it.next()) |part| {
-        if (part.len < 2 or part[1] != '=') return error.Protocol;
-        switch (part[0]) {
-            'v' => {
-                var got: [32]u8 = undefined;
-                const n = std.base64.standard.Decoder.calcSizeForSlice(part[2..]) catch return error.Protocol;
-                if (n != 32) return error.Protocol;
-                std.base64.standard.Decoder.decode(&got, part[2..]) catch return error.Protocol;
-                if (!timingSafeEql32(&got, expected)) return error.Protocol;
-                return;
-            },
-            'e' => return error.ServerError,
-            else => return error.Protocol,
-        }
+    // Strict: exactly one attribute, v=<base64 signature> or e=<error>.
+    // Trailing/duplicate attributes are a protocol violation, not
+    // something to skip past after a good signature.
+    if (server_final.len < 2 or server_final[1] != '=') return error.Protocol;
+    if (std.mem.indexOfScalar(u8, server_final, ',') != null) return error.Protocol;
+    switch (server_final[0]) {
+        'v' => {
+            var got: [32]u8 = undefined;
+            const n = std.base64.standard.Decoder.calcSizeForSlice(server_final[2..]) catch return error.Protocol;
+            if (n != 32) return error.Protocol;
+            std.base64.standard.Decoder.decode(&got, server_final[2..]) catch return error.Protocol;
+            if (!timingSafeEql32(&got, expected)) return error.Protocol;
+        },
+        'e' => return error.ServerError,
+        else => return error.Protocol,
     }
-    return error.Protocol;
 }
 
 pub fn timingSafeEql32(a: *const [32]u8, b: *const [32]u8) bool {
@@ -189,6 +188,7 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
     }
     var expected_sig: [32]u8 = undefined;
     var have_expected_sig = false;
+    var server_final_verified = false;
 
     while (true) {
         const msg = try readMessage(conn);
@@ -198,7 +198,13 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                 var r = BodyReader{ .body = msg.body };
                 const code = try r.u32v();
                 switch (code) {
-                    0 => return, // AuthenticationOk; startup continues in caller
+                    0 => {
+                        // SCRAM without a verified server-final is not
+                        // authenticated: a server skipping SASLFinal
+                        // must not reach AuthenticationOk.
+                        if (have_expected_sig and !server_final_verified) return error.Protocol;
+                        return;
+                    },
                     3 => try sendPassword(conn, password),
                     5 => {
                         const salt = try r.bytes(4);
@@ -239,6 +245,7 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                     12 => { // SASLFinal: verify server signature, then 'R' 0 follows
                         if (!have_expected_sig) return error.Protocol;
                         try scramVerifyServerFinal(&expected_sig, msg.body[r.pos..]);
+                        server_final_verified = true;
                     },
                     else => return error.Unsupported, // e.g. GSSAPI / SSPI / SCM credentials
                 }
