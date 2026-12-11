@@ -128,6 +128,7 @@ pub const CompileOptions = struct {
     asm_retpoline: AsmSecurityFlag = .off,
     asm_cet_endbr64: AsmSecurityFlag = .off,
     asm_loop_homes: bool = false,
+    asm_index_loads: bool = false,
 };
 
 pub const WasmTarget = struct {

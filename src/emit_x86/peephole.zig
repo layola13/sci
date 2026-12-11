@@ -25,6 +25,8 @@ pub const Options = struct {
     hosted_heap: bool = false,
     /// Opt-in local scalar CFG pilot; off in every existing mode.
     loop_frame_homes: bool = false,
+    /// Independent exact indexed word-load pilot; not combined with loop homes.
+    index_word_loads: bool = false,
     enabled: bool = false,
     /// mov r,r / adjacent duplicate literal-or-register loads.
     redundant_mov: bool = true,

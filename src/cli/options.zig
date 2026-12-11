@@ -158,6 +158,15 @@ pub fn consumeAsmSecurityOption(arg: []const u8, args: []const []const u8, index
         options.asm_loop_homes = (AsmSecurityFlag.parse(value) orelse return error.InvalidAsmLoopHomesValue).enabled();
         return true;
     }
+    if (std.mem.eql(u8, arg, "--asm-index-loads") or std.mem.startsWith(u8, arg, "--asm-index-loads=")) {
+        const value = if (std.mem.eql(u8, arg, "--asm-index-loads")) blk: {
+            if (index.* + 1 >= args.len) return error.MissingAsmIndexLoadsValue;
+            index.* += 1;
+            break :blk args[index.*];
+        } else arg["--asm-index-loads=".len..];
+        options.asm_index_loads = (AsmSecurityFlag.parse(value) orelse return error.InvalidAsmIndexLoadsValue).enabled();
+        return true;
+    }
     const specs = [_]struct {
         prefix: []const u8,
         bare: []const u8,

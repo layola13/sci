@@ -562,10 +562,15 @@ pub fn executeBuildAsm(
     asm_retpoline: emit_options.AsmSecurityFlag,
     asm_cet: emit_options.AsmSecurityFlag,
     asm_loop_homes: bool,
+    asm_index_loads: bool,
     stderr: anytype,
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
     _ = diagnostics_mode;
+    if (asm_index_loads and (asm_loop_homes or asm_opt != .roundtrip or (!hosted_module and asm_driver != .hosted))) {
+        try stderr.writeAll("error: experimental indexed loads need hosted roundtrip, independently of loop homes\n");
+        return 1;
+    }
     if (asm_loop_homes and (asm_opt != .roundtrip or (!hosted_module and asm_driver != .hosted))) {
         try stderr.writeAll("error: --asm-loop-homes=on needs a hosted roundtrip build\n");
         return 1;
@@ -639,6 +644,7 @@ pub fn executeBuildAsm(
         .retpoline = asm_retpoline.enabled(),
         .cet_endbr64 = asm_cet.enabled(),
         .loop_frame_homes = asm_loop_homes,
+        .index_word_loads = asm_index_loads,
     }) catch |err| {
         try stderr.print("error: asm backend emit failed: {s}\n", .{@errorName(err)});
         return 1;
