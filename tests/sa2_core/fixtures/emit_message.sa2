@@ -1,0 +1,13 @@
+@import "sa_std/io/print.sai"
+
+@const MSG = utf8:"OK=42\n"
+
+@main() -> i32:
+L_ENTRY:
+    emit = eq 42, 42
+    if emit {
+        call @sa_print_bytes(&MSG, 6)
+        return 42
+    } else {
+        return 0
+    }

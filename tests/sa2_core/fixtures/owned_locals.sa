@@ -1,0 +1,19 @@
+@make() -> ^ptr:
+L_ENTRY:
+    p = alloc 8
+    store p+0, 23 as i64
+    return p
+
+@read_and_finish(^item: ptr) -> i32:
+L_ENTRY:
+    v = load item+0 as i64
+    !item
+    return v
+
+@main() -> i32:
+L_ENTRY:
+    p = call @make()
+    out = call @read_and_finish(^p)
+    scratch = alloc 8
+    !scratch
+    return out
