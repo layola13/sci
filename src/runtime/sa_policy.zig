@@ -240,11 +240,55 @@ pub fn stringListHas(list: []const []const u8, value: []const u8) bool {
     return false;
 }
 
+/// Lexical path normalization for policy matching (RT-02): collapse
+/// duplicate separators, drop "." segments, and resolve ".." against
+/// earlier segments (never above the root). Purely textual -- it does
+/// not touch the filesystem, so it cannot be fooled by symlinks any
+/// more than open() itself can, but it stops the trivial
+/// "<allowed>/../../etc/x" prefix escape. Returns `buf[0..n]`.
+pub fn normalizePolicyPath(buf: []u8, path: []const u8) []const u8 {
+    var n: usize = 0;
+    const absolute = path.len > 0 and path[0] == '/';
+    if (absolute) {
+        buf[0] = '/';
+        n = 1;
+    }
+    var it = std.mem.tokenizeScalar(u8, path, '/');
+    while (it.next()) |seg| {
+        if (std.mem.eql(u8, seg, ".")) continue;
+        if (std.mem.eql(u8, seg, "..")) {
+            // pop the last segment, but never above the root
+            var m = n;
+            while (m > 0 and buf[m - 1] != '/') m -= 1;
+            const floor: usize = if (absolute) 1 else 0;
+            if (m > floor) {
+                n = m - 1;
+            } else if (!absolute and m > 0) {
+                n = m - 1;
+            }
+            continue;
+        }
+        if (n > 0 and buf[n - 1] != '/') {
+            if (n >= buf.len) break;
+            buf[n] = '/';
+            n += 1;
+        }
+        if (n + seg.len > buf.len) break;
+        @memcpy(buf[n .. n + seg.len], seg);
+        n += seg.len;
+    }
+    if (n == 0) return ".";
+    return buf[0..n];
+}
+
 pub fn fsListAllows(list: []const []const u8, path: []const u8) bool {
+    var nbuf: [4096]u8 = undefined;
+    const norm = normalizePolicyPath(&nbuf, path);
     for (list) |entry| {
-        const prefix = std.mem.trimEnd(u8, entry, "/");
-        if (std.mem.eql(u8, path, prefix)) return true;
-        if (std.mem.startsWith(u8, path, prefix) and path.len > prefix.len and path[prefix.len] == '/') return true;
+        var ebuf: [4096]u8 = undefined;
+        const prefix = normalizePolicyPath(&ebuf, std.mem.trimEnd(u8, entry, "/"));
+        if (std.mem.eql(u8, norm, prefix)) return true;
+        if (std.mem.startsWith(u8, norm, prefix) and norm.len > prefix.len and norm[prefix.len] == '/') return true;
     }
     return false;
 }
