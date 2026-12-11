@@ -196,7 +196,9 @@ int32_t sa_hmac_sha256_hex(const uint8_t *key, uint64_t key_len, const uint8_t *
 int32_t sa_hmac_sha1_hex(const uint8_t *key, uint64_t key_len, const uint8_t *msg, uint64_t msg_len, uint8_t *out, uint64_t out_cap, uint64_t *out_len);
 /* MySQL/MariaDB client (src/runtime/sa_mysql_client.zig). Handles are
  * opaque u64 (0 = invalid). Statuses: 0 ok; -1 unsupported, -5 I/O,
- * -12 out of memory, -22 invalid argument; -101 server ERR packet
+ * -12 out of memory, -13 permission denied (host-authority net
+ * gate, connect direction, checked before DNS/dial; no handle
+ * handed back), -22 invalid argument; -101 server ERR packet
  * (see sa_mysql_errno/sqlstate/error_message), -102 protocol error,
  * -103 caching_sha2 full auth requires TLS or RSA, -104 unknown
  * auth plugin. */
@@ -1540,7 +1542,10 @@ int32_t sa_std_ws_client_supported(uint32_t *out_supported);
 
 /* PostgreSQL wire-protocol v3 client (src/runtime/sa_pg.zig).
  * Synchronous, caller-serialized per connection; see sa_std/postgres.sai
- * for the status model (12 = SA_STD_ERR_PG_SERVER) and semantics. */
+ * for the status model (12 = SA_STD_ERR_PG_SERVER) and semantics.
+ * sa_pg_connect passes the host-authority net gate (connect
+ * direction, port 0 = 5432) before DNS/dial; denied = 10
+ * (SA_STD_ERR_PERMISSION_DENIED), no handle handed back. */
 int32_t sa_pg_connect(const uint8_t *host, uint64_t host_len, uint32_t port, const uint8_t *user, uint64_t user_len, const uint8_t *password, uint64_t password_len, const uint8_t *database, uint64_t database_len, uint32_t timeout_ms, uint32_t ssl_mode, uint64_t *out_handle);
 int32_t sa_pg_close(uint64_t handle);
 int32_t sa_pg_server_version(uint64_t handle, uint8_t *out, uint64_t cap, uint64_t *out_len);

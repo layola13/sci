@@ -51,8 +51,9 @@
 // throughout, same as sa_tls_client / sa_ws_client.
 //
 // Status codes: 0 = SA_STD_OK; negative = error. Local errors reuse the
-// sci conventions (-1 unsupported, -5 I/O, -12 out of memory, -22
-// invalid argument). MySQL-specific codes:
+// sci conventions (-1 unsupported, -5 I/O, -12 out of memory, -13
+// permission denied by the host-authority net gate, -22 invalid
+// argument). MySQL-specific codes:
 //   -101 SA_MYSQL_ERR_SERVER    server sent an ERR packet (see accessors)
 //   -102 SA_MYSQL_ERR_PROTOCOL  malformed/unexpected packet; conn is dead
 //   -103 SA_MYSQL_ERR_FULL_AUTH caching_sha2 full auth needs TLS or RSA
@@ -60,11 +61,13 @@
 
 const std = @import("std");
 pub const sio = @import("sio");
+const policyAllows = @import("policy_bootstrap.zig").policyAllows;
 
 pub const SA_STD_OK: i32 = 0;
 pub const SA_STD_ERR_UNSUPPORTED: i32 = -1;
 pub const SA_STD_ERR_IO: i32 = -5;
 pub const SA_STD_ERR_NO_MEMORY: i32 = -12;
+pub const SA_STD_ERR_PERMISSION_DENIED: i32 = -13;
 pub const SA_STD_ERR_INVALID_ARGUMENT: i32 = -22;
 pub const SA_MYSQL_ERR_SERVER: i32 = -101;
 pub const SA_MYSQL_ERR_PROTOCOL: i32 = -102;
@@ -1198,6 +1201,11 @@ pub export fn sa_mysql_connect(
     const database = sliceArg(db_ptr, db_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     if (host.len == 0 or user.len == 0) return SA_STD_ERR_INVALID_ARGUMENT;
     if (port == 0 or port > 65535) return SA_STD_ERR_INVALID_ARGUMENT;
+    // Host-authority net gate (muse 48308): this client dials
+    // directly, bypassing sa_std_net_*, so the connect-direction
+    // check runs here, before DNS resolution, dial and handle
+    // allocation -- a policy refusal hands back no handle.
+    if (!policyAllows(.{ .net = .{ .host = host, .port = @intCast(port), .direction = .connect } })) return SA_STD_ERR_PERMISSION_DENIED;
 
     const conn = alloc.create(Conn) catch return SA_STD_ERR_NO_MEMORY;
     conn.* = .{};

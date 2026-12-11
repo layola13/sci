@@ -308,6 +308,16 @@ direction prefix (`connect:host:port` / `listen:host:port`), so
 tokens minted against legacy keys no longer match and must be
 re-minted.
 
+The built-in database clients are gated at their own connect
+entries, since they dial directly instead of going through
+`sa_std_net_*`: `sa_pg_connect` and `sa_mysql_connect` each require
+a `connect:host:port` grant before DNS resolution or dialing
+(PostgreSQL port 0 gates on the default 5432; a port above 65535
+is invalid argument, never truncated). A denied database connect
+hands back no handle and reports permission denied in each
+surface's own code family (PostgreSQL 10, MySQL -13). Probes
+N27-N37 in `src/runtime/sa_std/tests_net.zig` pin this surface.
+
 Address-handle forms (`connect_timeout_addr`, `udp_connect_addr`)
 carry no hostname, so they are gated on the literal IP text of the
 address. Hostname entries therefore never match the addr forms;

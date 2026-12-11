@@ -9,7 +9,8 @@
 //
 // i32 statuses mirror SA_STD_* (0 ok, 1 invalid argument, 2 invalid
 // handle, 3 not found, 5 no memory, 6 io, 7 net/poisoned connection,
-// 8 unsupported, 9 truncated) plus one domain code:
+// 8 unsupported, 9 truncated, 10 permission denied) plus one domain
+// code:
 //   12 (SA_STD_ERR_PG_SERVER) -- the server answered ErrorResponse;
 //   sa_pg_last_sqlstate / sa_pg_last_error / sa_pg_last_error_detail
 //   then carry the PostgreSQL SQLSTATE and message. Server errors are
@@ -23,6 +24,12 @@
 // OIDs are PostgreSQL's: bool 16, int2 21, int4 23, int8 20,
 // float4 700, float8 701, text 25, varchar 1043, date 1082,
 // timestamp 1114, timestamptz 1184.
+//
+// sa_pg_connect passes the host-authority net gate in the connect
+// direction (connect:host:port allow-list entry; port 0 gates on
+// the default 5432) before DNS resolution or dialing; a denied
+// connect returns 10 and hands back no handle. A port above 65535
+// is 1 (invalid argument), never truncated.
 //
 // timeout_ms bounds socket reads/writes after connect (0 selects
 // the default 10000). ssl_mode: 0 = plaintext; any other value

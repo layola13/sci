@@ -12,7 +12,8 @@
 // (double-close is a caller bug).
 //
 // Error codes (i32): 0 = OK; -1 unsupported, -5 I/O, -12 out of
-// memory, -22 invalid argument (sci conventions); MySQL-specific:
+// memory, -13 permission denied (host-authority net gate), -22
+// invalid argument (sci conventions); MySQL-specific:
 //   -101 server ERR packet: the server rejected the command; the
 //        MySQL errno, SQLSTATE and message are recorded on the
 //        connection — read them with sa_mysql_errno /
@@ -66,6 +67,12 @@
 @extern sa_mysql_close(conn: u64) -> i32
 @extern sa_mysql_ping(conn: u64) -> i32
 
+// sa_mysql_connect passes the host-authority net gate in the
+// connect direction (connect:host:port allow-list entry) before
+// DNS resolution or dialing; a denied connect returns -13 and
+// hands back no handle (the one connect failure with no
+// error-carrying handle).
+//
 // On failure (including -101) out_result is 0 and, for -101, the
 // server error is available via the connection error accessors. On a
 // failed connect the out_conn handle is still handed back (nonzero)

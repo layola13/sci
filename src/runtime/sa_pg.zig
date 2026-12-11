@@ -7,7 +7,8 @@
 //!
 //! Status codes mirror sa_std.h (0 ok, 1 invalid argument, 2 invalid
 //! handle, 3 not found, 5 no memory, 6 io, 7 net, 8 unsupported,
-//! 9 truncated) plus one domain code defined here and in sa_std.h:
+//! 9 truncated, 10 permission denied by the host-authority net gate)
+//! plus one domain code defined here and in sa_std.h:
 //! 12 (SA_STD_ERR_PG_SERVER) when the server answered with an
 //! ErrorResponse; the SQLSTATE and message are then available through
 //! sa_pg_last_sqlstate / sa_pg_last_error / sa_pg_last_error_detail.
@@ -30,6 +31,7 @@ test "sa_pg_tests" { std.testing.refAllDecls(@import("sa_pg_test.zig")); }
 const std = @import("std");
 pub const builtin = @import("builtin");
 pub const sio = @import("sio");
+const policyAllows = @import("policy_bootstrap.zig").policyAllows;
 
 pub const OK: i32 = 0;
 pub const ERR_INVALID: i32 = 1;
@@ -40,6 +42,7 @@ pub const ERR_IO: i32 = 6;
 pub const ERR_NET: i32 = 7;
 pub const ERR_UNSUPPORTED: i32 = 8;
 pub const ERR_TRUNCATED: i32 = 9;
+pub const ERR_PERMISSION_DENIED: i32 = 10;
 pub const ERR_PG_SERVER: i32 = 12;
 
 pub const ALLOC = std.heap.page_allocator;
@@ -314,7 +317,13 @@ pub export fn sa_pg_connect(
     const password = sliceOf(password_ptr, password_len) orelse return ERR_INVALID;
     const database = sliceOf(database_ptr, database_len) orelse return ERR_INVALID;
     if (host.len == 0 or user.len == 0 or database.len == 0) return ERR_INVALID;
+    if (port > 65535) return ERR_INVALID;
     const effective_port: u16 = if (port == 0) 5432 else @intCast(port);
+    // Host-authority net gate (muse 48308): this client dials
+    // directly, bypassing sa_std_net_*, so the connect-direction
+    // check runs here, before DNS resolution and dial. Port 0
+    // gates on the default 5432 it will actually dial.
+    if (!policyAllows(.{ .net = .{ .host = host, .port = effective_port, .direction = .connect } })) return ERR_PERMISSION_DENIED;
 
     const stream = dial(host, effective_port) catch return ERR_NET;
     const conn = ALLOC.create(Conn) catch {

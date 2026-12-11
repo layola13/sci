@@ -743,7 +743,7 @@ test "UDP connect by resolved address" {
 // tier named in the plan. Fixtures save/restore the previously
 // active context so neighbouring tests are unaffected.
 
-const NetGateTier = enum { p0, p1, p1b, p1_host, p1_listen, p1_listen_wild, p1_old, p2, p3 };
+const NetGateTier = enum { p0, p1, p1b, p1_host, p1_listen, p1_listen_wild, p1_old, p1_pg5432, p2, p3 };
 
 const NetGateFixture = struct {
     ctx: sa_policy.PolicyContext,
@@ -760,6 +760,7 @@ const NetGateFixture = struct {
             .p1_listen => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"listen:127.0.0.1:*\"]}}}",
             .p1_listen_wild => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"listen:0.0.0.0:*\"]}}}",
             .p1_old => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"127.0.0.1:*\"]}}}",
+            .p1_pg5432 => "{\"permissions\":{\"net\":{\"mode\":\"allow-list\",\"allow\":[\"connect:127.0.0.1:5432\"]}}}",
             .p2 => "{\"permissions\":{\"net\":{\"mode\":\"allow\"}}}",
             .p3 => "{\"permissions\":{\"net\":{\"mode\":\"allow\"},\"fs\":{\"mode\":\"allow\"},\"env\":{\"mode\":\"allow\"},\"run\":{\"mode\":\"allow\"},\"time\":{\"mode\":\"allow\"},\"random\":{\"mode\":\"allow\"}}}",
         };
@@ -1454,5 +1455,189 @@ test "net-gate N26 legacy unprefixed entry authorizes nothing" {
     const bind_status = sa_std_net_udp_bind(host.ptr, host.len, 0, &udp_handle);
     defer netGateClose(udp_handle);
     ok = netGateCheck("N26-udp-bind", bind_status, SA_STD_ERR_PERMISSION_DENIED) and ok;
+    try std.testing.expect(ok);
+}
+
+
+// ---------------------------------------------------------------------
+// net-gate pg/mysql segment (muse 48308): the built-in PostgreSQL and
+// MySQL clients dial directly, bypassing sa_std_net_*; their connect
+// entries must pass the same connect-direction gate before DNS/dial.
+// Deny probes target a closed loopback port: a gate-after-dial (or
+// ungated) implementation answers the dial error (pg 7 / mysql -5),
+// a gate-before-dial one answers permission denied (pg 10, the
+// SA_STD_ERR_PERMISSION_DENIED of its status family; mysql -13, the
+// negative-errno family of that surface) with no handle handed back.
+// Allow probes assert the dial error itself, proving no false
+// rejection. N37 (pg port overflow) runs last: pre-fix it panics on
+// the u16 cast in safe modes instead of returning invalid argument.
+
+const sa_pg_connect = @import("../sa_pg.zig").sa_pg_connect;
+const sa_pg_close = @import("../sa_pg.zig").sa_pg_close;
+const PG_ERR_INVALID = @import("../sa_pg.zig").ERR_INVALID;
+const PG_ERR_NET = @import("../sa_pg.zig").ERR_NET;
+const PG_ERR_PERMISSION_DENIED: i32 = 10;
+const sa_mysql_connect = @import("../sa_mysql_client.zig").sa_mysql_connect;
+const sa_mysql_close = @import("../sa_mysql_client.zig").sa_mysql_close;
+const MYSQL_ERR_IO = @import("../sa_mysql_client.zig").SA_STD_ERR_IO;
+const MYSQL_ERR_PERMISSION_DENIED: i32 = -13;
+
+fn netGateClosedPort() !u32 {
+    var setup = try NetGateFixture.create(.p2);
+    defer setup.deinit();
+    setup.install();
+    const listener = try netGateTcpListener();
+    setup.deinit();
+    netGateClose(listener.handle);
+    return listener.port;
+}
+
+fn netGatePgConnect(host: []const u8, port: u32, handle: *u64) i32 {
+    const user = "netgate";
+    const db = "netgate";
+    return sa_pg_connect(host.ptr, host.len, port, user.ptr, user.len, null, 0, db.ptr, db.len, 300, 0, handle);
+}
+
+fn netGateMysqlConnect(host: []const u8, port: u32, handle: *u64) i32 {
+    const user = "netgate";
+    return sa_mysql_connect(host.ptr, host.len, port, user.ptr, user.len, null, 0, null, 0, handle);
+}
+
+test "net-gate N27 pg_connect denied under P0" {
+    const port = try netGateClosedPort();
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("127.0.0.1", port, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    var ok = netGateCheck("N27", status, PG_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N27", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N28 pg_connect allowed under P1 reaches dial" {
+    const port = try netGateClosedPort();
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("127.0.0.1", port, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    var ok = netGateCheck("N28", status, PG_ERR_NET);
+    ok = netGateCheckBool("N28", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N29 pg_connect denied under listen-only grant" {
+    const port = try netGateClosedPort();
+    var fx = try NetGateFixture.create(.p1_listen);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("127.0.0.1", port, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    var ok = netGateCheck("N29", status, PG_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N29", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N30 pg_connect DNS oracle denied before resolution" {
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("net-gate-nonexistent.invalid", 5432, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    var ok = netGateCheck("N30", status, PG_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N30", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N31 pg_connect port 0 gates on default 5432" {
+    var fx = try NetGateFixture.create(.p1_pg5432);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("127.0.0.1", 0, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    std.debug.print("NETGATE N31 actual={d} not_permission_denied={}\n", .{ status, status != PG_ERR_PERMISSION_DENIED });
+    try std.testing.expect(status != PG_ERR_PERMISSION_DENIED);
+}
+
+test "net-gate N32 mysql_connect denied under P0" {
+    const port = try netGateClosedPort();
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGateMysqlConnect("127.0.0.1", port, &handle);
+    if (handle != 0) _ = sa_mysql_close(handle);
+    var ok = netGateCheck("N32", status, MYSQL_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N32", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N33 mysql_connect allowed under P1 reaches dial" {
+    const port = try netGateClosedPort();
+    var fx = try NetGateFixture.create(.p1);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGateMysqlConnect("127.0.0.1", port, &handle);
+    if (handle != 0) _ = sa_mysql_close(handle);
+    // Dial failure hands back the error-carrying handle (documented
+    // connect-failure contract); only the status proves the gate let
+    // the call through to the dial.
+    const ok = netGateCheck("N33", status, MYSQL_ERR_IO);
+    try std.testing.expect(ok);
+}
+
+test "net-gate N34 mysql_connect denied under listen-only grant" {
+    const port = try netGateClosedPort();
+    var fx = try NetGateFixture.create(.p1_listen);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGateMysqlConnect("127.0.0.1", port, &handle);
+    if (handle != 0) _ = sa_mysql_close(handle);
+    var ok = netGateCheck("N34", status, MYSQL_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N34", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N35 mysql_connect DNS oracle denied before resolution" {
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGateMysqlConnect("net-gate-nonexistent.invalid", 3306, &handle);
+    if (handle != 0) _ = sa_mysql_close(handle);
+    var ok = netGateCheck("N35", status, MYSQL_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N35", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N36 pg_connect port 0 denied under P0" {
+    var fx = try NetGateFixture.create(.p0);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("127.0.0.1", 0, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    var ok = netGateCheck("N36", status, PG_ERR_PERMISSION_DENIED);
+    ok = netGateCheckBool("N36", "no_handle", handle == 0) and ok;
+    try std.testing.expect(ok);
+}
+
+test "net-gate N37 pg_connect port over 65535 is invalid not truncated" {
+    var fx = try NetGateFixture.create(.p2);
+    defer fx.deinit();
+    fx.install();
+    var handle: u64 = 0;
+    const status = netGatePgConnect("127.0.0.1", 70000, &handle);
+    if (handle != 0) _ = sa_pg_close(handle);
+    var ok = netGateCheck("N37", status, PG_ERR_INVALID);
+    ok = netGateCheckBool("N37", "no_handle", handle == 0) and ok;
     try std.testing.expect(ok);
 }
