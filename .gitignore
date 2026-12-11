@@ -123,6 +123,9 @@ cxu.code-workspace
 /966_sockopt_loopback_main.c
 /966_sockopt_loopback_main_c
 
+# sa_sys_exit harness outputs (probes build/run artifacts)
+/experiments/sa-sys-exit/out/
+
 # asm-exp benchmark outputs
 /experiments/asm_exp/out/
 /experiments/asm_exp/out_asm/

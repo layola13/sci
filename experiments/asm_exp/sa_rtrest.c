@@ -20,6 +20,7 @@ typedef signed int i32;
 #define SYS_openat 257
 #define SYS_getpid 39
 #define SYS_getrandom 318
+#define SYS_exit_group 231
 
 #define AT_FDCWD (-100)
 #define O_RDONLY 0
@@ -219,6 +220,17 @@ u32 sa_std_process_id(void)
     long r = sys1(SYS_getpid);
     if (r < 0) { loud("sa_std_process_id", "getpid failed"); return 0; }
     return (u32)r;
+}
+
+/* sa_sys_exit -- the asm-route implementation behind the @extern in
+   sa_std/os/process.sai. Mirrors the libsa_std.a export
+   (src/runtime/sa_std/std_process.zig) and native sys_exit: the code is
+   truncated to u8 before exit_group, and the call never returns. Pure
+   freestanding syscall: no libc/crt objects enter the link. */
+void sa_sys_exit(i32 code)
+{
+    sys6(SYS_exit_group, (long)(u8)(u32)code, 0, 0, 0, 0, 0);
+    __builtin_unreachable();
 }
 
 /* ---------------- coop 协作调度协议 ---------------- */

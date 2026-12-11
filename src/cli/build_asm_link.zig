@@ -572,6 +572,14 @@ fn asmStdArchive(allocator: std.mem.Allocator) []const u8 {
     return allocator.dupe(u8, baked) catch "";
 }
 
+/// True when the emitted asm makes a direct call to sa_sys_exit (the
+/// @extern declared in sa_std/os/process.sai). The emitter writes exactly
+/// `call sa_sys_exit`; scanning the emitted text keeps the check in the
+/// link stage without re-parsing the .sa source.
+fn asmTextRefersToSysExit(text: []const u8) bool {
+    return std.mem.indexOf(u8, text, "call sa_sys_exit") != null;
+}
+
 fn libgccPath(allocator: std.mem.Allocator) ?[]const u8 {
     const p = envOr(allocator, "SA_ASM_LIBGCC", "");
     if (p.len > 0) return p;
@@ -668,6 +676,21 @@ pub fn linkAsmExe(
     const runtime_src = try externalStub(la, "runtime", runtime_stub);
     defer la.free(runtime_src);
     try writeStub(runtime_s, runtime_src);
+
+    // sa_sys_exit is provided by libsa_std_asm.a (the asm route's std
+    // archive, built for host linux x86-64 only). Without the archive a
+    // call to it would die in ld as a bare undefined reference. Reject
+    // loudly with a named diagnostic on any target/condition where the
+    // archive (and therefore the symbol) is unavailable.
+    const asm_text = sio.cwd().readFileAlloc(la, asm_path, 64 * 1024 * 1024) catch "";
+    if (asmTextRefersToSysExit(asm_text)) {
+        const archive = asmStdArchive(la);
+        defer if (archive.len != 0) la.free(archive);
+        if (archive.len == 0) {
+            try stderr.writeAll("error[asm-link]: UnsupportedSysExitSymbol: sa_sys_exit needs libsa_std_asm.a (host linux-x86-64 only); rebuild with `zig build` or use the LLVM route\n");
+            return false;
+        }
+    }
 
     return switch (selected) {
         .hosted => unreachable,
@@ -910,4 +933,10 @@ test "embedded runtime stub provides sa_chan_recv/send for the multipart archive
     try std.testing.expect(std.mem.indexOf(u8, runtime_stub, ".global sa_chan_recv") != null);
     try std.testing.expect(std.mem.indexOf(u8, runtime_stub, ".global sa_chan_send") != null);
     try std.testing.expect(std.mem.indexOf(u8, runtime_stub, "__sa_chan_value") != null);
+}
+
+test "asm sys_exit reference scan detects direct calls only" {
+    try std.testing.expect(asmTextRefersToSysExit("    call sa_sys_exit\n"));
+    try std.testing.expect(!asmTextRefersToSysExit("    call probe\n"));
+    try std.testing.expect(!asmTextRefersToSysExit(".global sa_sys_exit\n"));
 }
