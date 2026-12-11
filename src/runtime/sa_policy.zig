@@ -906,8 +906,9 @@ fn captureAuditLine(line: []const u8) void {
 }
 
 test "policy gate: missing context grants no category" {
+    const prev_context = active_context;
     clearContext();
-    defer clearContext();
+    defer active_context = prev_context;
     installAuditSink(null);
     const ops = [_]Resource{
         .{ .net = .{ .host = "127.0.0.1", .port = 1234 } },
@@ -925,8 +926,9 @@ test "policy gate: native code needs explicit host authority and it does not flo
     );
     var parent = PolicyContext.init(allocator, 10, policy);
     defer parent.deinit(allocator);
+    const prev_context = active_context;
     installContext(&parent);
-    defer clearContext();
+    defer active_context = prev_context;
     try std.testing.expect(!allowsUnconfinedHostInterop());
     parent.trusted_native = true;
     try std.testing.expect(allowsUnconfinedHostInterop());
@@ -954,8 +956,9 @@ test "policy gate: denial is audited, token allows exactly once, base allow keep
     const policy = try parsePolicyJson(allocator, "{\"permissions\":{\"env\":{\"allow\":[\"PUBLIC\"]}}}");
     var ctx = PolicyContext.init(allocator, 9, policy);
     defer ctx.deinit(allocator);
+    const prev_context = active_context;
     installContext(&ctx);
-    defer clearContext();
+    defer active_context = prev_context;
 
     // Denied by policy, audited once.
     try std.testing.expect(!gate(allocator, .{ .env = "SECRET" }, 100));

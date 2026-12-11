@@ -274,12 +274,11 @@ test "policy gate intercepts fs open and process spawn at the std surface" {
     var process_handle: u64 = 0;
     try std.testing.expectEqual(SA_STD_ERR_PERMISSION_DENIED, sa_std_process_run(&argv, argv.len, &process_handle));
 
-    // Without a context the same calls go through (host enforces
-    // "no policy, no start" at its own surface, not in the library).
+    // Without a context the same calls are rejected (RT-01: gated
+    // operations do not acquire authority from an absent policy).
     sa_policy.clearContext();
-    try std.testing.expectEqual(SA_STD_OK, sa_std_fs_open_read(path.ptr, path.len, &handle));
-    try std.testing.expect(handle != 0);
-    _ = sa_std_close(handle);
+    try std.testing.expectEqual(SA_STD_ERR_PERMISSION_DENIED, sa_std_fs_open_read(path.ptr, path.len, &handle));
+    try std.testing.expectEqual(@as(u64, 0), handle);
 }
 
 test "num checked arithmetic returns exact results incl. boundaries" {
