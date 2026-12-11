@@ -186,8 +186,12 @@ were repaired, a retention block at the end of `src/runtime/sa_std_windows.zig`
 forces analysis of every w declaration, and
 `tools/policy/check-windows-stage.sh` gates it (cross-compile; a
 reintroduced alias error fails the gate). The archive is now ~9.4 MB with
-700 text symbols including `sa_env_get` and `sa_std_fs_exists`. This is
-analysis and link evidence only, still no Windows execution witness. Do not
+700 text symbols including `sa_env_get` and `sa_std_fs_exists`. Execution
+witness (wine64 9.0, 2026-12-11, probe exe linked against that archive):
+missing policy denies `sa_env_get`/`sa_env_vars_json` (handle 0); scoped
+`env.allow` admits the named key only, whole-table export still denied;
+`SA_POLICY_ALLOW_ALL=1` admits both with the audit trace. That is wine
+evidence, not a native Windows host run. Do not
 expose untested capability-bearing entrypoints merely to make the name
 count green.
 
