@@ -1,0 +1,7 @@
+@id(x: i32) -> i32:
+L_ENTRY:
+    return x
+
+@main() -> i32:
+    v = call @id(42)
+    return v

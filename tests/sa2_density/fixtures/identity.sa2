@@ -1,0 +1,5 @@
+id(x: i32) -> i32: x
+
+@main() -> i32:
+    v = call @id(42)
+    v
