@@ -634,7 +634,7 @@ pub fn executeWithWritersAndOptionsImpl(
             const owned_out = if (out_path) |p| p else try deriveOutputPath(allocator, final_source_path, if (asm_driver != null) ".exe" else ".s");
             defer if (out_path == null) allocator.free(owned_out);
             configureCompileDiagnostics(&compile_options, json_mode);
-            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, hosted_module, asm_driver, compile_options.asm_opt, compile_options.asm_retpoline, compile_options.asm_cet_endbr64, stderr, if (json_mode) .json else .human);
+            return try executeBuildAsm(allocator, final_source_path, if (out_path) |p| p else owned_out, lib_mode, hosted_module, asm_driver, compile_options, stderr, if (json_mode) .json else .human);
         },
         .bc2sa => {
             if (args.len < 3) return error.MissingSourcePath;

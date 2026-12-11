@@ -548,9 +548,14 @@ pub fn executeBuildC(allocator: std.mem.Allocator, source_path: []const u8, out_
     }
 }
 
-/// x86-64 asm backend entry point. This path deliberately does not call
-/// compileSource: emit_x86 consumes the .sa source text itself (macros,
-/// #def, @const) and emits GNU as AT&T assembly. No LLVM is involved.
+/// x86-64 asm backend entry point. emit_x86 consumes the .sa source
+/// text itself (macros, #def, @const) and emits GNU as AT&T assembly;
+/// no LLVM is involved. Program mode still runs compileSource first so
+/// the referee ownership checks (MemoryLeak, UseAfterMove,
+/// BorrowConflict, ...) reject exactly what the LLVM/C/JS/WASM routes
+/// reject (muse 48662). --lib module fragments skip the gate: the
+/// sa_std archive prep emits one module at a time, and a lone module
+/// is not a whole program for the referee.
 pub fn executeBuildAsm(
     allocator: std.mem.Allocator,
     source_path: []const u8,
@@ -558,13 +563,13 @@ pub fn executeBuildAsm(
     lib_mode: bool,
     hosted_module: bool,
     asm_driver: ?build_asm_link.AsmDriver,
-    asm_opt: emit_options.AsmOptMode,
-    asm_retpoline: emit_options.AsmSecurityFlag,
-    asm_cet: emit_options.AsmSecurityFlag,
+    compile_options: CompileOptions,
     stderr: anytype,
     diagnostics_mode: DiagnosticsMode,
 ) !u8 {
-    _ = diagnostics_mode;
+    const asm_opt = compile_options.asm_opt;
+    const asm_retpoline = compile_options.asm_retpoline;
+    const asm_cet = compile_options.asm_cet_endbr64;
     if (hosted_module and !lib_mode) {
         try stderr.writeAll("error: --asm-hosted-module requires --lib; select --asm-driver=hosted to link a program\n");
         return 1;
@@ -572,6 +577,22 @@ pub fn executeBuildAsm(
     if (lib_mode and asm_driver != null) {
         try stderr.writeAll("error: --asm-driver cannot be combined with --lib (a module object has no entry point to link)\n");
         return 1;
+    }
+    if (!lib_mode) {
+        // Ownership gate (muse 48662): verify before emitting, with the
+        // same trap report the other backends print. The verified form
+        // is discarded; emit_x86 re-reads the source text below.
+        const compiled = try compileSource(allocator, source_path, compile_options);
+        switch (compiled) {
+            .trap => |report| {
+                try printTrapReport(stderr, report, diagnostics_mode);
+                return 1;
+            },
+            .ok => |ok| {
+                var owned = ok;
+                owned.deinit(allocator);
+            },
+        }
     }
     // When a末段 driver is selected, `out_path` is the executable and the
     // emitted assembly goes to a sibling intermediate file. Without it the
