@@ -1,0 +1,4 @@
+@main() -> i32:
+    tmp_1 = 5
+    store = tmp_1
+    return store

@@ -1,0 +1,8 @@
+@ffi_wrapper noop() -> i32:
+    return 0
+
+@main() -> i32:
+    tmp_1 = 5
+    store = tmp_1
+    call @noop()
+    return store

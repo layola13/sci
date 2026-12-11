@@ -1,0 +1,3 @@
+@main() -> i32:
+    atomic_store = 5
+    return atomic_store

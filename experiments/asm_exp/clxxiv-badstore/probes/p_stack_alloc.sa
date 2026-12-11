@@ -1,0 +1,3 @@
+@main() -> i32:
+    stack_alloc = 5
+    return stack_alloc

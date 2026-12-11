@@ -1,0 +1,5 @@
+@main() -> i32:
+    slot = stack_alloc 8
+    store slot+0, 42 as i64
+    v = load slot+0 as i64
+    return v

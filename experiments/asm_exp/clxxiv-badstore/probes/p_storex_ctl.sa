@@ -1,0 +1,3 @@
+@main() -> i32:
+    storex = 5
+    return storex

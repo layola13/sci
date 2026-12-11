@@ -138,6 +138,22 @@ fn isIdentChar(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c == '_' or c == '%' or c == '$';
 }
 
+/// DEF-ASM-BADSTORE-SLAREDIS (clxxiv): true when the line is an assignment
+/// whose LHS is a bare name that starts with the instruction keyword kw
+/// (store = tmp_1, return_value = 5, jmp_x = 5). Such lines belong to the
+/// assignment handler, not to the keyword instruction branch: claiming
+/// them either fails the build (BadStore/BadWipe/BadOp/BadBranch), makes
+/// the assembler reject the output (jmp), or silently emits a return of a
+/// garbage operand (return).
+fn isAssignToKeyword(line: []const u8, kw: []const u8) bool {
+    if (!std.mem.startsWith(u8, line, kw)) return false;
+    const rest = line[kw.len..];
+    if (rest.len == 0) return false;
+    if (isIdentChar(rest[0])) return true;
+    const t = std.mem.trimStart(u8, rest, " \t");
+    return t.len > 0 and t[0] == '=';
+}
+
 fn stripComment(raw: []const u8) []const u8 {
     const line = std.mem.trim(u8, raw, " \t\r");
     // `//` inside a string literal is data, not a comment: real corpora use
@@ -752,13 +768,24 @@ fn collectVarNames(func: *Func, raw: []const u8) !void {
         } else if (isIdentChar(dest[0])) _ = try func.reserve(dest, 8);
         return;
     }
-    if (std.mem.startsWith(u8, line, "store ")) {
+    // DEF-ASM-BADSTORE-SLAREDIS G1 addendum: the comma test alone cannot
+    // tell a store instruction from an assignment whose RHS holds a comma
+    // (store = add x, y / store = call f(a, b); 18691 such RHS-comma
+    // assignments exist in slaredis main.sa, so the shape is live):
+    // parseOperand("= add x") is .variable, not .slot, so the comma branch
+    // would return here without reserving `store`. Exclude assignments
+    // outright with the same guard the emit loop uses; a true store
+    // instruction never has '=' as its first operand character.
+    if (std.mem.startsWith(u8, line, "store ") and !isAssignToKeyword(line, "store")) {
         const rest = line[6..];
         if (std.mem.indexOfScalar(u8, rest, ',')) |comma| {
             const target = parseOperand(rest[0..comma]);
             if (target == .slot) _ = try func.reserve(target.slot.name, 8);
+            return;
         }
-        return;
+        // No comma means this is an assignment (store = X), not a store
+        // instruction: fall through to the '=' branch below so the name
+        // gets a slot.
     }
     if (std.mem.indexOfScalar(u8, line, '=')) |eq| {
         const dests = std.mem.trim(u8, line[0..eq], " \t");
@@ -4257,7 +4284,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
                 continue;
             }
         }
-        if (std.mem.startsWith(u8, line, "stack_alloc") or std.mem.startsWith(u8, line, "@")) continue;
+        if ((std.mem.startsWith(u8, line, "stack_alloc") and !isAssignToKeyword(line, "stack_alloc")) or std.mem.startsWith(u8, line, "@")) continue;
         if (line.len >= 2 and line[0] == '$' and line[line.len - 1] == '$') {
             func.const_vals.clearRetainingCapacity();
             func.r11_var = null;
@@ -4280,7 +4307,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try emitEpilogue(writer, func);
             continue;
         }
-        if (std.mem.startsWith(u8, line, "return")) {
+        if (std.mem.startsWith(u8, line, "return") and !isAssignToKeyword(line, "return")) {
             const rest = std.mem.trim(u8, line[6..], " \t");
             if (rest.len != 0) try evalOperand(writer, func, parseOperand(rest), "rax");
             func.const_vals.clearRetainingCapacity();
@@ -4295,14 +4322,14 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try emitEpilogue(writer, func);
             continue;
         }
-        if (std.mem.startsWith(u8, line, "jmp")) {
+        if (std.mem.startsWith(u8, line, "jmp") and !isAssignToKeyword(line, "jmp")) {
             const target = try resolveForwardTarget(func, line[3..]);
             func.const_vals.clearRetainingCapacity();
             func.r11_var = null;
             try encoder.line(writer, "    jmp {s}", .{target});
             continue;
         }
-        if (std.mem.startsWith(u8, line, "br_null")) {
+        if (std.mem.startsWith(u8, line, "br_null") and !isAssignToKeyword(line, "br_null")) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
             const cond = std.mem.trim(u8, line[7..arrow], " \t");
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
@@ -4322,7 +4349,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jmp {s}", .{t1});
             continue;
         }
-        if (isBranch(line)) {
+        if (isBranch(line) and !isAssignToKeyword(line, "br")) {
             const arrow = std.mem.indexOf(u8, line, "->") orelse return error.BadBranch;
             const cond = std.mem.trim(u8, line[2..arrow], " \t");
             const targets = try splitOperandList(line[arrow + 2 ..], func.var_offsets.allocator);
@@ -4342,7 +4369,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.line(writer, "    jmp {s}", .{t1});
             continue;
         }
-        if (std.mem.startsWith(u8, line, "atomic_store ")) {
+        if (std.mem.startsWith(u8, line, "atomic_store ") and !isAssignToKeyword(line, "atomic_store")) {
             const rest = line[13..];
             const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
             const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
@@ -4363,7 +4390,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // emitter's frame-slot dead-store pass nor the peephole's movq
         // store/load forwarding can remove them. The SA_WIPE_STORE marker
         // makes the guarantee machine-checkable by the emitted-shape gate.
-        if (std.mem.startsWith(u8, line, "wipe ")) {
+        if (std.mem.startsWith(u8, line, "wipe ") and !isAssignToKeyword(line, "wipe")) {
             const args = try splitOperandList(line[5..], func.var_offsets.allocator);
             if (args.items.len != 2) return error.BadWipe;
             const ptr_text = std.mem.trim(u8, args.items[0], " \t");
@@ -4436,7 +4463,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // Bulk byte-copy primitive: emit one inline rep movsb block instead
         // of a per-byte store loop. dst->rdi, src->rsi, count->rcx are all
         // scratch registers in the frame layout used by this backend.
-        if (std.mem.startsWith(u8, line, "memcpy ")) {
+        if (std.mem.startsWith(u8, line, "memcpy ") and !isAssignToKeyword(line, "memcpy")) {
             const args = try splitOperandList(line[7..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
@@ -4448,7 +4475,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // Bulk byte-fill primitive: emit one inline rep stosb block instead
         // of a per-byte store loop. al = val, rdi = dst, rcx = count are all
         // scratch registers in the frame layout used by this backend.
-        if (std.mem.startsWith(u8, line, "memset ")) {
+        if (std.mem.startsWith(u8, line, "memset ") and !isAssignToKeyword(line, "memset")) {
             const args = try splitOperandList(line[7..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
@@ -4463,7 +4490,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
         // movsb; dst>src AND overlapping (dst < src+n) -> std + rep movsb
         // (backward) then cld. A leading cld guarantees DF=0 on every exit
         // path, including n==0 (DF discipline matches seg-50 memcpy).
-        if (std.mem.startsWith(u8, line, "memmove ")) {
+        if (std.mem.startsWith(u8, line, "memmove ") and !isAssignToKeyword(line, "memmove")) {
             const args = try splitOperandList(line[8..], func.var_offsets.allocator);
             if (args.items.len < 3) return error.BadOp;
             try evalOperand(writer, func, parseOperand(std.mem.trim(u8, args.items[0], " \t")), "rdi");
@@ -4494,7 +4521,7 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try encoder.label(writer, end_label);
             continue;
         }
-        if (std.mem.startsWith(u8, line, "store ")) {
+        if (std.mem.startsWith(u8, line, "store ") and !isAssignToKeyword(line, "store")) {
             const rest = line[6..];
             const comma = std.mem.indexOfScalar(u8, rest, ',') orelse return error.BadStore;
             const target = parseOperand(std.mem.trim(u8, rest[0..comma], " \t"));
