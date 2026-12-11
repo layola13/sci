@@ -632,6 +632,41 @@ static void normalize_triple_for_llvm(const char *triple, char *out, size_t out_
     snprintf(out, out_len, "%s", triple);
 }
 
+/* ISA cap for x86_64 object emission (muse 48081), the shim-side twin
+ * of the zig cc -mcpu=x86_64_v3 cap in src/driver/zigcc.zig (47937).
+ * Probing the host CPU (the old native path) lets an AVX512 build
+ * machine stamp EVEX instructions (ymm16-31, vpermt2d) into SA
+ * objects, which then SIGILL on AVX2-only machines even though the
+ * shipped sa_std archive only assumes the x86-64-v3 level. Pin every
+ * x86_64/amd64 triple -- native or cross -- to x86-64-v3 so the
+ * ceiling does not depend on where the build ran or on whether the
+ * caller spelled the target out. Non-x86_64 keeps the old behavior:
+ * host CPU for native, generic for cross. The returned strings are
+ * heap-owned (dispose with LLVMDisposeMessage) only when *owned is
+ * set. */
+static int triple_is_x86_64(const char *triple) {
+    if (triple == NULL) return 0;
+    if (strncmp(triple, "x86_64", 6) == 0 && (triple[6] == '-' || triple[6] == '\0')) return 1;
+    if (strncmp(triple, "amd64", 5) == 0 && (triple[5] == '-' || triple[5] == '\0')) return 1;
+    return 0;
+}
+
+static void select_target_cpu(const char *triple, int is_cross, char **cpu, char **features, int *owned) {
+    if (triple_is_x86_64(triple)) {
+        *cpu = (char *)"x86-64-v3";
+        *features = (char *)"";
+        *owned = 0;
+    } else if (is_cross) {
+        *cpu = (char *)"";
+        *features = (char *)"";
+        *owned = 0;
+    } else {
+        *cpu = LLVMGetHostCPUName();
+        *features = LLVMGetHostCPUFeatures();
+        *owned = 1;
+    }
+}
+
 /* DEF-SCI-BUILDEXE-LLVM-TARGET-HANG (xxxv): llvm::TargetRegistry
  * first use is not thread-safe; when the main thread and the CGU
  * workers each hit LLVMGetTargetFromTriple first (via
@@ -4332,17 +4367,15 @@ int sa_llvmc_emit_module_object(const SaModule *m, const char *out_path, int opt
         default: cg_opt = LLVMCodeGenLevelAggressive;  break;
     }
 
-    /* Use the host CPU so we get tuned codegen (equivalent to -mcpu=native);
-       for cross targets use the generic CPU instead. */
     char *cpu;
     char *features;
-    if (is_cross) { cpu = (char *)""; features = (char *)""; }
-    else { cpu = LLVMGetHostCPUName(); features = LLVMGetHostCPUFeatures(); }
+    int cpu_owned;
+    select_target_cpu(triple, is_cross, &cpu, &features, &cpu_owned);
     LLVMTargetMachineRef tm = LLVMCreateTargetMachine(
         target, triple, cpu, features,
         cg_opt, LLVMRelocDefault, LLVMCodeModelDefault
     );
-    if (!is_cross) {
+    if (cpu_owned) {
         LLVMDisposeMessage(cpu);
         LLVMDisposeMessage(features);
     }
@@ -4409,13 +4442,13 @@ int sa_llvmc_emit_module_artifacts(const SaModule *m, const char *out_bitcode_pa
 
     char *cpu;
     char *features;
-    if (is_cross) { cpu = (char *)""; features = (char *)""; }
-    else { cpu = LLVMGetHostCPUName(); features = LLVMGetHostCPUFeatures(); }
+    int cpu_owned;
+    select_target_cpu(triple, is_cross, &cpu, &features, &cpu_owned);
     LLVMTargetMachineRef tm = LLVMCreateTargetMachine(
         target, triple, cpu, features,
         cg_opt, LLVMRelocPIC, LLVMCodeModelDefault
     );
-    if (!is_cross) {
+    if (cpu_owned) {
         LLVMDisposeMessage(cpu);
         LLVMDisposeMessage(features);
     }
