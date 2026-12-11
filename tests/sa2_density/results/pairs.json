@@ -1,0 +1,62 @@
+{
+  "tail": {
+    "same_bytes": true,
+    "explicit_asm_exit": 42,
+    "new_asm_exit": 42
+  },
+  "semi": {
+    "same_bytes": true,
+    "explicit_asm_exit": 5,
+    "new_asm_exit": 5
+  },
+  "brace": {
+    "same_bytes": true,
+    "explicit_asm_exit": 17,
+    "new_asm_exit": 17
+  },
+  "identity": {
+    "same_bytes": true,
+    "explicit_asm_exit": 42,
+    "new_asm_exit": 42
+  },
+  "brace.interface": {
+    "error": "DensityInterfaceRequired",
+    "line": 1
+  },
+  "tail.interface": {
+    "error": "DensityInterfaceRequired",
+    "line": 2
+  },
+  "brace.body": {
+    "error": "DensityCompactFunction",
+    "line": 1
+  },
+  "brace.arm": {
+    "error": "DensityCompactBranch",
+    "line": 3
+  },
+  "brace.location": {
+    "error": "DensityTailUnknown",
+    "line": 3
+  },
+  "semi.inline": {
+    "error": "DensitySemicolonBoundary",
+    "line": 3
+  },
+  "semi.brace": {
+    "error": "DensitySemicolonBoundary",
+    "line": 3
+  },
+  "tail.nonfinal": {
+    "error": "DensityTailNotFinal",
+    "line": 3
+  },
+  "tail.unit": {
+    "error": "DensityTailUnit",
+    "line": 3
+  },
+  "tail.unknown": {
+    "error": "DensityTailUnknown",
+    "line": 3
+  }
+}

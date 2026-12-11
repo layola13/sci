@@ -1,0 +1,863 @@
+{
+  "totals": {
+    "tail": {
+      "lines": 20356,
+      "tokens": 99416,
+      "expanded_lines": 21020,
+      "hits": 225,
+      "changed_files": 22
+    },
+    "semicolon": {
+      "lines": 20356,
+      "tokens": 99416,
+      "expanded_lines": 21020,
+      "hits": 0,
+      "changed_files": 0
+    },
+    "brace": {
+      "lines": 20354,
+      "tokens": 99414,
+      "expanded_lines": 21020,
+      "hits": 1,
+      "changed_files": 1
+    }
+  },
+  "rows": [
+    {
+      "path": "experiments/sa2/harden1/barrier.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 102,
+          "tokens": 418,
+          "expanded_lines": 105,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {
+            "not-body-tail": 1
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 102,
+          "tokens": 418,
+          "expanded_lines": 105,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 102
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 102,
+          "tokens": 418,
+          "expanded_lines": 105,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 1,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/growvec.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 329,
+          "tokens": 1108,
+          "expanded_lines": 331,
+          "rewrites": {
+            "terminal-atom": 8
+          },
+          "not_rewritten": {
+            "not-body-tail": 1,
+            "unit-return": 1
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 329,
+          "tokens": 1108,
+          "expanded_lines": 331,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 329
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 329,
+          "tokens": 1108,
+          "expanded_lines": 331,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 9,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/mock_io.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 165,
+          "tokens": 766,
+          "expanded_lines": 172,
+          "rewrites": {
+            "terminal-atom": 4
+          },
+          "not_rewritten": {
+            "unit-return": 2
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 165,
+          "tokens": 766,
+          "expanded_lines": 172,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 165
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 165,
+          "tokens": 766,
+          "expanded_lines": 172,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 6,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/mpsc_list.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 259,
+          "tokens": 1209,
+          "expanded_lines": 260,
+          "rewrites": {
+            "terminal-atom": 2
+          },
+          "not_rewritten": {
+            "unit-return": 3,
+            "not-body-tail": 3
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 259,
+          "tokens": 1209,
+          "expanded_lines": 260,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 259
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 259,
+          "tokens": 1209,
+          "expanded_lines": 260,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 5,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/mutex.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 177,
+          "tokens": 808,
+          "expanded_lines": 185,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {
+            "unit-return": 1,
+            "not-body-tail": 1
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 177,
+          "tokens": 808,
+          "expanded_lines": 185,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 177
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 177,
+          "tokens": 808,
+          "expanded_lines": 185,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 2,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/once.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 371,
+          "tokens": 2009,
+          "expanded_lines": 375,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {
+            "unit-return": 1,
+            "not-body-tail": 1
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 371,
+          "tokens": 2009,
+          "expanded_lines": 375,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 371
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 371,
+          "tokens": 2009,
+          "expanded_lines": 375,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 2
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/raw.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 336,
+          "tokens": 1294,
+          "expanded_lines": 340,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {
+            "unit-return": 5
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 336,
+          "tokens": 1294,
+          "expanded_lines": 340,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 336
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 336,
+          "tokens": 1294,
+          "expanded_lines": 340,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 4
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden1/sort.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 157,
+          "tokens": 724,
+          "expanded_lines": 164,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {
+            "unit-return": 4
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 157,
+          "tokens": 724,
+          "expanded_lines": 164,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 157
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 157,
+          "tokens": 724,
+          "expanded_lines": 164,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 4,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/binary_heap.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 3000,
+          "tokens": 15594,
+          "expanded_lines": 3041,
+          "rewrites": {
+            "terminal-atom": 15
+          },
+          "not_rewritten": {
+            "unit-return": 28,
+            "not-body-tail": 6
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 3000,
+          "tokens": 15594,
+          "expanded_lines": 3041,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 3000
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 2998,
+          "tokens": 15592,
+          "expanded_lines": 3041,
+          "rewrites": {
+            "single-line-function": 1
+          },
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 29,
+            "compound-arm-or-noncanonical-indent": 4
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/btree_map.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 2310,
+          "tokens": 11034,
+          "expanded_lines": 2429,
+          "rewrites": {
+            "terminal-atom": 31
+          },
+          "not_rewritten": {
+            "not-body-tail": 21,
+            "unit-return": 14
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 2310,
+          "tokens": 11034,
+          "expanded_lines": 2429,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 2310
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 2310,
+          "tokens": 11034,
+          "expanded_lines": 2429,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 40,
+            "compound-arm-or-noncanonical-indent": 10
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/btree_set.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 1071,
+          "tokens": 5651,
+          "expanded_lines": 1100,
+          "rewrites": {
+            "terminal-atom": 23
+          },
+          "not_rewritten": {
+            "unit-return": 9,
+            "not-body-tail": 4
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 1071,
+          "tokens": 5651,
+          "expanded_lines": 1100,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 1071
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 1071,
+          "tokens": 5651,
+          "expanded_lines": 1100,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 31,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/hashmap.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 2718,
+          "tokens": 11918,
+          "expanded_lines": 2856,
+          "rewrites": {
+            "terminal-atom": 37
+          },
+          "not_rewritten": {
+            "unit-return": 20,
+            "not-body-tail": 28
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 2718,
+          "tokens": 11918,
+          "expanded_lines": 2856,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 2718
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 2718,
+          "tokens": 11918,
+          "expanded_lines": 2856,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 48,
+            "compound-arm-or-noncanonical-indent": 18
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/hashset.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 1058,
+          "tokens": 5430,
+          "expanded_lines": 1093,
+          "rewrites": {
+            "terminal-atom": 23
+          },
+          "not_rewritten": {
+            "unit-return": 8,
+            "not-body-tail": 4
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 1058,
+          "tokens": 5430,
+          "expanded_lines": 1093,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 1058
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 1058,
+          "tokens": 5430,
+          "expanded_lines": 1093,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 31,
+            "compound-arm-or-noncanonical-indent": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/linked_list.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 1142,
+          "tokens": 5399,
+          "expanded_lines": 1184,
+          "rewrites": {
+            "terminal-atom": 14
+          },
+          "not_rewritten": {
+            "unit-return": 8,
+            "not-body-tail": 10
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 1142,
+          "tokens": 5399,
+          "expanded_lines": 1184,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 1142
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 1142,
+          "tokens": 5399,
+          "expanded_lines": 1184,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 22,
+            "compound-arm-or-noncanonical-indent": 4
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/mpsc.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 772,
+          "tokens": 4147,
+          "expanded_lines": 787,
+          "rewrites": {
+            "terminal-atom": 4
+          },
+          "not_rewritten": {
+            "not-body-tail": 7
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 772,
+          "tokens": 4147,
+          "expanded_lines": 787,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 772
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 772,
+          "tokens": 4147,
+          "expanded_lines": 787,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 4,
+            "compound-arm-or-noncanonical-indent": 4
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/vec.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 1428,
+          "tokens": 5016,
+          "expanded_lines": 1530,
+          "rewrites": {
+            "terminal-atom": 24
+          },
+          "not_rewritten": {
+            "not-body-tail": 17,
+            "unit-return": 4
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 1428,
+          "tokens": 5016,
+          "expanded_lines": 1530,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 1428
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 1428,
+          "tokens": 5016,
+          "expanded_lines": 1530,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 27,
+            "compound-arm-or-noncanonical-indent": 7
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/sa2/harden2/vec_deque.sa2",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 4907,
+          "tokens": 26651,
+          "expanded_lines": 5009,
+          "rewrites": {
+            "terminal-atom": 29
+          },
+          "not_rewritten": {
+            "not-body-tail": 18,
+            "unit-return": 33
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 4907,
+          "tokens": 26651,
+          "expanded_lines": 5009,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 4907
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 4907,
+          "tokens": 26651,
+          "expanded_lines": 5009,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 47,
+            "compound-arm-or-noncanonical-indent": 18
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/asm_exp/programs/p1_arith.sa",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 6,
+          "tokens": 28,
+          "expanded_lines": 7,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {}
+        },
+        {
+          "stage": "semicolon",
+          "lines": 6,
+          "tokens": 28,
+          "expanded_lines": 7,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 6
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 6,
+          "tokens": 28,
+          "expanded_lines": 7,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/asm_exp/programs/p2_if.sa",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 9,
+          "tokens": 34,
+          "expanded_lines": 10,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {
+            "not-body-tail": 1
+          }
+        },
+        {
+          "stage": "semicolon",
+          "lines": 9,
+          "tokens": 34,
+          "expanded_lines": 10,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 9
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 9,
+          "tokens": 34,
+          "expanded_lines": 10,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/asm_exp/programs/p3_while.sa",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 22,
+          "tokens": 112,
+          "expanded_lines": 23,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {}
+        },
+        {
+          "stage": "semicolon",
+          "lines": 22,
+          "tokens": 112,
+          "expanded_lines": 23,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 22
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 22,
+          "tokens": 112,
+          "expanded_lines": 23,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 1
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/asm_exp/programs/p4_call.sa",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 9,
+          "tokens": 37,
+          "expanded_lines": 10,
+          "rewrites": {
+            "terminal-atom": 2
+          },
+          "not_rewritten": {}
+        },
+        {
+          "stage": "semicolon",
+          "lines": 9,
+          "tokens": 37,
+          "expanded_lines": 10,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 9
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 9,
+          "tokens": 37,
+          "expanded_lines": 10,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 2
+          }
+        }
+      ]
+    },
+    {
+      "path": "experiments/asm_exp/programs/p5_print.sa",
+      "stages": [
+        {
+          "stage": "tail",
+          "lines": 8,
+          "tokens": 29,
+          "expanded_lines": 9,
+          "rewrites": {
+            "terminal-atom": 1
+          },
+          "not_rewritten": {}
+        },
+        {
+          "stage": "semicolon",
+          "lines": 8,
+          "tokens": 29,
+          "expanded_lines": 9,
+          "rewrites": {},
+          "not_rewritten": {
+            "newline-already-terminates-statement": 8
+          }
+        },
+        {
+          "stage": "brace",
+          "lines": 8,
+          "tokens": 29,
+          "expanded_lines": 9,
+          "rewrites": {},
+          "not_rewritten": {
+            "function-not-single-canonical-atom": 1
+          }
+        }
+      ]
+    }
+  ],
+  "failures": []
+}
