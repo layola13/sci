@@ -225,9 +225,9 @@ L_SA2_loop_N_end:
 - 作用域栈：`scopes[0]` 是函数体；每个 `if` 臂（`then` / `else`）和每个循环体
   各压入一个子作用域。`if` 臂 `is_loop_body = false`，循环体 `is_loop_body = true`。
 - **声明**：形如 `name = ...` 的赋值，把 `name` 记入**当前最内层**作用域的
-  `decls`（首次赋值入列，同作用域内的再次赋值不重复入列）。
+  `decls`（首次赋值入列；重写仍可见的外层寄存器，不会把它变成当前分支独有的资源）。
 - **可释放声明（release-eligible）**：仅当 RHS 首 token 为 `alloc` 或 `call`
-  时，名字同时进入 `eligible`。这是词法分类，不是类型推导：
+  时，名字才可能进入 `eligible`。若同一文件的直接被调函数**明确声明**返回整数、浮点数或 bool，该结果不拥有资源；未知被调项保留原判定。不从函数体或使用点推导类型：
   - `stack_alloc` 结果不可显式释放（实测 `sa check` 报 `StackEscape`），不入 `eligible`；
   - `load` / 算术 / 比较等标量结果不补 `!`——标量 `!x` 虽是合法 no-op，但会把
     寄存器置为 Consumed，实测在循环头等汇合点触发 `PhiStateConflict`。

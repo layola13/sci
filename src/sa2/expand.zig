@@ -220,6 +220,7 @@ const Node = union(enum) {
 const FuncSig = struct {
     name: []const u8,
     returns_unit: bool,
+    scalar_result: bool,
 };
 
 // ---- Segment 36: imported signatures and provable fnptr bindings ---------
@@ -4025,6 +4026,7 @@ fn registerStringBinding(ctx: *Ctx, allocator: std.mem.Allocator, name: []const 
 const FuncHeader = struct {
     name: []const u8,
     returns_unit: bool,
+    scalar_result: bool,
     body: []const u8,
 };
 
@@ -4056,8 +4058,31 @@ fn parseFuncHeader(line: []const u8) ?FuncHeader {
     return .{
         .name = name,
         .returns_unit = std.mem.eql(u8, ret, "void") or std.mem.eql(u8, ret, "unit"),
+        .scalar_result = isScalarResultType(ret),
         .body = body,
     };
+}
+
+/// Only an explicit primitive return annotation in this source is evidence
+/// of a non-resource. Do not infer ownership from the body or the call site.
+fn isScalarResultType(ret: []const u8) bool {
+    for ([_][]const u8{ "bool", "i1", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "f32", "f64" }) |ty| {
+        if (std.mem.eql(u8, ret, ty)) return true;
+    }
+    return false;
+}
+
+fn scopeExitEligible(ctx: *const Ctx, rhs: []const u8) bool {
+    if (std.mem.startsWith(u8, rhs, "alloc ")) return true;
+    if (!std.mem.startsWith(u8, rhs, "call ")) return false;
+    const target = trim(rhs["call ".len..]);
+    if (target.len > 2 and target[0] == '@') {
+        if (std.mem.indexOfScalar(u8, target, '(')) |open| {
+            if (lookupFunc(ctx, trim(target[1..open]))) |sig| return !sig.scalar_result;
+        }
+    }
+    // Preserve the existing behavior for unannotated/unknown callees.
+    return true;
 }
 
 /// A top-level `[@]name(...) -> type:` line starts a function body. Other
@@ -4144,7 +4169,7 @@ fn prescanFunctionsAndVars(allocator: std.mem.Allocator, ctx: *Ctx, lines: []con
             std.mem.startsWith(u8, t, "/*") or std.mem.startsWith(u8, t, "*")) continue;
         if (parseFuncHeader(line)) |h| {
             if (lookupFunc(ctx, h.name) == null)
-                try ctx.funcs.append(allocator, .{ .name = h.name, .returns_unit = h.returns_unit });
+                try ctx.funcs.append(allocator, .{ .name = h.name, .returns_unit = h.returns_unit, .scalar_result = h.scalar_result });
             try collectParamNames(allocator, ctx, h);
             continue;
         }
@@ -6696,11 +6721,16 @@ fn emitNodes(
                 const dst = declName(t);
                 if (dst) |name| {
                     const cur = &state.scopes.items[state.scopes.items.len - 1];
-                    if (!inNames(cur.decls.items, name)) {
+                    // SA registers are function-local: writing an outer
+                    // binding in an arm does not make it arm-owned.
+                    const declared = for (state.scopes.items) |scope| {
+                        if (inNames(scope.decls.items, name)) break true;
+                    } else false;
+                    if (!declared) {
                         try cur.decls.append(allocator, name);
                         const eq = std.mem.indexOfScalar(u8, t, '=').?;
                         const rhs = trim(t[eq + 1 ..]);
-                        if (std.mem.startsWith(u8, rhs, "alloc ") or std.mem.startsWith(u8, rhs, "call ")) {
+                        if (scopeExitEligible(ctx, rhs)) {
                             try cur.eligible.append(allocator, name);
                         }
                     }
@@ -6858,7 +6888,7 @@ fn emitNodes(
 /// Bumped whenever expansion output for any input can change. The import-time
 /// cache key includes this string, so an expander upgrade can never reuse SA
 /// text produced by an older expander.
-pub const expander_version = "sa2-expand-v21";
+pub const expander_version = "sa2-expand-v22";
 
 /// Filled on failure with the 1-based .sa2 source line and a static reason.
 /// `msg` is owned by this module (a string literal), valid for the process.
@@ -11080,7 +11110,7 @@ test "segment38: expansion is deterministic and version is v16" {
         "    t = v.tag\n" ++
         "    return t\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
 }
 
 // ---- Segment 39: match on declared enums ---------------------------------
@@ -11281,7 +11311,7 @@ test "segment39: expansion is deterministic and version is v16" {
         "        }\n" ++
         "    }\n";
     try std.testing.expectEqualStrings(try expandForTest(a, src), try expandForTest(a, src));
-    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
 }
 
 // ---- Segment 40: Result and ? sugar ---------------------------------------
@@ -11467,7 +11497,7 @@ test "segment40: expansion is deterministic and version is v17" {
         "    !x\n" ++
         "    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
 }
 
 // ---- Segment 41: struct methods (C-style) -------------------------------
@@ -11621,7 +11651,7 @@ test "segment41: expansion is deterministic and version is v18" {
         "struct P {\n    x: i64,\n    fn sum(self: P) -> i64:\n        r = self.x\n        return r\n}\n" ++
         "@main() -> i32:\nL_ENTRY:\n    let p = P { x: 1 }\n    r = p.sum()\n    return r\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
 }
 
 // ---- Segment 42: trait contracts (checked, zero-footprint) ---------------
@@ -11765,7 +11795,7 @@ test "segment42: a typed receiver in a trait signature is a loud boundary" {
         error.TraitSigSelfTyped);
 }
 
-test "segment42: expansion is deterministic and version is v21" {
+test "segment42: expansion is deterministic and version is v22" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const src =
@@ -11773,7 +11803,7 @@ test "segment42: expansion is deterministic and version is v21" {
         "struct P {\n    x: i64,\n    fn f(self: P) -> i64:\n        r = self.x\n        !self\n        return r\n}\n" ++
         "impl T for P\n@main() -> i32:\nL_ENTRY:\n    return 0\n";
     try std.testing.expectEqualStrings(try expandForTest(arena.allocator(), src), try expandForTest(arena.allocator(), src));
-    try std.testing.expectEqualStrings("sa2-expand-v21", expander_version);
+    try std.testing.expectEqualStrings("sa2-expand-v22", expander_version);
 }
 
 test "scope exits: ownership and moves start fresh in each function" {
@@ -11813,4 +11843,23 @@ test "scope exits: a move-reassign call leaves its new destination live" {
     const text = try expandForTest(arena.allocator(),
         "@main() -> i32:\nL_ENTRY:\n    p = alloc 8\n    p = call @replace(^p)\n    return 3\n");
     try std.testing.expect(std.mem.indexOf(u8, text, "call @replace(^p)\n    !p\n    return 3") != null);
+}
+
+test "scope exits: a move-reassign inside an arm remains owned by its outer scope" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try expandForTest(arena.allocator(),
+        "@main(flag: i32) -> ^ptr:\nL_ENTRY:\n    p = alloc 8\n" ++
+        "    if flag {\n        p = call @replace(^p)\n    }\n    return p\n");
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, text, "!p\n"));
+}
+
+test "scope exits: a declared scalar result is not an owned value at another raw label" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const text = try expandForTest(arena.allocator(),
+        "@size() -> u64:\nL_ENTRY:\n    return 5\n" ++
+        "@main(flag: i32) -> i32:\nL_ENTRY:\n    br flag -> L_HIT, L_END\n" ++
+        "L_HIT:\n    n = call @size()\n    jmp L_END\nL_END:\n    return 0\n");
+    try std.testing.expectEqual(@as(usize, 0), std.mem.count(u8, text, "!n\n"));
 }
