@@ -344,13 +344,13 @@ fn runtimeBrokerProjectCreateTable(broker: *const RuntimeBroker, req: ?*const an
     const db = @import("project_db_create.zig");
     const out = if (resp) |raw| @as(*db.Response, @ptrCast(@alignCast(raw))) else return .invalid_request;
     out.* = .{ .publication = 0 };
-    const request = if (req) |raw| @as(*const db.Request, @ptrCast(@alignCast(raw))) else return .invalid_request;
-    if (request.table_len == 0 or request.table_len > 128) return .invalid_request;
+    const input = if (req) |raw| @as(*const db.Request, @ptrCast(@alignCast(raw))) else return .invalid_request;
     if (broker.authorization.project_root_object.fd == null) return .denied;
     const root = broker.authorization.effectiveProjectRoot();
     var arena = std.heap.ArenaAllocator.init(broker.allocator);
     defer arena.deinit();
     const a = arena.allocator();
+    const request=db.ownRequest(&arena,input.*) catch |err|return if(err==error.OutOfMemory).failed else .invalid_request;
     const table = request.table_ptr[0..request.table_len];
     const paths = db.names(a, table) catch return .invalid_request;
     // All grants precede any storage access; a plugin's manifest allow is
@@ -364,8 +364,8 @@ fn runtimeBrokerProjectCreateTable(broker: *const RuntimeBroker, req: ?*const an
             for ([_]@import("plugin_types.zig").FsPermissionOp{ .create, .write }) |op| if (!(broker.policy.allowsFs(a, root, op, label) catch return .failed)) return .denied;
         }
     }
-    db.shape(a, request, table, paths) catch return .invalid_request;
-    const result = db.publish(broker.authorization.project_root_object, a, paths, request) catch |err| return switch (err) {
+    db.shape(a, &request, table, paths) catch return .invalid_request;
+    const result = db.publish(broker.authorization.project_root_object, a, paths, &request) catch |err| return switch (err) {
         error.PolicyDenied => .denied,
         error.FileNotFound => .not_found,
         else => .failed,

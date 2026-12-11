@@ -18,6 +18,20 @@ pub const Request = extern struct {
     manifest_ptr: [*]const u8,
     manifest_len: usize,
 };
+/// All buffers consumed by catalog validation and publication belong to the
+/// invocation. The caller can finish with its legitimate request memory;
+/// this proposal does not depend on the foreign allocator or later reuse.
+pub fn ownRequest(arena:*std.heap.ArenaAllocator,header:Request)!Request {
+    if(header.table_len==0 or header.table_len>128 or header.iface_len==0 or header.iface_len>1024*1024 or
+        header.meta_len==0 or header.meta_len>1024*1024 or header.manifest_len==0 or header.manifest_len>32768)return error.BadInput;
+    const a=arena.allocator();
+    var result=header;
+    result.table_ptr=(try a.dupe(u8,header.table_ptr[0..header.table_len])).ptr;
+    result.iface_ptr=(try a.dupe(u8,header.iface_ptr[0..header.iface_len])).ptr;
+    result.meta_ptr=(try a.dupe(u8,header.meta_ptr[0..header.meta_len])).ptr;
+    result.manifest_ptr=(try a.dupe(u8,header.manifest_ptr[0..header.manifest_len])).ptr;
+    return result;
+}
 pub const Response = extern struct { publication: u32 };
 pub const Result = enum(u32) { not_published = 0, confirmed = 1, uncertain = 2, already_present = 3 };
 pub const Names = [7][]const u8;

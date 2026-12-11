@@ -242,3 +242,19 @@ test "two ordinary order plans on one base publish only the granted first transa
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok),runtime.runtimeBrokerCall(&reader,view_op,&vr,&result));
     try std.testing.expectEqualSlices(u8,first,buf[0..result.wal_len]);
 }
+
+test "a normal catalogue proposal owns its inputs when the caller reuses its scratch space" {
+    const db=@import("plugins/project_db_create.zig");
+    var arena=std.heap.ArenaAllocator.init(std.testing.allocator);defer arena.deinit();
+    var name="Orders".*;var iface="// fields: ID, CENTS".*;
+    var metadata="{\"rows\":0}".*;var manifest="{\"epoch\":0}".*;
+    const req=db.Request{.table_ptr=&name,.table_len=name.len,.schema_sha=orderDigest("ordinary schema"),
+        .iface_ptr=&iface,.iface_len=iface.len,.meta_ptr=&metadata,.meta_len=metadata.len,.manifest_ptr=&manifest,.manifest_len=manifest.len};
+    const first=try db.ownRequest(&arena,req);
+    // A parser reuses all of its ordinary scratch buffers for a future table.
+    @memcpy(&name,"Ledger");@memset(&iface,' ');@memset(&metadata,' ');@memset(&manifest,' ');
+    try std.testing.expectEqualStrings("Orders",first.table_ptr[0..first.table_len]);
+    try std.testing.expectEqualStrings("// fields: ID, CENTS",first.iface_ptr[0..first.iface_len]);
+    try std.testing.expectEqualStrings("{\"rows\":0}",first.meta_ptr[0..first.meta_len]);
+    try std.testing.expectEqualStrings("{\"epoch\":0}",first.manifest_ptr[0..first.manifest_len]);
+}

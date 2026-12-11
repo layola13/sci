@@ -180,3 +180,12 @@ checkpointed conflicts, unchanged files on refusal, an ordinary same-ID race
 with exactly one confirmation, and explicit refusal on an older host. No raw
 descriptor, native-child isolation, arbitrary SQL/index support or hardware
 power-loss conclusion follows.
+
+Before extending creation to additional catalogue generations, the original
+operation 9 now owns bounded copies of the header's table name, interface,
+metadata and manifest. Both validation and subsequent publication consume
+that one immutable proposal. Normal caller scratch reuse was checked directly;
+the named create-permission unit passed, the Linux SCI host built 3/3, and the
+real installed-plugin create test again refused all eight missing grants,
+confirmed exactly one of two ordinary concurrent creators, and reopened 256
+complete orders. This narrows an ownership boundary; it is not process isolation.
