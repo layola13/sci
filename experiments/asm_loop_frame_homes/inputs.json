@@ -1,0 +1,191 @@
+{
+  "sci_parent": "d85cec05e2d2cf96c6c88cf7e929fdb4319c05fc",
+  "sci_code_remote": "c731a7fa20777726992b941536826444120bd0c7",
+  "sci_tree": "201019a82fa8ba48c90b7f0a7c1521471d988471",
+  "slaredis": "7e63f7d40c142ad6119fbc6bb8b91f175e1a628f",
+  "slanginx_public": "2f9f8e2d75fabd8d469aec1ccbce1f861c42e280",
+  "compiler_sha256": "b6107d5804387e9fd24032bf378ed4c6c6b58a63586b5527439bf86d49e1446f",
+  "client_sha256": "45ca0f3dab87d0205c5c7b503ee40fd6020e736f49358fb9f7c6afcf04311123",
+  "sdk_sha256": "bc63f4fbed321da17b5452944cfa46500a384fb5bed8642f0adc735fe3f02b64",
+  "asm_modules_sha256": "b3a4b17b97afd8e9e58bae164b0c2e7f1dec3c6831ec4cbbaf50c8b10a542363",
+  "kernel": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "apps": {
+    "redis": {
+      "sa_sha256": "af95487ab246aad2638818f9a23b321b40460d3f69c494361a959f77bde5438f",
+      "original_asm_elf_sha256": "0a2825a5af3934143587236c15398328dccae4deebb083da65dcfe5b5840f43b",
+      "off_elf_sha256": "6d77fc52599202ff90733fd6ce6d0708d7072f8ebf51a560744578f14ff10cbb",
+      "on_elf_sha256": "574c051ca5485e51530f40047100071e6f53eca4f76d250653910d6fc0d8ff4c",
+      "llvm_elf_sha256": "55e0804bc46103124e72b8ff56c193cbe9b04da976598f6e7f61acb7c2cad79f",
+      "original_matches_off_linked_sections": true,
+      "off_sections": {
+        ".text": {
+          "size": 1750877,
+          "sha256": "5bb0768f05a46581f2ac9700b2433a544cda96b50bac2e6dd32cdf2d52c95a1d"
+        },
+        ".rodata": {
+          "size": 174516,
+          "sha256": "19b1af35efd1a39561df7a15df8d2cef978cd20f71e6620f7826541c21ffa3b2"
+        },
+        ".data": {
+          "size": 19640,
+          "sha256": "66655e9608200c114cabaa950fa914732e5f98c80034ecb77870c46298c8a9a1"
+        }
+      },
+      "on_sections": {
+        ".text": {
+          "size": 1751005,
+          "sha256": "c22bb1dcdc873d12d0ded95cdbbcfbc5620da0bf21fdf30d487012403b0012b5"
+        },
+        ".rodata": {
+          "size": 174516,
+          "sha256": "5c624581b96612340640669845341451c82a561fe0cf01ba28613fe33cb5b4dd"
+        },
+        ".data": {
+          "size": 19640,
+          "sha256": "85ce31686b9ce0a102aebd5415c9bfa13a5568cd3699ea165d5b70db63b8350c"
+        }
+      },
+      "off_asm_sha256": "784b3605867ddd744384df702ef8e358822302a0677141cd60185a7d4b3ca573",
+      "on_asm_sha256": "9d68e7e62777162f73ef0fcaf766ec653bc69cdf913687ba333adf5f186452a7",
+      "changed_asm_functions": [
+        "sla__idx_probe__sret",
+        "sla__idx_probe_view__sret",
+        "sla__store__idx_probe__sret",
+        "sla__view__idx_probe_view__sret"
+      ],
+      "linked_probe": {
+        "off": {
+          "start": "0x499b41",
+          "size": 1413,
+          "instructions": 340,
+          "explicit_frame_word_moves": 115,
+          "calls": 1,
+          "returns": 7
+        },
+        "on": {
+          "start": "0x499b7b",
+          "size": 1442,
+          "instructions": 356,
+          "explicit_frame_word_moves": 96,
+          "calls": 1,
+          "returns": 7
+        }
+      }
+    },
+    "nginx": {
+      "sa_sha256": "e68c0489ff75e359b8ecf2bd2bb771de6a29ab1b0504564f5fdba23c71f2fdb5",
+      "original_asm_elf_sha256": "16d820eeae79d3e1bd5560c498177699a48a8060c9bad27cf980f3e313e23de1",
+      "off_elf_sha256": "dd88a907e810866597fcb9b71e1bb92dd5d0831a74370dd3416c7e0720051a89",
+      "on_elf_sha256": "be7d04ce3544c9f675ed1c21c445a0cdf01bc98f9408010c250dcd694f02acde",
+      "llvm_elf_sha256": "5788341cd10f1f9b13c4a14cb23b488e0dd97249e8bb215cb021231bdd07b335",
+      "original_matches_off_linked_sections": true,
+      "off_sections": {
+        ".text": {
+          "size": 1606317,
+          "sha256": "c79047dfdd37b42e2aedd8d706d44a41d927202d833fc540d5bd3bcc46a60439"
+        },
+        ".rodata": {
+          "size": 199144,
+          "sha256": "05580fec69880e69bfadb94e4bb83b84324ed14439bf3db535456a49258ba00a"
+        },
+        ".data": {
+          "size": 19600,
+          "sha256": "e254a7bd95eb3e5c506961360810ae0588842acfb4fa60f63850164c563c0d71"
+        }
+      },
+      "on_sections": {
+        ".text": {
+          "size": 1606317,
+          "sha256": "c79047dfdd37b42e2aedd8d706d44a41d927202d833fc540d5bd3bcc46a60439"
+        },
+        ".rodata": {
+          "size": 199144,
+          "sha256": "05580fec69880e69bfadb94e4bb83b84324ed14439bf3db535456a49258ba00a"
+        },
+        ".data": {
+          "size": 19600,
+          "sha256": "e254a7bd95eb3e5c506961360810ae0588842acfb4fa60f63850164c563c0d71"
+        }
+      },
+      "off_asm_sha256": "6c1eddcf0febbe510799ea4c433f86b1ef8fe75bc59224c3b71f4356021e76bd",
+      "on_asm_sha256": "6c1eddcf0febbe510799ea4c433f86b1ef8fe75bc59224c3b71f4356021e76bd",
+      "changed_asm_functions": []
+    }
+  },
+  "single_key_observed": {
+    "counts": [
+      "matched-machine-frame-word counts: returns=4096 loads=167936 stores=176128 save-subset=0 restore-subset=0",
+      "matched-machine-frame-word counts: returns=4096 loads=139264 stores=159744 save-subset=8192 restore-subset=8192"
+    ],
+    "same_label_hits_sha256": "4e148f708499db2fc0e0b859d171f8ed3c4db5c643971369d3a0eb359554a060",
+    "same_label_hits": [
+      4096,
+      0,
+      0,
+      4096,
+      4096,
+      4096,
+      4096,
+      0,
+      4096,
+      0,
+      0,
+      0,
+      0,
+      0,
+      4096,
+      0,
+      0,
+      0,
+      0,
+      4096,
+      0,
+      4096,
+      4096,
+      0,
+      4096,
+      4096,
+      0,
+      4096,
+      4096,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "nominal_fixture": "4162 complete responses on each version before counted 4096 single-key hits; independent private salts, observed control block hit vectors identical"
+  },
+  "app_controls": [
+    "PASS model=poll, carriers_requested=1, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=poll, carriers_requested=1, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=poll, carriers_requested=2, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=poll, carriers_requested=2, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=poll, carriers_requested=default, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=poll, carriers_requested=default, observed_process_threads=1, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS poll: 5528-byte AOF, stable expiration, ordered list, two exact decimal scores, 5200-byte value, counter=2 after a fresh process",
+    "PASS model=default, carriers_requested=1, observed_process_threads=3, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=default, carriers_requested=1, observed_process_threads=3, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=default, carriers_requested=2, observed_process_threads=4, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=default, carriers_requested=2, observed_process_threads=4, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=default, carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 1 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS model=default, carriers_requested=default, observed_process_threads=11, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready PING + 4 client(s) x 7 valid commands; exact responses, server alive",
+    "PASS default: 5528-byte AOF, stable expiration, ordered list, two exact decimal scores, 5200-byte value, counter=2 after a fresh process",
+    "PASS default merged workers; carriers_requested=2, observed_process_threads=4, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 4 client(s) x 4 keepalive replies, 32 B GET/HEAD/404; 17 exact access lines; server alive",
+    "PASS default merged workers; carriers_requested=2, observed_process_threads=4, server_affinity=[0, 1, 2, 3, 4, 5, 6, 7, 8]; 1 ready + 4 client(s) x 4 churn replies, 32 B GET/HEAD/404; 17 exact access lines; server alive"
+  ],
+  "completion_diagnostic": {
+    "client_sha256": "35db0c58e21b524c875333f7efdaa4cf73b56c995420e036d70f8ad34ca1506c",
+    "rows": 24,
+    "correct_timed_frames": 2400000,
+    "offered_rps": 150000,
+    "upper_p99_semantics": "duration from submitting one 16-frame pipeline on a persistent connection to observing the last byte of each individual response at user space. Co-arriving frames share the same recv timestamp. Fixed offered rate, not a peak-throughput ratio."
+  }
+}

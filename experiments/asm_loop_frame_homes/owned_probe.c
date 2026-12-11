@@ -10,6 +10,9 @@ extern uint64_t sla__view_classify(Vec *,void *);
 extern Vec *sla__view_exec(void *,uint64_t,Vec *,void *,int64_t,Vec *),*sa_vec_new(void);
 extern void sa_vec_free(Vec *),sa_mem_free(void *);
 uint64_t measured_probe_returns;
+#ifdef COUNT_FRAME_MOVES
+uint64_t measured_frame_loads,measured_frame_stores,measured_home_saves,measured_home_restores,measured_frame_blocks[256];
+#endif
 static void check(int found,const char *message) { if(!found) {fprintf(stderr,"fixture failed: %s\n",message);exit(2);} }
 static void request(void*s,const char*op,const char*key,const char*val,const char*expected) {
     char frame[320];int len=val?snprintf(frame,sizeof frame,"*3\r\n$%zu\r\n%s\r\n$%zu\r\n%s\r\n$%zu\r\n%s\r\n",strlen(op),op,strlen(key),key,strlen(val),val):snprintf(frame,sizeof frame,"*2\r\n$%zu\r\n%s\r\n$%zu\r\n%s\r\n",strlen(op),op,strlen(key),key);
@@ -28,4 +31,17 @@ int main(void) {
     }
     request(s,"GET","still-not-here",NULL,"$-1\r\n");check(measured_probe_returns>=4096,"observed real lookup");
     printf("PASS 4162 exact replies; %llu original probe returns preserved both sentinels and hidden output pointer\n",(unsigned long long)measured_probe_returns);
+#ifdef COUNT_FRAME_MOVES
+    /* Every trial keeps its normal private, random hash key. A single live
+     * key then has identical ordinary hit paths whichever bucket it occupies;
+     * the wrapper also compares every real label's observed hit count. */
+    s=sla__store_new();check(s!=NULL,"fresh single-key store");request(s,"SET","owned-single","1000","+OK\r\n");
+    measured_probe_returns=measured_frame_loads=measured_frame_stores=measured_home_saves=measured_home_restores=0;
+    memset(measured_frame_blocks,0,sizeof measured_frame_blocks);int ct=1000;
+    for(int i=0;i<4096;i++){if(!(i%3)) {snprintf(expect,sizeof expect,":%d\r\n",++ct);request(s,"INCR","owned-single",NULL,expect);}
+        else {snprintf(v,sizeof v,"%d",ct);snprintf(expect,sizeof expect,"$%zu\r\n%s\r\n",strlen(v),v);request(s,"GET","owned-single",NULL,expect);}}
+    check(measured_probe_returns==4096,"all single-key calls");
+    printf("matched-machine-frame-word counts: returns=%llu loads=%llu stores=%llu save-subset=%llu restore-subset=%llu\n",(unsigned long long)measured_probe_returns,(unsigned long long)measured_frame_loads,(unsigned long long)measured_frame_stores,(unsigned long long)measured_home_saves,(unsigned long long)measured_home_restores);
+    printf("control-block-hits:");for(size_t i=0;i<256;i++)printf(" %llu",(unsigned long long)measured_frame_blocks[i]);putchar('\n');
+#endif
 }
