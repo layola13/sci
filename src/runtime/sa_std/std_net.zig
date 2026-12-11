@@ -119,6 +119,20 @@ pub const parseIp4Address = @import("../sa_std.zig").parseIp4Address;
 pub const parseIp6Address = @import("../sa_std.zig").parseIp6Address;
 pub const pathBytes = @import("../sa_std.zig").pathBytes;
 pub const policyAllows = @import("../sa_std.zig").policyAllows;
+pub const addressHostText = @import("../sa_std.zig").addressHostText;
+
+/// net-gate A: policy gate for addr-handle forms, which carry no host
+/// string. The resource host is the literal IP text of the address
+/// (dotted quad for IPv4; uncompressed hex groups for IPv6, matching
+/// addressHostText), so hostname allow-list entries never match this
+/// form and callers must list IP/CIDR entries instead. That asymmetry
+/// is deliberate and fail-closed; the resourceKey is likewise IP:port
+/// and does not interchange with host-form tokens.
+pub fn policyAllowsNetAddress(address: NetAddress) bool {
+    const host = addressHostText(std.heap.page_allocator, address) catch return false;
+    defer std.heap.page_allocator.free(host);
+    return policyAllows(.{ .net = .{ .host = host, .port = address.getPort() } });
+}
 const poll_wait_stack_handles = @import("../sa_std.zig").poll_wait_stack_handles;
 pub const portFromU32 = @import("../sa_std.zig").portFromU32;
 pub const portableRecvmsg = @import("../sa_std.zig").portableRecvmsg;
@@ -483,6 +497,11 @@ pub export fn sa_std_net_raw_socket(domain: u32, sock_type: u32, protocol: u32, 
     if (domain != AFT.INET and domain != AFT.INET6) return finish(SA_STD_ERR_INVALID_ARGUMENT);
     if (sock_type != SOCKT.RAW and sock_type != SOCKT.DGRAM) return finish(SA_STD_ERR_INVALID_ARGUMENT);
     if (protocol > 255) return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    // net-gate A: raw sockets can forge source addresses and bypass every
+    // host:port rule, so they take the strong gate, same tier as raw-fd
+    // adoption. Shape validation above stays authority-free; denial lands
+    // before any socket is created.
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const fd = lxSocket(domain, sock_type | SOCKT.CLOEXEC, protocol) catch |err| return finishErr(err);
     while (!sa_std.registry_mutex.tryLock()) {
         std.Thread.yield() catch {};

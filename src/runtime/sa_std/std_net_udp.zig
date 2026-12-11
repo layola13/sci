@@ -71,6 +71,9 @@ pub const mutBytes = @import("std_net.zig").mutBytes;
 const parseIp4Address = @import("std_net.zig").parseIp4Address;
 const parseIp6Address = @import("std_net.zig").parseIp6Address;
 pub const portFromU32 = @import("std_net.zig").portFromU32;
+pub const policyAllows = @import("std_net.zig").policyAllows;
+const policyAllowsNetAddress = @import("std_net.zig").policyAllowsNetAddress;
+pub const SA_STD_ERR_PERMISSION_DENIED = @import("std_net.zig").SA_STD_ERR_PERMISSION_DENIED;
 pub const portableRecvmsg = @import("std_net.zig").portableRecvmsg;
 pub const rebuildUdpSocketV6Only = @import("std_net.zig").rebuildUdpSocketV6Only;
 pub const recv_msg_flag_ctrunc = @import("std_net.zig").recv_msg_flag_ctrunc;
@@ -123,6 +126,9 @@ pub export fn sa_std_net_udp_bind(host_ptr: ?[*]const u8, host_len: u64, port: u
     handle_ptr.* = 0;
     const host = hostBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
+    // net-gate A: bind checks the same net allow list as connect (the
+    // direction split is the follow-up B segment), before resolution.
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
     const fd = lxSocket(address.storage.family, SOCKT.DGRAM | SOCKT.CLOEXEC, IPPROTOT.UDP) catch |err| return finishErr(err);
     errdefer lxClose(fd);
@@ -206,6 +212,7 @@ pub export fn sa_std_net_udp_connect(socket: u64, host_ptr: ?[*]const u8, host_l
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
     const host = hostBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
 
 
@@ -240,6 +247,7 @@ pub export fn sa_std_net_udp_connect_addr(socket: u64, addr_handle: u64) i32 {
         },
     };
     sa_std.registry_mutex.unlock();
+    if (!policyAllowsNetAddress(address)) return finish(SA_STD_ERR_PERMISSION_DENIED);
     lxConnect(fd, address.sockAddr(), address.getOsSockLen()) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -332,6 +340,9 @@ pub const sa_std_net_udp_multicast_if_v6 = @import("std_net_udp_io.zig").sa_std_
 
 pub export fn sa_std_net_udp_join_multicast_v4(socket: u64, multi_host_ptr: ?[*]const u8, multi_host_len: u64, interface_host_ptr: ?[*]const u8, interface_host_len: u64) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    // net-gate A: multicast membership takes the strong gate (join and
+    // leave symmetric), per muse ruling; scoped policies are denied.
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const handle = ensureSocketHandle(socket) catch |err| return finishErr(err);
     if (handle.kind != .udp_socket) return finish(SA_STD_ERR_INVALID_HANDLE);
     const multicast_addr = parseIp4Address(multi_host_ptr, multi_host_len, 0) catch |err| return finishErr(err);
@@ -343,6 +354,9 @@ pub export fn sa_std_net_udp_join_multicast_v4(socket: u64, multi_host_ptr: ?[*]
 
 pub export fn sa_std_net_udp_leave_multicast_v4(socket: u64, multi_host_ptr: ?[*]const u8, multi_host_len: u64, interface_host_ptr: ?[*]const u8, interface_host_len: u64) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    // net-gate A: multicast membership takes the strong gate (join and
+    // leave symmetric), per muse ruling; scoped policies are denied.
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const handle = ensureSocketHandle(socket) catch |err| return finishErr(err);
     if (handle.kind != .udp_socket) return finish(SA_STD_ERR_INVALID_HANDLE);
     const multicast_addr = parseIp4Address(multi_host_ptr, multi_host_len, 0) catch |err| return finishErr(err);
@@ -354,6 +368,9 @@ pub export fn sa_std_net_udp_leave_multicast_v4(socket: u64, multi_host_ptr: ?[*
 
 pub export fn sa_std_net_udp_join_multicast_v6(socket: u64, multi_host_ptr: ?[*]const u8, multi_host_len: u64, interface_index: u32) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    // net-gate A: multicast membership takes the strong gate (join and
+    // leave symmetric), per muse ruling; scoped policies are denied.
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const handle = ensureSocketHandle(socket) catch |err| return finishErr(err);
     if (handle.kind != .udp_socket) return finish(SA_STD_ERR_INVALID_HANDLE);
     const multicast_addr = parseIp6Address(multi_host_ptr, multi_host_len, 0) catch |err| return finishErr(err);
@@ -364,6 +381,9 @@ pub export fn sa_std_net_udp_join_multicast_v6(socket: u64, multi_host_ptr: ?[*]
 
 pub export fn sa_std_net_udp_leave_multicast_v6(socket: u64, multi_host_ptr: ?[*]const u8, multi_host_len: u64, interface_index: u32) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    // net-gate A: multicast membership takes the strong gate (join and
+    // leave symmetric), per muse ruling; scoped policies are denied.
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const handle = ensureSocketHandle(socket) catch |err| return finishErr(err);
     if (handle.kind != .udp_socket) return finish(SA_STD_ERR_INVALID_HANDLE);
     const multicast_addr = parseIp6Address(multi_host_ptr, multi_host_len, 0) catch |err| return finishErr(err);

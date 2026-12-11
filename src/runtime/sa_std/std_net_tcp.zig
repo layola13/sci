@@ -52,6 +52,7 @@ pub const mutBytes = @import("std_net.zig").mutBytes;
 const netGetAddressList = @import("std_net.zig").netGetAddressList;
 const pathBytes = @import("std_net.zig").pathBytes;
 const policyAllows = @import("std_net.zig").policyAllows;
+const policyAllowsNetAddress = @import("std_net.zig").policyAllowsNetAddress;
 const portFromU32 = @import("std_net.zig").portFromU32;
 const rebuildTcpListenerV6Only = @import("std_net.zig").rebuildTcpListenerV6Only;
 pub const registerNetAddrOutLocked = @import("std_net.zig").registerNetAddrOutLocked;
@@ -265,6 +266,9 @@ pub export fn sa_std_net_tcp_listen(host_ptr: ?[*]const u8, host_len: u64, port:
     if (out_bound_port) |port_ptr| port_ptr.* = 0;
     const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
+    // net-gate A: listen checks the same net allow list as connect (the
+    // direction split is the follow-up B segment), before resolution.
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
 
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
     const listen_fd = lxSocket(address.storage.family, SOCKT.STREAM | SOCKT.CLOEXEC, IPPROTOT.TCP) catch |err| return finishErr(err);
@@ -441,6 +445,7 @@ pub export fn sa_std_net_tcp_connect_timeout(host_ptr: ?[*]const u8, host_len: u
     const timeout_ms = tcpConnectTimeoutMs(timeout_ns) catch |err| return finishErr(err);
     const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstAddressFromParts(host, port16) catch |err| return finishErr(err);
     const fd = lxSocket(address.storage.family, SOCKT.STREAM | SOCKT.NONBLOCK | SOCKT.CLOEXEC, IPPROTOT.TCP) catch |err| return finishErr(err);
     errdefer lxClose(fd);
@@ -482,6 +487,7 @@ pub export fn sa_std_net_tcp_connect_timeout_addr(addr_handle: u64, timeout_ns: 
         };
     };
     sa_std.registry_mutex.unlock();
+    if (!policyAllowsNetAddress(address)) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const stream_fd = tcpConnectAddressTimeout(address, timeout_ms) catch |err| return finishErr(err);
     errdefer lxClose(stream_fd);
     handle_ptr.* = registerResource(.{ .tcp_stream = stream_fd }) catch |err| return finishErr(err);
@@ -495,6 +501,7 @@ pub export fn sa_std_net_tcp_connect_timeout_all(host_ptr: ?[*]const u8, host_le
     const timeout_ms = tcpConnectTimeoutMs(timeout_ns) catch |err| return finishErr(err);
     const host = pathBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16 } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     var list = netGetAddressList(std.heap.page_allocator, host, port16) catch |err| return finishErr(err);
     defer list.deinit();
     if (list.addrs.len == 0) return finishErr(error.HostLacksNetworkAddresses);
