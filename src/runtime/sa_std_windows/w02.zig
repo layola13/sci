@@ -30,11 +30,11 @@ const TcpStreamResource = @import("w01.zig").TcpStreamResource;
 const TimeDate = @import("w01.zig").TimeDate;
 const UdpResource = @import("w01.zig").UdpResource;
 const _putenv_s = @import("w01.zig")._putenv_s;
-const buffers = @import("w01.zig").buffers;
-const free_slots = @import("w01.zig").free_slots;
+const buffers = &@import("w01.zig").buffers;
+const free_slots = &@import("w01.zig").free_slots;
 const getenv = @import("w01.zig").getenv;
-const last_error = @import("w01.zig").last_error;
-const registry_mutex = @import("w01.zig").registry_mutex;
+const last_error = &@import("w01.zig").last_error;
+const registry_mutex = &@import("w01.zig").registry_mutex;
 
 pub const net_addr_handle_tag: u64 = 0x7900_0000_0000_0000;
 
@@ -133,7 +133,7 @@ pub var udp_free_slots = std.array_list.Managed(usize).init(std.heap.page_alloca
 pub extern "kernel32" fn GetProcessId(process: std.os.windows.HANDLE) callconv(.winapi) std.os.windows.DWORD;
 
 pub fn finish(status: i32) i32 {
-    last_error = status;
+    last_error.* = status;
     return status;
 }
 
@@ -640,7 +640,7 @@ pub const CompatArgv = struct {
     owned_program: ?[]u8 = null,
     owned_command: ?[]u8 = null,
 
-    fn deinit(self: *CompatArgv, allocator: std.mem.Allocator) void {
+    pub fn deinit(self: *CompatArgv, allocator: std.mem.Allocator) void {
         if (self.owned_program) |program| allocator.free(program);
         if (self.owned_command) |command| allocator.free(command);
         if (self.owned_argv) allocator.free(@constCast(self.argv));

@@ -31,7 +31,7 @@ const jsonAsI64 = @import("w04.zig").jsonAsI64;
 const jsonKind = @import("w04.zig").jsonKind;
 const jsonObjectValue = @import("w04.zig").jsonObjectValue;
 const jsonText = @import("w04.zig").jsonText;
-const last_error = @import("w01.zig").last_error;
+const last_error = &@import("w01.zig").last_error;
 const openOwnedByteBuffer = @import("w02.zig").openOwnedByteBuffer;
 const registerJsonNode = @import("w03.zig").registerJsonNode;
 const weekdayNamesWin = @import("w07.zig").weekdayNamesWin;
@@ -298,7 +298,7 @@ pub export fn pthread_spawn(entry_ptr: ?[*]const u8, arg_ptr: ?[*]const u8) call
         std.heap.page_allocator.destroy(task);
         return finish(SA_STD_ERR_NO_MEMORY);
     };
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return id;
 }
 
@@ -315,7 +315,7 @@ pub export fn pthread_spawn_detached(entry_ptr: ?[*]const u8, arg_ptr: ?[*]const
         return finish(SA_STD_ERR_IO);
     };
     _ = CloseHandle(thread_handle);
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -332,17 +332,17 @@ pub export fn sa_pthread_join(handle_id: i32, out: ?[*]u8) callconv(.c) i32 {
     _ = CloseHandle(handle_ptr.handle);
     std.heap.page_allocator.destroy(handle_ptr.task);
     std.heap.page_allocator.destroy(handle_ptr);
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn pthread_drop(handle_id: i32) callconv(.c) void {
     if (handle_id <= 0) {
-        last_error = SA_STD_ERR_INVALID_HANDLE;
+        last_error.* = SA_STD_ERR_INVALID_HANDLE;
         return;
     }
     const handle_ptr = freeWinThreadHandle(handle_id) catch {
-        last_error = SA_STD_ERR_INVALID_HANDLE;
+        last_error.* = SA_STD_ERR_INVALID_HANDLE;
         return;
     };
     const wait_result = WaitForSingleObject(handle_ptr.handle, 0xFFFFFFFF);
@@ -350,7 +350,7 @@ pub export fn pthread_drop(handle_id: i32) callconv(.c) void {
     _ = CloseHandle(handle_ptr.handle);
     std.heap.page_allocator.destroy(handle_ptr.task);
     std.heap.page_allocator.destroy(handle_ptr);
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
 }
 
 pub export fn sa_thread_current_id() u64 {
@@ -369,7 +369,7 @@ pub export fn sa_thread_as_pthread_t(handle_id: i32, out_raw: ?*u64) i32 {
         return finish(SA_STD_ERR_INVALID_HANDLE);
     };
     out.* = @intFromPtr(handle_ptr.handle);
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -396,7 +396,7 @@ pub export fn sa_thread_into_pthread_t(handle_id: i32, out_raw: ?*u64) i32 {
     raw_win_thread_owners.append(.{ .raw = raw, .task = slot.task }) catch return finish(SA_STD_ERR_NO_MEMORY);
     out.* = raw;
     std.heap.page_allocator.destroy(slot);
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -418,7 +418,7 @@ pub export fn sa_thread_raw_pthread_join(raw: u64, out: ?[*]u8) i32 {
     std.mem.copyForwards(u8, out_ptr[0..4], std.mem.asBytes(&removed_task.result));
     _ = CloseHandle(handle);
     std.heap.page_allocator.destroy(removed_task);
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 

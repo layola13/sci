@@ -18,7 +18,7 @@ const SaProcessArgv = @import("w01.zig").SaProcessArgv;
 const SaTermWinsize = @import("w01.zig").SaTermWinsize;
 const SetFilePointerEx = @import("w01.zig").SetFilePointerEx;
 const bufferSlot = @import("w02.zig").bufferSlot;
-const buffers = @import("w01.zig").buffers;
+const buffers = &@import("w01.zig").buffers;
 const closeDirEntriesHandle = @import("w04.zig").closeDirEntriesHandle;
 const closeDirEntryHandle = @import("w04.zig").closeDirEntryHandle;
 const closeDynamicLibrary = @import("w03.zig").closeDynamicLibrary;
@@ -37,13 +37,13 @@ const dir_entries_handle_tag = @import("w01.zig").dir_entries_handle_tag;
 const dir_entry_handle_tag = @import("w01.zig").dir_entry_handle_tag;
 const dynamicLibraryErrorStatus = @import("w03.zig").dynamicLibraryErrorStatus;
 const dynamicLibrarySlotLocked = @import("w03.zig").dynamicLibrarySlotLocked;
-const dynamic_library_error = @import("w02.zig").dynamic_library_error;
+const dynamic_library_error = &@import("w02.zig").dynamic_library_error;
 const dynamic_library_handle_tag = @import("w01.zig").dynamic_library_handle_tag;
-const dynamic_library_mutex = @import("w02.zig").dynamic_library_mutex;
-const dynamic_library_slots = @import("w02.zig").dynamic_library_slots;
+const dynamic_library_mutex = &@import("w02.zig").dynamic_library_mutex;
+const dynamic_library_slots = &@import("w02.zig").dynamic_library_slots;
 const finish = @import("w02.zig").finish;
 const finishErr = @import("w02.zig").finishErr;
-const free_slots = @import("w01.zig").free_slots;
+const free_slots = &@import("w01.zig").free_slots;
 const json_handle_tag = @import("w01.zig").json_handle_tag;
 const json_tokenizer_handle_tag = @import("w01.zig").json_tokenizer_handle_tag;
 const json_writer_handle_tag = @import("w01.zig").json_writer_handle_tag;
@@ -55,11 +55,11 @@ const net_addr_list_handle_tag = @import("w02.zig").net_addr_list_handle_tag;
 const pathBytes = @import("w02.zig").pathBytes;
 const processSlotLocked = @import("w03.zig").processSlotLocked;
 const process_handle_tag = @import("w01.zig").process_handle_tag;
-const process_mutex = @import("w02.zig").process_mutex;
-const process_slots = @import("w02.zig").process_slots;
+const process_mutex = &@import("w02.zig").process_mutex;
+const process_slots = &@import("w02.zig").process_slots;
 const registerBuffer = @import("w02.zig").registerBuffer;
 const registerDynamicLibrary = @import("w03.zig").registerDynamicLibrary;
-const registry_mutex = @import("w01.zig").registry_mutex;
+const registry_mutex = &@import("w01.zig").registry_mutex;
 const sa_fs_read_buffer_data = @import("w06.zig").sa_fs_read_buffer_data;
 const sa_fs_read_buffer_free = @import("w06.zig").sa_fs_read_buffer_free;
 const sa_fs_read_buffer_len = @import("w06.zig").sa_fs_read_buffer_len;
@@ -68,8 +68,8 @@ const sa_std_process_run_cwd = @import("w09.zig").sa_std_process_run_cwd;
 const sa_std_process_wait = @import("w09.zig").sa_std_process_wait;
 const streamSlotLocked = @import("w03.zig").streamSlotLocked;
 const stream_handle_tag = @import("w01.zig").stream_handle_tag;
-const stream_mutex = @import("w02.zig").stream_mutex;
-const stream_slots = @import("w02.zig").stream_slots;
+const stream_mutex = &@import("w02.zig").stream_mutex;
+const stream_slots = &@import("w02.zig").stream_slots;
 const tagged_handle_mask = @import("w02.zig").tagged_handle_mask;
 const tcp_listener_handle_tag = @import("w02.zig").tcp_listener_handle_tag;
 const tcp_stream_handle_tag = @import("w02.zig").tcp_stream_handle_tag;
@@ -637,14 +637,14 @@ pub export fn sa_dl_open(path_ptr: ?[*]const u8, path_len: u64, out_handle: ?*u6
     const path_w = std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, path) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(path_w);
     const module = LoadLibraryW(path_w.ptr) orelse {
-        dynamic_library_error = "LoadLibraryW failed";
+        dynamic_library_error.* = "LoadLibraryW failed";
         return finish(dynamicLibraryErrorStatus());
     };
     handle_ptr.* = registerDynamicLibrary(module) catch |err| {
         _ = FreeLibrary(module);
         return finishErr(err);
     };
-    dynamic_library_error = "";
+    dynamic_library_error.* = "";
     return finish(SA_STD_OK);
 }
 
@@ -658,11 +658,11 @@ pub export fn sa_dl_sym(handle: u64, symbol_ptr: ?[*]const u8, symbol_len: u64, 
     defer dynamic_library_mutex.unlock();
     const idx = dynamicLibrarySlotLocked(handle) orelse return finish(SA_STD_ERR_INVALID_HANDLE);
     const address = GetProcAddress(dynamic_library_slots.items[idx].?.module, symbol_z.ptr) orelse {
-        dynamic_library_error = "GetProcAddress failed";
+        dynamic_library_error.* = "GetProcAddress failed";
         return finish(SA_STD_ERR_NOT_FOUND);
     };
     result_ptr.* = @ptrCast(address);
-    dynamic_library_error = "";
+    dynamic_library_error.* = "";
     return finish(SA_STD_OK);
 }
 
@@ -671,5 +671,5 @@ pub export fn sa_dl_close(handle: u64) i32 {
 }
 
 pub export fn sa_dl_error() ?[*:0]const u8 {
-    return dynamic_library_error.ptr;
+    return dynamic_library_error.*.ptr;
 }

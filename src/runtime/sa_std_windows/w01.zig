@@ -321,7 +321,7 @@ pub const ProcessResource = struct {
     exited: bool = false,
     code: u32 = 0,
 
-    fn finishWait(self: *ProcessResource) !void {
+    pub fn finishWait(self: *ProcessResource) !void {
         if (self.exited) return;
         if (self.mode == .capture) {
             // NOTE: sequential drains (stdout then stderr) instead of the old
@@ -342,7 +342,7 @@ pub const ProcessResource = struct {
         self.exited = true;
     }
 
-    fn close(self: *ProcessResource) void {
+    pub fn close(self: *ProcessResource) void {
         if (!self.exited) {
             self.child.kill() catch {};
             if (self.child.wait()) |term| {
@@ -362,7 +362,7 @@ pub const StreamResource = struct {
     file: sio.File,
     kind: StreamKind,
 
-    fn close(self: *StreamResource) void {
+    pub fn close(self: *StreamResource) void {
         self.file.close();
         self.* = undefined;
     }
@@ -371,7 +371,7 @@ pub const StreamResource = struct {
 pub const DynamicLibraryResource = struct {
     module: std.os.windows.HMODULE,
 
-    fn close(self: *DynamicLibraryResource) void {
+    pub fn close(self: *DynamicLibraryResource) void {
         _ = FreeLibrary(self.module);
         self.* = undefined;
     }
@@ -383,7 +383,7 @@ pub const NetAddrResource = struct {
     port: u16,
     scope_id: u64,
 
-    fn close(self: *NetAddrResource) void {
+    pub fn close(self: *NetAddrResource) void {
         if (self.host.len != 0) std.heap.page_allocator.free(self.host);
         self.* = undefined;
     }
@@ -393,7 +393,7 @@ pub const NetAddrListResource = struct {
     addresses: []std.Io.net.IpAddress,
     next_index: usize = 0,
 
-    fn close(self: *NetAddrListResource) void {
+    pub fn close(self: *NetAddrListResource) void {
         if (self.addresses.len != 0) std.heap.page_allocator.free(self.addresses);
         self.* = undefined;
     }
@@ -416,7 +416,7 @@ pub const SockOptions = struct {
 pub const TcpStreamResource = struct {
     stream: std.Io.net.Stream,
     options: SockOptions = .{},
-    fn close(self: *TcpStreamResource) void {
+    pub fn close(self: *TcpStreamResource) void {
         self.stream.close(sio.io());
         self.* = undefined;
     }
@@ -425,7 +425,7 @@ pub const TcpStreamResource = struct {
 pub const TcpListenerResource = struct {
     server: std.Io.net.Server,
     options: SockOptions = .{},
-    fn close(self: *TcpListenerResource) void {
+    pub fn close(self: *TcpListenerResource) void {
         self.server.deinit(sio.io());
         self.* = undefined;
     }
@@ -445,7 +445,7 @@ pub const UdpResource = struct {
     mc_loop_v6: i32 = 1,
     mc_hops_v6: u32 = 1,
 
-    fn close(self: *UdpResource) void {
+    pub fn close(self: *UdpResource) void {
         self.socket.close(sio.io());
         self.* = undefined;
     }
@@ -461,11 +461,11 @@ pub const JsonDocument = struct {
     parsed: std.json.Parsed(std.json.Value),
     ref_count: std.atomic.Value(usize) = std.atomic.Value(usize).init(1),
 
-    fn retain(self: *JsonDocument) void {
+    pub fn retain(self: *JsonDocument) void {
         _ = self.ref_count.fetchAdd(1, .monotonic);
     }
 
-    fn release(self: *JsonDocument) void {
+    pub fn release(self: *JsonDocument) void {
         if (self.ref_count.fetchSub(1, .release) != 1) return;
         _ = self.ref_count.load(.acquire);
         self.parsed.deinit();
@@ -477,7 +477,7 @@ pub const JsonNode = struct {
     document: *JsonDocument,
     value: std.json.Value,
 
-    fn release(self: JsonNode) void {
+    pub fn release(self: JsonNode) void {
         self.document.release();
     }
 };
@@ -490,7 +490,7 @@ pub const JsonWriter = struct {
     depth: u32 = 0,
     finished: bool = false,
 
-    fn create(options: std.json.Stringify.Options) !*JsonWriter {
+    pub fn create(options: std.json.Stringify.Options) !*JsonWriter {
         const writer = try std.heap.page_allocator.create(JsonWriter);
         writer.* = .{
             .out = .init(std.heap.page_allocator),
@@ -500,7 +500,7 @@ pub const JsonWriter = struct {
         return writer;
     }
 
-    fn destroy(self: *JsonWriter) void {
+    pub fn destroy(self: *JsonWriter) void {
         self.out.deinit();
         std.heap.page_allocator.destroy(self);
     }
@@ -513,7 +513,7 @@ pub const JsonTokenizer = struct {
     current_text: ?[]const u8 = null,
     is_stream: bool,
 
-    fn createStreaming() !*JsonTokenizer {
+    pub fn createStreaming() !*JsonTokenizer {
         const tokenizer = try std.heap.page_allocator.create(JsonTokenizer);
         tokenizer.* = .{
             .scanner = std.json.Scanner.initStreaming(std.heap.page_allocator),
@@ -523,7 +523,7 @@ pub const JsonTokenizer = struct {
         return tokenizer;
     }
 
-    fn createComplete(input: []const u8) !*JsonTokenizer {
+    pub fn createComplete(input: []const u8) !*JsonTokenizer {
         const owned = try std.heap.page_allocator.dupe(u8, input);
         errdefer std.heap.page_allocator.free(owned);
         const tokenizer = try std.heap.page_allocator.create(JsonTokenizer);
@@ -536,7 +536,7 @@ pub const JsonTokenizer = struct {
         return tokenizer;
     }
 
-    fn destroy(self: *JsonTokenizer) void {
+    pub fn destroy(self: *JsonTokenizer) void {
         self.pending_text.deinit();
         self.scanner.deinit();
         if (self.input.len != 0) std.heap.page_allocator.free(self.input);
@@ -552,7 +552,7 @@ pub const EnvVarJson = struct {
 pub const BufferResource = struct {
     bytes: []u8,
 
-    fn close(self: *BufferResource) void {
+    pub fn close(self: *BufferResource) void {
         std.heap.page_allocator.free(self.bytes);
         self.* = .{ .bytes = &.{} };
     }
@@ -564,7 +564,7 @@ pub const DirEntrySnapshot = struct { name: []u8, kind: u32 };
 
 pub const DirEntriesResource = struct {
     entries: []DirEntrySnapshot,
-    fn close(self: *DirEntriesResource) void {
+    pub fn close(self: *DirEntriesResource) void {
         for (self.entries) |entry| std.heap.page_allocator.free(entry.name);
         std.heap.page_allocator.free(self.entries);
         self.* = undefined;
@@ -574,7 +574,7 @@ pub const DirEntriesResource = struct {
 pub const DirEntryResource = struct {
     name: []u8,
     kind: u32,
-    fn close(self: *DirEntryResource) void {
+    pub fn close(self: *DirEntryResource) void {
         std.heap.page_allocator.free(self.name);
         self.* = undefined;
     }

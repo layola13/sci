@@ -14,11 +14,11 @@ const failU64 = @import("w02.zig").failU64;
 const finish = @import("w02.zig").finish;
 const finishErr = @import("w02.zig").finishErr;
 const formatIpv6Segments = @import("w13.zig").formatIpv6Segments;
-const last_error = @import("w01.zig").last_error;
+const last_error = &@import("w01.zig").last_error;
 const mutBytes = @import("w02.zig").mutBytes;
 const netAddrSlotLocked = @import("w03.zig").netAddrSlotLocked;
-const net_addr_mutex = @import("w02.zig").net_addr_mutex;
-const net_addr_slots = @import("w02.zig").net_addr_slots;
+const net_addr_mutex = &@import("w02.zig").net_addr_mutex;
+const net_addr_slots = &@import("w02.zig").net_addr_slots;
 const okU64 = @import("w02.zig").okU64;
 const parseIpv4Ascii = @import("w03.zig").parseIpv4Ascii;
 const parsePortAscii = @import("w03.zig").parsePortAscii;
@@ -41,8 +41,8 @@ const tcpGetOption = @import("w11.zig").tcpGetOption;
 const tcpSetOption = @import("w11.zig").tcpSetOption;
 const timeoutMs = @import("w02.zig").timeoutMs;
 const udpSlotLocked = @import("w03.zig").udpSlotLocked;
-const udp_mutex = @import("w02.zig").udp_mutex;
-const udp_slots = @import("w02.zig").udp_slots;
+const udp_mutex = &@import("w02.zig").udp_mutex;
+const udp_slots = &@import("w02.zig").udp_slots;
 
 pub export fn sa_std_net_tcp_stream_ttl(h: u64, out: ?*u32) i32 {
     const result = out orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);

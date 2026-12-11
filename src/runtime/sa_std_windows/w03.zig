@@ -37,63 +37,63 @@ const SA_STD_ERR_UNKNOWN = @import("w01.zig").SA_STD_ERR_UNKNOWN;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
 const StreamKind = @import("w01.zig").StreamKind;
 const UdpResource = @import("w01.zig").UdpResource;
-const dir_entries_free_slots = @import("w02.zig").dir_entries_free_slots;
+const dir_entries_free_slots = &@import("w02.zig").dir_entries_free_slots;
 const dir_entries_handle_tag = @import("w01.zig").dir_entries_handle_tag;
-const dir_entries_slots = @import("w02.zig").dir_entries_slots;
-const dir_entry_free_slots = @import("w02.zig").dir_entry_free_slots;
+const dir_entries_slots = &@import("w02.zig").dir_entries_slots;
+const dir_entry_free_slots = &@import("w02.zig").dir_entry_free_slots;
 const dir_entry_handle_tag = @import("w01.zig").dir_entry_handle_tag;
-const dir_entry_slots = @import("w02.zig").dir_entry_slots;
-const dynamic_library_free_slots = @import("w02.zig").dynamic_library_free_slots;
+const dir_entry_slots = &@import("w02.zig").dir_entry_slots;
+const dynamic_library_free_slots = &@import("w02.zig").dynamic_library_free_slots;
 const dynamic_library_handle_tag = @import("w01.zig").dynamic_library_handle_tag;
-const dynamic_library_mutex = @import("w02.zig").dynamic_library_mutex;
-const dynamic_library_slots = @import("w02.zig").dynamic_library_slots;
+const dynamic_library_mutex = &@import("w02.zig").dynamic_library_mutex;
+const dynamic_library_slots = &@import("w02.zig").dynamic_library_slots;
 const finish = @import("w02.zig").finish;
 const formatIpv6Segments = @import("w13.zig").formatIpv6Segments;
-const json_free_slots = @import("w02.zig").json_free_slots;
+const json_free_slots = &@import("w02.zig").json_free_slots;
 const json_handle_tag = @import("w01.zig").json_handle_tag;
-const json_mutex = @import("w02.zig").json_mutex;
-const json_slots = @import("w02.zig").json_slots;
-const json_tokenizer_free_slots = @import("w02.zig").json_tokenizer_free_slots;
+const json_mutex = &@import("w02.zig").json_mutex;
+const json_slots = &@import("w02.zig").json_slots;
+const json_tokenizer_free_slots = &@import("w02.zig").json_tokenizer_free_slots;
 const json_tokenizer_handle_tag = @import("w01.zig").json_tokenizer_handle_tag;
-const json_tokenizer_mutex = @import("w02.zig").json_tokenizer_mutex;
-const json_tokenizer_slots = @import("w02.zig").json_tokenizer_slots;
-const json_writer_free_slots = @import("w02.zig").json_writer_free_slots;
+const json_tokenizer_mutex = &@import("w02.zig").json_tokenizer_mutex;
+const json_tokenizer_slots = &@import("w02.zig").json_tokenizer_slots;
+const json_writer_free_slots = &@import("w02.zig").json_writer_free_slots;
 const json_writer_handle_tag = @import("w01.zig").json_writer_handle_tag;
-const json_writer_mutex = @import("w02.zig").json_writer_mutex;
-const json_writer_slots = @import("w02.zig").json_writer_slots;
-const metadata_free_slots = @import("w02.zig").metadata_free_slots;
+const json_writer_mutex = &@import("w02.zig").json_writer_mutex;
+const json_writer_slots = &@import("w02.zig").json_writer_slots;
+const metadata_free_slots = &@import("w02.zig").metadata_free_slots;
 const metadata_handle_tag = @import("w01.zig").metadata_handle_tag;
-const metadata_mutex = @import("w02.zig").metadata_mutex;
-const metadata_slots = @import("w02.zig").metadata_slots;
-const net_addr_free_slots = @import("w02.zig").net_addr_free_slots;
+const metadata_mutex = &@import("w02.zig").metadata_mutex;
+const metadata_slots = &@import("w02.zig").metadata_slots;
+const net_addr_free_slots = &@import("w02.zig").net_addr_free_slots;
 const net_addr_handle_tag = @import("w02.zig").net_addr_handle_tag;
-const net_addr_list_free_slots = @import("w02.zig").net_addr_list_free_slots;
+const net_addr_list_free_slots = &@import("w02.zig").net_addr_list_free_slots;
 const net_addr_list_handle_tag = @import("w02.zig").net_addr_list_handle_tag;
-const net_addr_list_mutex = @import("w02.zig").net_addr_list_mutex;
-const net_addr_list_slots = @import("w02.zig").net_addr_list_slots;
-const net_addr_mutex = @import("w02.zig").net_addr_mutex;
-const net_addr_slots = @import("w02.zig").net_addr_slots;
+const net_addr_list_mutex = &@import("w02.zig").net_addr_list_mutex;
+const net_addr_list_slots = &@import("w02.zig").net_addr_list_slots;
+const net_addr_mutex = &@import("w02.zig").net_addr_mutex;
+const net_addr_slots = &@import("w02.zig").net_addr_slots;
 const pathBytes = @import("w02.zig").pathBytes;
-const process_free_slots = @import("w02.zig").process_free_slots;
+const process_free_slots = &@import("w02.zig").process_free_slots;
 const process_handle_tag = @import("w01.zig").process_handle_tag;
-const process_mutex = @import("w02.zig").process_mutex;
-const process_slots = @import("w02.zig").process_slots;
-const stream_free_slots = @import("w02.zig").stream_free_slots;
+const process_mutex = &@import("w02.zig").process_mutex;
+const process_slots = &@import("w02.zig").process_slots;
+const stream_free_slots = &@import("w02.zig").stream_free_slots;
 const stream_handle_tag = @import("w01.zig").stream_handle_tag;
-const stream_mutex = @import("w02.zig").stream_mutex;
-const stream_slots = @import("w02.zig").stream_slots;
+const stream_mutex = &@import("w02.zig").stream_mutex;
+const stream_slots = &@import("w02.zig").stream_slots;
 const taggedSlot = @import("w02.zig").taggedSlot;
-const tcp_listener_free_slots = @import("w02.zig").tcp_listener_free_slots;
+const tcp_listener_free_slots = &@import("w02.zig").tcp_listener_free_slots;
 const tcp_listener_handle_tag = @import("w02.zig").tcp_listener_handle_tag;
-const tcp_listener_slots = @import("w02.zig").tcp_listener_slots;
-const tcp_mutex = @import("w02.zig").tcp_mutex;
-const tcp_stream_free_slots = @import("w02.zig").tcp_stream_free_slots;
+const tcp_listener_slots = &@import("w02.zig").tcp_listener_slots;
+const tcp_mutex = &@import("w02.zig").tcp_mutex;
+const tcp_stream_free_slots = &@import("w02.zig").tcp_stream_free_slots;
 const tcp_stream_handle_tag = @import("w02.zig").tcp_stream_handle_tag;
-const tcp_stream_slots = @import("w02.zig").tcp_stream_slots;
-const udp_free_slots = @import("w02.zig").udp_free_slots;
+const tcp_stream_slots = &@import("w02.zig").tcp_stream_slots;
+const udp_free_slots = &@import("w02.zig").udp_free_slots;
 const udp_handle_tag = @import("w02.zig").udp_handle_tag;
-const udp_mutex = @import("w02.zig").udp_mutex;
-const udp_slots = @import("w02.zig").udp_slots;
+const udp_mutex = &@import("w02.zig").udp_mutex;
+const udp_slots = &@import("w02.zig").udp_slots;
 
 pub fn registerProcess(resource: *ProcessResource) !u64 {
     while (!process_mutex.tryLock()) { std.Thread.yield() catch {}; }
@@ -309,12 +309,40 @@ pub fn tcpListenerSlotLocked(handle: u64) ?usize {
     return idx;
 }
 
+// std.os.windows.ws2_32 has no WSAPROTOCOL_INFOW/WSADuplicateSocketW/WSASocketW
+// bindings; declare them locally like w01 does for WSAStartup. Layout per
+// winsock2.h; only iAddressFamily/iSocketType/iProtocol are read, but the
+// buffer must be full-size for WSADuplicateSocketW to fill.
+const WSAPROTOCOL_INFOW = extern struct {
+    dwServiceFlags1: u32,
+    dwServiceFlags2: u32,
+    dwServiceFlags3: u32,
+    dwServiceFlags4: u32,
+    dwProviderFlags: u32,
+    ProviderId: [16]u8,
+    dwCatalogEntryId: u32,
+    ProtocolChain: extern struct { iChainLen: i32, ChainEntries: [7]u32 },
+    iVersion: i32,
+    iAddressFamily: i32,
+    iMaxSockAddr: i32,
+    iMinSockAddr: i32,
+    iSocketType: i32,
+    iProtocol: i32,
+    iProtocolMaxOffset: i32,
+    iNetworkByteOrder: i32,
+    iSecurityScheme: i32,
+    dwMessageSize: u32,
+    dwProviderReserved: u32,
+    szProtocol: [256]u16,
+};
+extern "ws2_32" fn WSADuplicateSocketW(s: std.posix.socket_t, dwProcessId: u32, lpProtocolInfo: *WSAPROTOCOL_INFOW) callconv(.winapi) i32;
+extern "ws2_32" fn WSASocketW(af: i32, type: i32, protocol: i32, lpProtocolInfo: *WSAPROTOCOL_INFOW, g: u32, dwFlags: u32) callconv(.winapi) std.posix.socket_t;
+
 pub fn duplicateWinSocket(socket: std.posix.socket_t) !std.posix.socket_t {
-    const ws = std.os.windows.ws2_32;
-    var info: ws.WSAPROTOCOL_INFOW = undefined;
-    if (ws.WSADuplicateSocketW(socket, std.os.windows.GetCurrentProcessId(), &info) != 0) return error.NetworkSubsystemFailed;
-    const duplicate = ws.WSASocketW(info.iAddressFamily, info.iSocketType, info.iProtocol, &info, 0, 0);
-    if (duplicate == ws.INVALID_SOCKET) return error.NetworkSubsystemFailed;
+    var info: WSAPROTOCOL_INFOW = undefined;
+    if (WSADuplicateSocketW(socket, std.os.windows.GetCurrentProcessId(), &info) != 0) return error.NetworkSubsystemFailed;
+    const duplicate = WSASocketW(info.iAddressFamily, info.iSocketType, info.iProtocol, &info, 0, 0);
+    if (duplicate == std.os.windows.INVALID_HANDLE_VALUE) return error.NetworkSubsystemFailed;
     return duplicate;
 }
 

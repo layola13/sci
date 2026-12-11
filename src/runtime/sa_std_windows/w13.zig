@@ -28,7 +28,7 @@ const udpAddress = @import("w12.zig").udpAddress;
 const udpHost = @import("w12.zig").udpHost;
 const udpReceiveFrom = @import("w12.zig").udpReceiveFrom;
 const udpResource = @import("w12.zig").udpResource;
-const udp_mutex = @import("w02.zig").udp_mutex;
+const udp_mutex = &@import("w02.zig").udp_mutex;
 
 pub export fn sa_std_net_udp_send_to(socket: u64, buf: ?[*]const u8, len: u64, host_ptr: ?[*]const u8, host_len: u64, port: u32, out_written: ?*u64) i32 {
     const out = out_written orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);

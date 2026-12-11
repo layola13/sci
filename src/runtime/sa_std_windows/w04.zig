@@ -37,39 +37,39 @@ const commandInterpreterPathAlloc = @import("w02.zig").commandInterpreterPathAll
 const constBytes = @import("w02.zig").constBytes;
 const dirEntriesSlotLocked = @import("w03.zig").dirEntriesSlotLocked;
 const dirEntrySlotLocked = @import("w03.zig").dirEntrySlotLocked;
-const dir_entries_free_slots = @import("w02.zig").dir_entries_free_slots;
-const dir_entries_slots = @import("w02.zig").dir_entries_slots;
-const dir_entry_free_slots = @import("w02.zig").dir_entry_free_slots;
-const dir_entry_slots = @import("w02.zig").dir_entry_slots;
-const dir_mutex = @import("w02.zig").dir_mutex;
+const dir_entries_free_slots = &@import("w02.zig").dir_entries_free_slots;
+const dir_entries_slots = &@import("w02.zig").dir_entries_slots;
+const dir_entry_free_slots = &@import("w02.zig").dir_entry_free_slots;
+const dir_entry_slots = &@import("w02.zig").dir_entry_slots;
+const dir_mutex = &@import("w02.zig").dir_mutex;
 const envKeyBytes = @import("w02.zig").envKeyBytes;
 const failU64 = @import("w02.zig").failU64;
 const finish = @import("w02.zig").finish;
 const finishErr = @import("w02.zig").finishErr;
 const gethostname = @import("w01.zig").gethostname;
-const last_error = @import("w01.zig").last_error;
+const last_error = &@import("w01.zig").last_error;
 const lenAsUsize = @import("w02.zig").lenAsUsize;
 const mapError = @import("w02.zig").mapError;
 const metadataSlotLocked = @import("w03.zig").metadataSlotLocked;
-const metadata_free_slots = @import("w02.zig").metadata_free_slots;
-const metadata_mutex = @import("w02.zig").metadata_mutex;
-const metadata_slots = @import("w02.zig").metadata_slots;
+const metadata_free_slots = &@import("w02.zig").metadata_free_slots;
+const metadata_mutex = &@import("w02.zig").metadata_mutex;
+const metadata_slots = &@import("w02.zig").metadata_slots;
 const okU64 = @import("w02.zig").okU64;
 const openOwnedByteBuffer = @import("w02.zig").openOwnedByteBuffer;
 const pathBytes = @import("w02.zig").pathBytes;
 const processArgsJsonAlloc = @import("w02.zig").processArgsJsonAlloc;
 const processSlotLocked = @import("w03.zig").processSlotLocked;
-const process_free_slots = @import("w02.zig").process_free_slots;
-const process_mutex = @import("w02.zig").process_mutex;
-const process_slots = @import("w02.zig").process_slots;
+const process_free_slots = &@import("w02.zig").process_free_slots;
+const process_mutex = &@import("w02.zig").process_mutex;
+const process_slots = &@import("w02.zig").process_slots;
 const registerProcess = @import("w03.zig").registerProcess;
 const registerStream = @import("w03.zig").registerStream;
 const setEnvValue = @import("w02.zig").setEnvValue;
 const spawnDebugLogFmt = @import("w01.zig").spawnDebugLogFmt;
 const streamSlotLocked = @import("w03.zig").streamSlotLocked;
-const stream_free_slots = @import("w02.zig").stream_free_slots;
-const stream_mutex = @import("w02.zig").stream_mutex;
-const stream_slots = @import("w02.zig").stream_slots;
+const stream_free_slots = &@import("w02.zig").stream_free_slots;
+const stream_mutex = &@import("w02.zig").stream_mutex;
+const stream_slots = &@import("w02.zig").stream_slots;
 const tempPathAlloc = @import("w02.zig").tempPathAlloc;
 const writeFormattedInto = @import("w02.zig").writeFormattedInto;
 const wsaError = @import("w01.zig").wsaError;
@@ -331,7 +331,7 @@ pub export fn sa_num_mul_checked(a: i64, b: i64) i64 {
 }
 
 pub export fn sa_std_last_error() i32 {
-    return last_error;
+    return last_error.*;
 }
 
 pub export fn sa_std_net_error_code_from_status(status: i32) i32 {

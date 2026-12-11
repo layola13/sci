@@ -14,7 +14,7 @@ const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
 const SaTermEpollEvent = @import("w01.zig").SaTermEpollEvent;
 const finish = @import("w02.zig").finish;
-const last_error = @import("w01.zig").last_error;
+const last_error = &@import("w01.zig").last_error;
 const netErrorCodeName = @import("w04.zig").netErrorCodeName;
 const sa_std_net_error_code_from_native_error = @import("w04.zig").sa_std_net_error_code_from_native_error;
 const sa_std_net_error_code_from_posix_errno = @import("w04.zig").sa_std_net_error_code_from_posix_errno;
@@ -256,59 +256,59 @@ pub var compatibility_dlsym_cookie: [1]u8 = .{0};
 
 pub export fn fd_open(path_ptr: ?[*]const u8) i32 {
     _ = path_ptr;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return 3;
 }
 
 pub export fn fd_read(fd: i32) i32 {
     _ = fd;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return 3;
 }
 
 pub export fn fd_close(fd: i32) i32 {
     _ = fd;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn mmap(fd: i32, len: i32) ?[*]u8 {
     _ = fd;
     _ = len;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return compatibility_mmap_page[0..].ptr;
 }
 
 pub export fn munmap(map: ?[*]u8, len: i32) i32 {
     _ = map;
     _ = len;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub fn sa_compat_signal(sig: i32, handler: ?[*]const u8) callconv(.c) i32 {
     _ = handler;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return sig;
 }
 
 pub export fn dlopen(path_ptr: ?[*]const u8, flags: i32) ?[*]u8 {
     _ = path_ptr;
     _ = flags;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return compatibility_dlopen_cookie[0..].ptr;
 }
 
 pub export fn dlsym(handle: ?[*]u8, symbol_ptr: ?[*]const u8) ?[*]u8 {
     _ = handle;
     _ = symbol_ptr;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return compatibility_dlsym_cookie[0..].ptr;
 }
 
 pub export fn dlclose(handle: ?[*]u8) i32 {
     _ = handle;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -317,19 +317,19 @@ pub export fn sqlite3_prepare(sqlite: ?[*]u8, sql: ?[*]const u8, len: i32, stmt_
     _ = sql;
     _ = len;
     _ = stmt_out;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sqlite3_step(stmt: ?[*]u8) i32 {
     _ = stmt;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return 1;
 }
 
 pub export fn sqlite3_finalize(stmt: ?[*]u8) i32 {
     _ = stmt;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -349,7 +349,7 @@ pub var sa_http_client_resp_mock_chunk: [16]u8 = .{ 104, 101, 108, 108, 111, 32,
 pub export fn sa_http_client_new(use_tls: u8, out_client: ?*u64) u32 {
     _ = use_tls;
     if (out_client) |p| p.* = 1;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -359,7 +359,7 @@ pub export fn sa_http_client_req_new(client: u64, method: u8, url_ptr: ?[*]const
     _ = url_ptr;
     _ = url_len;
     if (out_req) |p| p.* = 2;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -369,7 +369,7 @@ pub export fn sa_http_client_req_add_header(req: u64, key_ptr: ?[*]const u8, key
     _ = key_len;
     _ = val_ptr;
     _ = val_len;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -377,27 +377,27 @@ pub export fn sa_http_client_req_set_body(req: u64, body_ptr: ?[*]const u8, body
     _ = req;
     _ = body_ptr;
     _ = body_len;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_client_req_send(req: u64, out_resp: ?*u64) u32 {
     _ = req;
     if (out_resp) |p| p.* = 3;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_client_resp_status(resp: u64) u16 {
     _ = resp;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return @as(u16, @intCast(sa_http_compat_status_ok));
 }
 
 pub export fn sa_http_client_resp_body_reader(resp: u64, out_reader: ?*u64) u32 {
     _ = resp;
     if (out_reader) |p| p.* = 4;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -408,18 +408,18 @@ pub export fn sa_http_client_resp_read_chunk(reader: u64, buf: ?[*]u8, cap: u64,
         const n: usize = if (cap > 16) @as(usize, 16) else @intCast(cap);
         @memcpy(bp[0..n], sa_http_client_resp_mock_chunk[0..n]);
     }
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_client_resp_free(resp: u64) u32 {
     _ = resp;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 pub export fn sa_http_client_resp_header_count(resp: u64) u64 {
     _ = resp;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return 0;
 }
 
@@ -432,25 +432,25 @@ pub export fn sa_http_client_resp_header_at(resp: u64, index: u64, out_name: ?*?
     _ = out_val_len;
     // The mock response carries no headers, so every index is out of
     // range (the native ABI reports AbiStatus.failed == 2 there).
-    last_error = SA_STD_ERR_NOT_FOUND;
+    last_error.* = SA_STD_ERR_NOT_FOUND;
     return 2;
 }
 
 pub export fn sa_http_client_body_reader_free(reader: u64) u32 {
     _ = reader;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_client_req_free(req: u64) u32 {
     _ = req;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_client_free(client: u64) u32 {
     _ = client;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -460,7 +460,7 @@ pub const sa_http_server_req_mock_val: []const u8 = "text/plain";
 
 pub export fn sa_http_server_new(out_server: ?*u64) u32 {
     if (out_server) |p| p.* = 1;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -469,14 +469,14 @@ pub export fn sa_http_server_start(server: u64, host_ptr: ?[*]const u8, host_len
     _ = host_ptr;
     _ = host_len;
     _ = port;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_server_accept(server: u64, out_req: ?*u64) u32 {
     _ = server;
     if (out_req) |p| p.* = 2;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -484,7 +484,7 @@ pub export fn sa_http_server_req_get_path(req: u64, out_path: ?*?[*]const u8, ou
     _ = req;
     if (out_path) |p| p.* = sa_http_server_req_mock_path[0..].ptr;
     if (out_len) |p| p.* = 7;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -494,7 +494,7 @@ pub export fn sa_http_server_req_get_header(req: u64, key_ptr: ?[*]const u8, key
     _ = key_len;
     if (out_val) |p| p.* = sa_http_server_req_mock_val.ptr;
     if (out_len) |p| p.* = sa_http_server_req_mock_val.len;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -502,7 +502,7 @@ pub export fn sa_http_server_req_get_body(req: u64, out_body: ?*?[*]const u8, ou
     _ = req;
     if (out_body) |p| p.* = sa_http_server_req_mock_val.ptr;
     if (out_len) |p| p.* = 0;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -510,7 +510,7 @@ pub export fn sa_http_server_resp_stream_new(req: u64, status: u16, out_resp: ?*
     _ = req;
     _ = status;
     if (out_resp) |p| p.* = 3;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
@@ -518,37 +518,37 @@ pub export fn sa_http_server_resp_stream_write(resp: u64, body_ptr: ?[*]const u8
     _ = resp;
     _ = body_ptr;
     _ = body_len;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_server_resp_stream_flush(resp: u64) u32 {
     _ = resp;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_server_resp_stream_end(resp: u64) u32 {
     _ = resp;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_server_resp_stream_free(resp: u64) u32 {
     _ = resp;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_server_req_free(req: u64) u32 {
     _ = req;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
 pub export fn sa_http_server_free(server: u64) u32 {
     _ = server;
-    last_error = SA_STD_OK;
+    last_error.* = SA_STD_OK;
     return SA_STD_OK;
 }
 
