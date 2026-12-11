@@ -10,6 +10,7 @@ const HttpRequest = @import("core.zig").HttpRequest;
 const HttpRequestAsyncOp = @import("response.zig").HttpRequestAsyncOp;
 const HttpResponse = @import("response.zig").HttpResponse;
 const TestServer = @import("tests_server.zig").TestServer;
+const TestPolicy = @import("../test_policy.zig").TestPolicy;
 const addRequestHeader = @import("core.zig").addRequestHeader;
 const buildUpstreamUrl = @import("core.zig").buildUpstreamUrl;
 const clientAllocator = @import("core.zig").clientAllocator;
@@ -268,6 +269,11 @@ pub export fn sa_http_fetch_bytes(url_ptr: ?[*]const u8, url_len: u64, buf_ptr: 
     return 0;
 }
 test "http fetch bytes: one-shot GET over loopback" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -278,6 +284,11 @@ test "http fetch bytes: one-shot GET over loopback" {
     try testing.expectEqualStrings("GET /echo ", buf[0..@intCast(out_len)]);
 }
 test "http fetch bytes: truncated body reports required length; bad scheme rejected" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -291,6 +302,11 @@ test "http fetch bytes: truncated body reports required length; bad scheme rejec
     try testing.expectEqual(@as(i32, 1), sa_http_fetch_bytes("ftp://127.0.0.1/x".ptr, 17, &buf, buf.len, &out_len));
 }
 test "http client v1: response header enumeration (psa GAP-net N-3)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;

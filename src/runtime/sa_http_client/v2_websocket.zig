@@ -10,6 +10,7 @@ const NetworkStatus = @import("v2_core.zig").NetworkStatus;
 const PollEvent = @import("v2_core.zig").PollEvent;
 const V2Error = @import("v2_core.zig").V2Error;
 const dialHost = @import("core.zig").dialHost;
+const policyAllows = @import("../sa_std.zig").policyAllows;
 const executeRequestV2 = @import("v2_core.zig").executeRequestV2;
 const posixRead = @import("websocket.zig").posixRead;
 const requiredSlice = @import("v2_core.zig").requiredSlice;
@@ -393,6 +394,8 @@ fn websocketConnect(
         stream = addr.connect(sio.io()) catch return error.Closed;
     } else {
         const port: u16 = uri.port orelse if (use_tls) 443 else 80;
+        // Host-authority gate: the WebSocket handshake dials host:port.
+        if (!policyAllows(.{ .net = .{ .host = host_slice, .port = port, .direction = .connect } })) return error.Io;
         stream = dialHost(host_slice, port) catch return error.Closed;
     }
     errdefer stream.close(sio.io());

@@ -13,6 +13,7 @@ const makeStatusResponse = @import("response.zig").makeStatusResponse;
 const mapStatus = @import("response.zig").mapStatus;
 const maybeBypassProxy = @import("response.zig").maybeBypassProxy;
 const splitStdHeaders = @import("v2_core.zig").splitStdHeaders;
+const policyAllows = @import("../sa_std.zig").policyAllows;
 
 /// HTTP POST via curl subprocess (most stable for proxy+TLS).
 /// Uses system curl which handles proxy auth, TLS, chunked correctly.
@@ -415,6 +416,19 @@ fn httpRequestExecShaped(req: *HttpRequest, uri: std.Uri) !*HttpResponse {
 }
 fn httpRequestExecOnce(req: *HttpRequest) !*HttpResponse {
     const uri = try std.Uri.parse(req.url);
+    // Host-authority gate: authorize the fetch target before any dial.
+    // Covers the shaped-TLS branch below as well as the std path (and
+    // fetch_bytes / send_async, which funnel through here). Proxied
+    // deployments still gate on the target host:port, not the proxy.
+    if (std.mem.eql(u8, uri.scheme, "http") or std.mem.eql(u8, uri.scheme, "https")) {
+        const host_comp = uri.host orelse return error.InvalidUrl;
+        const host: []const u8 = switch (host_comp) {
+            .raw => |r| r,
+            .percent_encoded => |p| p,
+        };
+        const port: u16 = uri.port orelse if (std.mem.eql(u8, uri.scheme, "https")) 443 else 80;
+        if (!policyAllows(.{ .net = .{ .host = host, .port = port, .direction = .connect } })) return error.PermissionDenied;
+    }
     // GAP-17 routing: a profiled client's https:// requests run
     // over the shaped TLS stack. http:// is unaffected.
     if (req.client.tls_profile != null and std.mem.eql(u8, uri.scheme, "https")) {
@@ -498,6 +512,8 @@ pub fn httpRequestExec(req: *HttpRequest) !*HttpResponse {
     var attempt: u32 = 0;
     while (true) {
         const resp = httpRequestExecOnce(req) catch |err| {
+            // A policy denial is deterministic, not transient: never retry it.
+            if (err == error.PermissionDenied) return err;
             if (attempt < max_retries) {
                 sio.io().sleep(.fromNanoseconds(backoffSecs(attempt) * std.time.ns_per_s), .awake) catch {};
                 attempt += 1;

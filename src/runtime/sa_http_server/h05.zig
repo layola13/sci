@@ -8,6 +8,7 @@ const HIST_SEG_EXIT = @import("h01.zig").HIST_SEG_EXIT;
 const HttpRequest = @import("h03.zig").HttpRequest;
 const HttpResponse = @import("h03.zig").HttpResponse;
 const HttpServer = @import("h02.zig").HttpServer;
+const TestPolicy = @import("../test_policy.zig").TestPolicy;
 const HttpStreamResponse = @import("h03.zig").HttpStreamResponse;
 const WebSocketHandle = @import("h03.zig").WebSocketHandle;
 const closeWebSocketV2 = @import("h04.zig").closeWebSocketV2;
@@ -318,6 +319,11 @@ pub export fn sa_http_server_websocket_free_v2(ws: ?*anyopaque) u32 {
 }
 
 test "v2 send_head carries declared content-length without body; peer addr is the loopback client" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     var server_slot: ?*anyopaque = null;
     try std.testing.expectEqual(@as(u32, 0), sa_http_server_new_v2(&server_slot));
@@ -384,6 +390,11 @@ test "v2 send_head carries declared content-length without body; peer addr is th
 }
 
 test "v2 req_get_target/req_get_query expose the raw target and query (G4)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     var server_slot: ?*anyopaque = null;
     try std.testing.expectEqual(@as(u32, 0), sa_http_server_new_v2(&server_slot));
@@ -444,6 +455,11 @@ test "v2 req_get_target/req_get_query expose the raw target and query (G4)" {
 }
 
 test "v2 resp_send_file streams the file body kernel-side (G3')" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     const content = "sendfile-body-0123456789";
     var tmp = std.testing.tmpDir(.{});
@@ -495,6 +511,11 @@ test "v2 resp_send_file streams the file body kernel-side (G3')" {
 }
 
 test "v2 accept: concurrent acceptors receive each request exactly once (def-accept claim)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     var server_slot: ?*anyopaque = null;
     try std.testing.expectEqual(@as(u32, 0), sa_http_server_new_v2(&server_slot));
@@ -584,6 +605,11 @@ test "v2 accept: concurrent acceptors receive each request exactly once (def-acc
 }
 
 test "v2 ready probe leaves an idle listener idle and honors the separate valid header deadline" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (comptime builtin.os.tag != .linux) return error.SkipZigTest;
     const try_ready = @import("h04.zig").sa_http_server_try_ready_v2;
     var server: ?*anyopaque = null;

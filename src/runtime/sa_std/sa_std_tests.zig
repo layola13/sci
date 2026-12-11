@@ -1,6 +1,7 @@
 const std = @import("std");
 const pthread = @import("pthread.zig");
 const sa_std = @import("../sa_std.zig");
+const TestPolicy = @import("../test_policy.zig").TestPolicy;
 const AFT = @import("../sa_std.zig").AFT;
 const IPPROTOT = @import("../sa_std.zig").IPPROTOT;
 const PthreadHandle = @import("../sa_std.zig").PthreadHandle;
@@ -309,6 +310,11 @@ test "num checked arithmetic returns exact results incl. boundaries" {
 }
 
 test "dns reverse lookup round-trips a resolved address" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const host = "127.0.0.1";
     var address: u64 = 0;
     try std.testing.expectEqual(SA_STD_OK, sa_std_net_to_socket_addr_first(host.ptr, host.len, 80, &address));

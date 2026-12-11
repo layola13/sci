@@ -30,6 +30,7 @@ const builtin = @import("builtin");
 pub const primitives = @import("sa_net_primitives");
 pub const tls_client = @import("sa_tls_client.zig");
 pub const sio = @import("sio");
+const TestPolicy = @import("test_policy.zig").TestPolicy;
 
 pub const SA_STD_OK: i32 = 0;
 const SA_STD_ERR_UNSUPPORTED: i32 = -1;
@@ -1049,6 +1050,11 @@ fn makeSelfSigned(alloc: std.mem.Allocator, cert_path: []const u8, key_path: []c
 }
 
 test "loopback wss:// via python ssl server, pinned CA and -100 without pin" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const alloc = testing.allocator;
     var td = testing.tmpDir(.{});
     defer td.cleanup();

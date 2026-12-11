@@ -5,6 +5,7 @@ const shaped = @import("../sa_tls_shaped.zig");
 
 const AbiStatus = @import("core.zig").AbiStatus;
 const HttpClient = @import("core.zig").HttpClient;
+const TestPolicy = @import("../test_policy.zig").TestPolicy;
 const sa_http_client_free = @import("exports_v1.zig").sa_http_client_free;
 const sa_http_client_new = @import("exports_v1.zig").sa_http_client_new;
 const sa_http_client_new_v2 = @import("v2_core.zig").sa_http_client_new_v2;
@@ -70,6 +71,22 @@ pub const TestServer = struct {
     }
 
     pub fn join(self: *TestServer) void {
+        // Release a thread parked in accept(): if the client never
+        // connected (e.g. the test failed before dialing), a dummy
+        // loopback connection lets accept() return so the thread can
+        // exit. Without this, a failed client hangs the suite in
+        // thread.join(). Mirrors releaseTestServerAccept in
+        // tests_proxy.zig; the well-formed request line keeps the
+        // echo handler from panicking on an empty request.
+        const rc = linux.socket(std.posix.AF.INET, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, std.posix.IPPROTO.TCP);
+        if (!sysErr(rc)) {
+            const fd: i32 = @intCast(rc);
+            var addr = std.posix.sockaddr.in{ .family = std.posix.AF.INET, .port = std.mem.nativeToBig(u16, self.port), .addr = @bitCast([4]u8{ 127, 0, 0, 1 }) };
+            if (!sysErr(linux.connect(fd, @ptrCast(&addr), @sizeOf(std.posix.sockaddr.in)))) {
+                sockWriteAll(fd, "GET / HTTP/1.0\r\n\r\n");
+            }
+            _ = linux.close(fd);
+        }
         self.thread.join();
         testing.allocator.destroy(self);
     }
@@ -130,6 +147,11 @@ pub fn httpEchoHandler(fd: i32) void {
     sockWriteAll(fd, out[0..olen]);
 }
 test "http client v1: POST echo over loopback" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -222,6 +244,11 @@ fn recordingProxyHandler(fd: i32) void {
     sockWriteAll(fd, "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nPROXY");
 }
 test "http client explicit proxy: request transits the proxy" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(recordingProxyHandler);
     defer srv.join();
     var proxy_buf: [64]u8 = undefined;
@@ -249,6 +276,11 @@ test "http client explicit proxy: request transits the proxy" {
     try testing.expect(std.mem.indexOf(u8, proxy_first_line_buf[0..proxy_first_line_len], "duck.test:9") != null);
 }
 test "http client v2: POST echo over loopback" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;

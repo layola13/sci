@@ -10,6 +10,7 @@ const HttpResponse = @import("response.zig").HttpResponse;
 const V2AsyncOp = @import("v2_websocket.zig").V2AsyncOp;
 const clientAllocator = @import("core.zig").clientAllocator;
 const maybeBypassProxy = @import("response.zig").maybeBypassProxy;
+const policyAllows = @import("../sa_std.zig").policyAllows;
 
 // ---- v2 async surface (ex http_v2_api.zig) ----
 
@@ -355,6 +356,18 @@ pub fn executeRequestV2(request: *HttpRequest, tracker: ?*V2AsyncOp) V2Error!*Ht
     const deadline = Deadline.request(request.timeout_ms);
     if (requestCancelled(tracker)) return error.Closed;
     const uri = std.Uri.parse(request.url) catch |err| return mapHttpError(err, deadline, tracker);
+    // Host-authority gate: authorize the fetch target before any dial.
+    // V2Error has no permission variant, so a denial surfaces as Io
+    // (.io_error); the deny/allow contrast on a live server is the probe.
+    if (std.mem.eql(u8, uri.scheme, "http") or std.mem.eql(u8, uri.scheme, "https")) {
+        const host_comp = uri.host orelse return error.Invalid;
+        const host: []const u8 = switch (host_comp) {
+            .raw => |r| r,
+            .percent_encoded => |p| p,
+        };
+        const port: u16 = uri.port orelse if (std.mem.eql(u8, uri.scheme, "https")) 443 else 80;
+        if (!policyAllows(.{ .net = .{ .host = host, .port = port, .direction = .connect } })) return error.Io;
+    }
     // GAP-17: the v2 send path has no shaped-TLS variant; a
     // profiled client must not silently fall back to std TLS.
     if (request.client.tls_profile != null and std.mem.eql(u8, uri.scheme, "https")) return error.Invalid;

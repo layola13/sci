@@ -5,6 +5,7 @@ const shaped = @import("../sa_tls_shaped.zig");
 
 const AbiStatus = @import("core.zig").AbiStatus;
 const TestServer = @import("tests_server.zig").TestServer;
+const TestPolicy = @import("../test_policy.zig").TestPolicy;
 const buildWebSocketFrame = @import("core.zig").buildWebSocketFrame;
 const findRawHeader = @import("websocket.zig").findRawHeader;
 const httpEchoHandler = @import("tests_server.zig").httpEchoHandler;
@@ -188,6 +189,11 @@ fn runProxyCase(case: ProxyCase) !i32 {
     return 101;
 }
 test "http client v2: no_proxy host bypasses configured proxy (loopback)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     var proxy_buf: [64]u8 = undefined;
     const proxy_url = try deadProxyUrl(&proxy_buf);
     defer testing.allocator.free(proxy_url);
@@ -210,6 +216,11 @@ test "http client v2: no_proxy host bypasses configured proxy (loopback)" {
     try testing.expectEqual(@as(i32, 0), rc);
 }
 test "http client v1: no_proxy host bypasses configured proxy (loopback)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     // Semantics anchor: the v1 bypass the v2 fix mirrors. This
     // test passes before and after the v2 fix.
     var proxy_buf: [64]u8 = undefined;
@@ -232,6 +243,11 @@ test "http client v1: no_proxy host bypasses configured proxy (loopback)" {
     try testing.expectEqual(@as(i32, 0), rc);
 }
 test "http client v2: host outside no_proxy still uses configured proxy" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     var proxy_buf: [64]u8 = undefined;
     const proxy_url = try deadProxyUrl(&proxy_buf);
     defer testing.allocator.free(proxy_url);
@@ -265,6 +281,11 @@ fn httpHeadHandler(fd: i32) void {
     sio.io().sleep(.fromMilliseconds(3000), .awake) catch {};
 }
 test "http client v2: HEAD against keep-alive upstream returns empty body promptly (D6)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpHeadHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -296,6 +317,11 @@ test "http client v2: HEAD against keep-alive upstream returns empty body prompt
     try testing.expectEqualStrings("22", hv.?[0..hv_len]);
 }
 test "http client v1: HEAD against keep-alive upstream returns empty body promptly (D6)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpHeadHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -325,6 +351,11 @@ fn httpUserAgentEchoHandler(fd: i32) void {
     sockWriteAll(fd, ua);
 }
 test "http client v2: add_header user-agent reaches the wire (G5)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpUserAgentEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -350,6 +381,11 @@ test "http client v2: add_header user-agent reaches the wire (G5)" {
     try testing.expectEqualStrings("probe-ua/1.0", out_body.?[0..out_len]);
 }
 test "http client v1: add_header user-agent reaches the wire (G5)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpUserAgentEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -372,6 +408,11 @@ test "http client v1: add_header user-agent reaches the wire (G5)" {
     try testing.expectEqualStrings("probe-ua/1.0", out_body.?[0..out_len]);
 }
 test "http client v2: unset user-agent keeps the std default (G5)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(httpUserAgentEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;
@@ -447,6 +488,11 @@ fn wsEchoHandler(fd: i32) void {
     sockWriteAll(fd, out_frame[0..written]);
 }
 test "websocket client v2: echo over loopback" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const srv = try TestServer.start(wsEchoHandler);
     defer srv.join();
     var url_buf: [128]u8 = undefined;

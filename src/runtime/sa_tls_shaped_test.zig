@@ -22,6 +22,7 @@ const sa_std_tls_shaped_supported = @import("sa_tls_shaped.zig").sa_std_tls_shap
 const sa_std_tls_shaped_write = @import("sa_tls_shaped.zig").sa_std_tls_shaped_write;
 const sio = @import("sa_tls_shaped.zig").sio;
 const testing = @import("sa_tls_shaped.zig").testing;
+const TestPolicy = @import("test_policy.zig").TestPolicy;
 
 test "supported reports the dlopen result and validates the slot" {
     var flag: u32 = 0;
@@ -31,6 +32,11 @@ test "supported reports the dlopen result and validates the slot" {
 }
 
 test "profile validation rejects bad documents before any dial" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const host = "127.0.0.1";
     var h: u64 = 0;
@@ -53,6 +59,11 @@ test "profile validation rejects bad documents before any dial" {
 }
 
 test "loopback: chrome preset handshake, echo, negotiated + ja3/ja4 from captured hello" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const allocator = std.heap.page_allocator;
     var setup = try testDirSetup(allocator);
@@ -128,6 +139,11 @@ test "loopback: chrome preset handshake, echo, negotiated + ja3/ja4 from capture
 }
 
 test "loopback: ciphersuite restriction, alpn selection, version cap, ja3 order sensitivity" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const allocator = std.heap.page_allocator;
     var setup = try testDirSetup(allocator);
@@ -191,6 +207,11 @@ test "loopback: ciphersuite restriction, alpn selection, version cap, ja3 order 
 }
 
 test "profile validation: session blob and key conflicts are rejected before dialing" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     // Nothing listens on port 1; a profile error must surface as
     // INVALID_ARGUMENT before any connection attempt (an IO error here
@@ -205,6 +226,11 @@ test "profile validation: session blob and key conflicts are rejected before dia
 }
 
 test "loopback: ca_pem + sni override verifies by IP; wrong CA fails; insecure is explicit" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const allocator = std.heap.page_allocator;
     var setup = try testDirSetup(allocator);
@@ -272,6 +298,11 @@ test "loopback: ca_pem + sni override verifies by IP; wrong CA fails; insecure i
 }
 
 test "loopback: peer_cert_chain_json fields match openssl x509 output" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const allocator = std.heap.page_allocator;
     var setup = try testDirSetup(allocator);
@@ -316,6 +347,11 @@ test "loopback: peer_cert_chain_json fields match openssl x509 output" {
 }
 
 test "loopback: TLS 1.2 session blob resumes (session_reused=true)" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const allocator = std.heap.page_allocator;
     var setup = try testDirSetup(allocator);
@@ -366,6 +402,11 @@ test "loopback: TLS 1.2 session blob resumes (session_reused=true)" {
 }
 
 test "start_tls: shaped upgrade after plaintext preamble" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     if (comptime builtin.os.tag == .windows) return;
     const allocator = std.heap.page_allocator;
@@ -443,6 +484,11 @@ test "start_tls: shaped upgrade after plaintext preamble" {
 }
 
 test "loopback: client certificate (cert_file/key_file) satisfies a verifying server" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (!sslAvailable()) return;
     const allocator = std.heap.page_allocator;
     var setup = try testDirSetup(allocator);

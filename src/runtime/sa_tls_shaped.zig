@@ -54,6 +54,9 @@ pub const SA_STD_ERR_UNSUPPORTED: i32 = -1;
 pub const SA_STD_ERR_IO: i32 = -5;
 pub const SA_STD_ERR_TLS_VERIFY: i32 = -100;
 
+const policyAllows = @import("sa_std.zig").policyAllows;
+const SA_STD_ERR_PERMISSION_DENIED = @import("sa_std.zig").SA_STD_ERR_PERMISSION_DENIED;
+
 pub fn u64ToUsize(v: u64) ?usize {
     return std.math.cast(usize, v);
 }
@@ -238,6 +241,9 @@ pub export fn sa_std_tls_shaped_connect(host_ptr: ?[*]const u8, host_len: u64, p
     const host_slice = if (host_ptr) |p| p[0..host_n] else return SA_STD_ERR_INVALID_ARGUMENT;
     if (host_slice.len == 0) return SA_STD_ERR_INVALID_ARGUMENT;
     if (port == 0 or port > 65535) return SA_STD_ERR_INVALID_ARGUMENT;
+    // Host-authority gate: outbound TLS connection establishment needs
+    // .net connect authorization for host:port (RT-01; no context = deny).
+    if (!policyAllows(.{ .net = .{ .host = host_slice, .port = @intCast(port), .direction = .connect } })) return SA_STD_ERR_PERMISSION_DENIED;
     const profile_json: []const u8 = if (profile_ptr) |p| p[0..(u64ToUsize(profile_len) orelse return SA_STD_ERR_INVALID_ARGUMENT)] else "";
 
     // Parse + resolve the profile; the parsed document stays alive until

@@ -303,6 +303,8 @@ pub export fn sa_std_net_to_socket_addr_list(host_ptr: ?[*]const u8, host_len: u
     out.* = 0;
     const host = hostBytes(host_ptr, host_len) catch |err| return finishErr(err);
     const port16 = portFromU32(port) catch |err| return finishErr(err);
+    // Host-authority gate: DNS resolution needs .net connect authorization.
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16, .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     out.* = registerNetAddrList(host, port16) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -384,6 +386,12 @@ pub export fn sa_std_net_addr_reverse_lookup(addr_handle: u64, out: ?[*]u8, out_
             else => return finish(SA_STD_ERR_INVALID_HANDLE),
         };
     }
+    // Host-authority gate: reverse DNS needs .net authorization for the
+    // address (addr-handle form: IP text, net-gate A helper).
+    if (!policyAllowsNetAddress(address)) {
+        if (out_len) |len_ptr| len_ptr.* = 0;
+        return finish(SA_STD_ERR_PERMISSION_DENIED);
+    }
     var name_buf: [1025]u8 = undefined;
     const rc = std.c.getnameinfo(address.sockAddr(), address.getOsSockLen(), &name_buf, name_buf.len, null, 0, .{ .NAMEREQD = true });
     if (@backingInt(rc) != 0) return finish(SA_STD_ERR_IO);
@@ -394,6 +402,10 @@ pub export fn sa_std_net_addr_reverse_lookup(addr_handle: u64, out: ?[*]u8, out_
 pub export fn sa_std_net_to_socket_addr_first(host_ptr: ?[*]const u8, host_len: u64, port: u32, out_handle: ?*u64) i32 {
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
+    // Host-authority gate: DNS resolution needs .net connect authorization.
+    const host = hostBytes(host_ptr, host_len) catch |err| return finishErr(err);
+    const port16 = portFromU32(port) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .net = .{ .host = host, .port = port16, .direction = .connect } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const address = resolveFirstSocketAddress(host_ptr, host_len, port) catch |err| return finishErr(err);
     var net_addr = NetAddrHandle.init(std.heap.page_allocator, address) catch |err| return finishErr(err);
     const handle = registerResource(.{ .net_addr = net_addr }) catch |err| {

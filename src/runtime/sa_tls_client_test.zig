@@ -20,6 +20,7 @@ const sa_std_tls_client_start_tls = @import("sa_tls_client.zig").sa_std_tls_clie
 const sa_std_tls_client_write = @import("sa_tls_client.zig").sa_std_tls_client_write;
 const sio = @import("sa_tls_client.zig").sio;
 const testing = @import("sa_tls_client.zig").testing;
+const TestPolicy = @import("test_policy.zig").TestPolicy;
 
 pub fn makeSelfSignedCert(allocator: std.mem.Allocator, dirpath: []const u8) !struct { cert: []u8, key: []u8 } {
     const cert_path = try std.fs.path.join(allocator, &.{ dirpath, "cert.pem" });
@@ -91,6 +92,11 @@ pub fn connectConfigRetry(host: []const u8, port: u16, cfg: u64) i32 {
 }
 
 test "loopback: real handshake vs openssl s_server with CA-pinned verification" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     // The repo's OpenSSL-backed tls_server FFI cannot dlopen versioned-only
     // libssl symbols on this host, so the loopback peer is the openssl CLI
     // server instead. The client side still goes through the real exported
@@ -191,6 +197,11 @@ test "loopback: real handshake vs openssl s_server with CA-pinned verification" 
 }
 
 test "public internet: handshake with example.com:443 against the OS trust store" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     // Graceful skip when there is no usable network path; a verification
     // failure (-100) is a real bug and fails the test. The HTTP GET after the
     // handshake is best-effort: the handshake itself is the assertion.
@@ -227,6 +238,11 @@ test "public internet: handshake with example.com:443 against the OS trust store
 }
 
 test "config object: memory CA + server_name override connects by IP; unpinned fails" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const allocator = std.heap.page_allocator;
     var td = testing.tmpDir(.{});
     defer td.cleanup();
@@ -277,6 +293,11 @@ test "config object: memory CA + server_name override connects by IP; unpinned f
 }
 
 test "config object: insecure switch and self-signed mode are separate, conflicts are loud" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     const allocator = std.heap.page_allocator;
     var td = testing.tmpDir(.{});
     defer td.cleanup();
@@ -325,6 +346,11 @@ test "config object: insecure switch and self-signed mode are separate, conflict
 }
 
 test "start_tls upgrades a plaintext connection after a STARTTLS preamble" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     if (comptime builtin.os.tag == .windows) return;
     const allocator = std.heap.page_allocator;
     var td = testing.tmpDir(.{});

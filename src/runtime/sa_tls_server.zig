@@ -10,6 +10,7 @@
 const std = @import("std");
 pub const builtin = @import("builtin");
 pub const sio = @import("sio");
+const TestPolicy = @import("test_policy.zig").TestPolicy;
 
 pub const SA_STD_OK: i32 = 0;
 pub const SA_STD_ERR_NO_MEMORY: i32 = -12;
@@ -17,6 +18,9 @@ pub const SA_STD_ERR_INVALID_ARGUMENT: i32 = -22;
 pub const SA_STD_ERR_UNSUPPORTED: i32 = -1;
 pub const SA_STD_ERR_IO: i32 = -5;
 const SA_STD_ERR_TLS_VERIFY: i32 = -100;
+
+const policyAllows = @import("sa_std.zig").policyAllows;
+const SA_STD_ERR_PERMISSION_DENIED = @import("sa_std.zig").SA_STD_ERR_PERMISSION_DENIED;
 
 // wasm32-wasi: usize is 32-bit, C ABI passes u64 lengths. Checked conversion.
 fn u64ToUsize(v: u64) ?usize {
@@ -369,6 +373,10 @@ pub export fn sa_std_tls_server_ctx_create(cert_path_ptr: ?[*]const u8, cert_pat
     var key_z: [4096]u8 = undefined;
     if (cert_path.len >= cert_z.len) return SA_STD_ERR_INVALID_ARGUMENT;
     if (key_path.len >= key_z.len) return SA_STD_ERR_INVALID_ARGUMENT;
+    // Host-authority gate: reading the cert/key files needs .fs read
+    // authorization for both paths (rename precedent: both paths gated).
+    if (!policyAllows(.{ .fs = .{ .path = cert_path, .write = false } })) return SA_STD_ERR_PERMISSION_DENIED;
+    if (!policyAllows(.{ .fs = .{ .path = key_path, .write = false } })) return SA_STD_ERR_PERMISSION_DENIED;
     @memcpy(cert_z[0..cert_path.len], cert_path);
     cert_z[cert_path.len] = 0;
     @memcpy(key_z[0..key_path.len], key_path);
@@ -1070,6 +1078,11 @@ test "status json reports the OpenSSL backend" {
 }
 
 test "real OpenSSL tls-server accepts a loopback Zig std TLS client" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     // Skip on hosts where the OpenSSL symbols cannot be resolved (versioned-only
     // libssl). The sinking itself is real; this proves end-to-end only where the
     // runtime can actually dlopen plain SSL_* symbols.
@@ -1453,6 +1466,11 @@ test "ctx_create_memory: in-memory PEM works like files; malformed input fails l
 }
 
 test "ctx_set_alpn: negotiated_json and s_client agree on h2" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     var supported: u32 = 0;
     _ = sa_std_tls_server_supported(&supported);
     if (supported == 0) return;
@@ -1491,6 +1509,11 @@ test "ctx_set_alpn: negotiated_json and s_client agree on h2" {
 }
 
 test "ctx_require_client_cert: no cert rejected, pinned client cert accepted and visible" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     var supported: u32 = 0;
     _ = sa_std_tls_server_supported(&supported);
     if (supported == 0) return;
@@ -1544,6 +1567,11 @@ test "ctx_require_client_cert: no cert rejected, pinned client cert accepted and
 }
 
 test "ctx_set_version_bounds: TLS 1.3 refused at max 1.2, TLS 1.2 accepted" {
+    // Host-authority gate (RT-01): this test exercises gated entrypoints;
+    // run under an explicit net+fs allow context (see test_policy.zig).
+    var test_pol = try TestPolicy.installAllowNetFs();
+    defer test_pol.deinit();
+    test_pol.install();
     var supported: u32 = 0;
     _ = sa_std_tls_server_supported(&supported);
     if (supported == 0) return;

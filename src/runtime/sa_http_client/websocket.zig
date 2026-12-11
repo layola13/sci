@@ -7,6 +7,7 @@ const AbiStatus = @import("core.zig").AbiStatus;
 const HttpClient = @import("core.zig").HttpClient;
 const buildWebSocketFrame = @import("core.zig").buildWebSocketFrame;
 const dialHost = @import("core.zig").dialHost;
+const policyAllows = @import("../sa_std.zig").policyAllows;
 const readExact = @import("core.zig").readExact;
 const readWebSocketFrameAlloc = @import("core.zig").readWebSocketFrameAlloc;
 const websocketAccept = @import("core.zig").websocketAccept;
@@ -252,6 +253,8 @@ pub export fn sa_http_client_websocket_connect(client: ?*anyopaque, url_ptr: ?[*
     var key_b64: [24]u8 = undefined;
     const key = std.base64.standard.Encoder.encode(&key_b64, &key_bytes);
 
+    // Host-authority gate: the WebSocket handshake dials host:port.
+    if (!policyAllows(.{ .net = .{ .host = host_slice, .port = port, .direction = .connect } })) return fail();
     var stream = dialHost(host_slice, port) catch return fail();
     errdefer stream.close(sio.io());
 

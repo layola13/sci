@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const sa_std_net = @import("sa_ws_stream");
 const sio = @import("sio");
 const ws_net = @import("sa_ws_stream");
+const policyAllows = @import("../sa_std.zig").policyAllows;
 const HIST_SEG_EXIT = @import("h01.zig").HIST_SEG_EXIT;
 const HttpRequest = @import("h03.zig").HttpRequest;
 const HttpResponse = @import("h03.zig").HttpResponse;
@@ -235,6 +236,8 @@ pub export fn sa_http_server_start(server: ?*anyopaque, host_ptr: ?[*]const u8, 
     const server_ptr = server orelse return @intFromEnum(AbiStatus.failed);
     const host = host_ptr orelse return @intFromEnum(AbiStatus.failed);
     const srv = @as(*HttpServer, @ptrCast(@alignCast(server_ptr)));
+    // Host-authority gate: binding a port needs .net listen authorization.
+    if (!policyAllows(.{ .net = .{ .host = host[0..@intCast(host_len)], .port = port, .direction = .listen } })) return @intFromEnum(AbiStatus.failed);
     srv.start(host[0..@intCast(host_len)], port) catch return @intFromEnum(AbiStatus.failed);
     return @intFromEnum(AbiStatus.ok);
 }
@@ -535,6 +538,8 @@ pub export fn sa_http_server_start_v2(server: ?*anyopaque, host_ptr: ?[*]const u
     if (host_len == 0 or host_len > std.math.maxInt(usize)) return networkStatus(.invalid);
     const host = host_ptr orelse return networkStatus(.invalid);
     const srv = @as(*HttpServer, @ptrCast(@alignCast(server_ptr)));
+    // Host-authority gate: binding a port needs .net listen authorization.
+    if (!policyAllows(.{ .net = .{ .host = host[0..@intCast(host_len)], .port = port, .direction = .listen } })) return networkStatus(statusFromError(error.PermissionDenied));
     srv.start(host[0..@intCast(host_len)], port) catch |err| return networkStatus(statusFromError(err));
     return networkStatus(.ok);
 }
