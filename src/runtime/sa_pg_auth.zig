@@ -189,8 +189,15 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
     var expected_sig: [32]u8 = undefined;
     var have_expected_sig = false;
     var server_final_verified = false;
+    // Single-method state machine: a server must pick one auth method.
+    // Re-asking (e.g. SASL then cleartext to harvest the password, or
+    // repeated cleartext) is a protocol violation, not a retry.
+    var auth_method: enum { none, cleartext, md5, sasl } = .none;
+    var msg_count: usize = 0;
 
     while (true) {
+        msg_count += 1;
+        if (msg_count > 32) return error.Protocol;
         const msg = try readMessage(conn);
         defer msg.deinit();
         switch (msg.kind) {
@@ -205,8 +212,14 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                         if (have_expected_sig and !server_final_verified) return error.Protocol;
                         return;
                     },
-                    3 => try sendPassword(conn, password),
+                    3 => {
+                        if (auth_method != .none) return error.Protocol;
+                        auth_method = .cleartext;
+                        try sendPassword(conn, password);
+                    },
                     5 => {
+                        if (auth_method != .none) return error.Protocol;
+                        auth_method = .md5;
                         const salt = try r.bytes(4);
                         var salt4: [4]u8 = undefined;
                         @memcpy(&salt4, salt[0..4]);
@@ -215,6 +228,8 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                         try sendPassword(conn, &resp);
                     },
                     10 => { // SASL: mechanism name list, empty string ends it
+                        if (auth_method != .none) return error.Protocol;
+                        auth_method = .sasl;
                         var offered_scram = false;
                         while (true) {
                             const name = try r.cstr();
@@ -233,7 +248,7 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                         try b.send(conn, 'p');
                     },
                     11 => { // SASLContinue: server-first (body after the auth type code)
-                        if (scram == null) return error.Protocol;
+                        if (auth_method != .sasl or scram == null) return error.Protocol;
                         const final_msg = try scramClientFinal(&scram.?, password, msg.body[r.pos..], &expected_sig);
                         defer ALLOC.free(final_msg);
                         have_expected_sig = true;
@@ -243,7 +258,7 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                         try b.send(conn, 'p');
                     },
                     12 => { // SASLFinal: verify server signature, then 'R' 0 follows
-                        if (!have_expected_sig) return error.Protocol;
+                        if (auth_method != .sasl or !have_expected_sig) return error.Protocol;
                         try scramVerifyServerFinal(&expected_sig, msg.body[r.pos..]);
                         server_final_verified = true;
                     },
