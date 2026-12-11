@@ -1,0 +1,13 @@
+@f(v: u64) -> u64:
+L_ENTRY:
+    q = udiv v, 8192
+    r = urem v, 8192
+    a = and q, 255
+    b = xor a, r
+    c = and b, 255
+    return c
+@main() -> i32:
+L_ENTRY:
+    x = sub 0, 987654321
+    y = call @f(x)
+    return y

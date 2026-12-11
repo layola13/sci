@@ -1,0 +1,15 @@
+@f(x: u64) -> u64:
+L_ENTRY:
+    lo = shl x, 13
+    hi = lshr x, 51
+    z = or lo, hi
+    w = xor z, lo
+    a = and w, 255
+    h = lshr w, 56
+    b = xor a, h
+    return b
+@main() -> i32:
+L_ENTRY:
+    v = sub 0, 305419896
+    y = call @f(v)
+    return y

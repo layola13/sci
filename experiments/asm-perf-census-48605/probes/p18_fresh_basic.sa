@@ -1,0 +1,9 @@
+@main() -> i32:
+L_ENTRY:
+    p = alloc 32
+    store p+0, 0 as u64
+    store p+8, 7 as u64
+    a = load p+0 as u64
+    b = load p+8 as u64
+    c = add a, b
+    return c
