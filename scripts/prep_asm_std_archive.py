@@ -123,7 +123,31 @@ def build_into(root, exp, sa, out, work, env, args):
         hs, ho = work / ("host_" + stem + ".s"), work / ("host_" + stem + ".o")
         text = f.read_text()
         local = set(re.findall(r"^\s*#def\s+(\w+_SIZE)\s*=", text, re.MULTILINE))
-        used = set(re.findall(r"\b(?:stack_)?alloc\s+(\w+_SIZE)\b", text))
+        # Sizes used inside imported [MACRO] bodies count too: once
+        # EXPAND lines actually expand (muse 49029), MUTEX_NEW in
+        # mpsc_list.sa allocates Mutex_SIZE, which never appears in
+        # the module text itself. Scan the transitive import closure.
+        seen, stack, closure = set(), [f.resolve()], []
+        while stack:
+            cur = stack.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            try:
+                cur_text = cur.read_text()
+            except OSError:
+                continue
+            closure.append(cur_text)
+            for imp in re.findall(r'@import\s+"([^"]+)"', cur_text):
+                cand = Path(imp) if os.path.isabs(imp) else cur.parent / imp
+                if not cand.is_file():
+                    cand2 = root / "sa_std" / imp
+                    if cand2.is_file():
+                        cand = cand2
+                if cand.is_file():
+                    stack.append(cand.resolve())
+        used = set(re.findall(r"\b(?:stack_)?alloc\s+(\w+_SIZE)\b",
+                              "\n".join(closure)))
         prelude = []
         for name in sorted((used - local) & sizes.keys()):
             if len(sizes[name]) != 1:
@@ -131,6 +155,21 @@ def build_into(root, exp, sa, out, work, env, args):
             prelude.append("#def %s = %d" % (name, next(iter(sizes[name]))))
         if prelude:
             source = work / ("host_" + stem + ".sa")
+            # The copy lives in the per-run temp dir, so relative
+            # @import paths would resolve against the temp dir and
+            # break: imported [MACRO] definitions (e.g.
+            # DEFAULT_HASHER_WRITE_STR via hash.sa) vanished, and the
+            # emitter silently skipped the EXPAND lines until muse
+            # 49029 made that a named UnknownExpand error. Rewrite
+            # this module's own imports to absolute paths; nested
+            # imports resolve relative to their own files as usual.
+            def absolutize(m):
+                imp = m.group(1)
+                if os.path.isabs(imp):
+                    return m.group(0)
+                return '@import "%s"' % (f.parent / imp).resolve()
+
+            text = re.sub(r'@import\s+"([^"]+)"', absolutize, text)
             source.write_text("\n".join(prelude) + "\n" + text)
         else:
             source = f
