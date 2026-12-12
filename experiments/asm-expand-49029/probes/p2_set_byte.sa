@@ -1,0 +1,7 @@
+@import "macros.sai"
+@main() -> i32:
+L_ENTRY:
+    buf = stack_alloc 16
+    EXPAND SET_BYTE buf, 0, 65
+    EXPAND AT_BYTE b, buf, 0
+    return b

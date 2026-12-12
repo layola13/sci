@@ -4659,7 +4659,13 @@ fn emitFunctionBody(writer: *std.Io.Writer, func: *Func) !void {
             try storeRegToVar(writer, func, dname, "rax", true);
             continue;
         }
-        if (expandDest(line) != null) continue;
+        // An EXPAND that reaches here was neither expanded from a
+        // [MACRO] definition (collectMacros/expandMacros) nor lowered
+        // as a known intrinsic above. Skipping it silently dropped
+        // the statement and miscompiled the program (sagrep --lib:
+        // 22 EXPANDs dropped, rc=0, wrong answers/segfault, muse
+        // 49029). Fail loudly with a named diagnostic instead.
+        if (expandDest(line) != null) return error.UnknownExpand;
         if (std.mem.endsWith(u8, line, ":")) {
             func.const_vals.clearRetainingCapacity();
             func.r11_var = null;
@@ -6232,7 +6238,7 @@ test "treats % registers as slots and strips % from symbol addresses" {
     try std.testing.expect(std.mem.indexOf(u8, out, "[MACRO]") == null);
 }
 
-test "ignores EXPAND macro-prefix calls but reserves their dest slot" {
+test "unknown EXPAND is a named error, not silently skipped (49029)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const allocator = arena.allocator();
@@ -6247,11 +6253,31 @@ test "ignores EXPAND macro-prefix calls but reserves their dest slot" {
         \\    return tmp_1
         \\
     ;
+    // Before 49029 this built rc=0 with the EXPAND dropped and tmp_0
+    // read uninitialized (silent mistranslation).
+    try std.testing.expectError(error.UnknownExpand, emitSource(allocator, src, &aw.writer));
+}
+
+test "source-defined EXPAND macro still expands (49029 control)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    var aw: std.Io.Writer.Allocating = .init(allocator);
+    defer aw.deinit();
+    const src =
+        \\[MACRO] MYADD %out, %a, %b
+        \\    %out = add %a, %b
+        \\[END_MACRO]
+        \\@main() -> i32:
+        \\L_ENTRY:
+        \\    EXPAND MYADD r, 20, 22
+        \\    return r
+        \\
+    ;
     try emitSource(allocator, src, &aw.writer);
     const out = aw.writer.buffered();
     try std.testing.expect(std.mem.indexOf(u8, out, "EXPAND") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "FAKE_ADD") == null);
-    try std.testing.expect(std.mem.indexOf(u8, out, "addq %rcx, %rax") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "MYADD") == null);
 }
 
 test "ignores !tmp release and bare ^tmp move markers" {
