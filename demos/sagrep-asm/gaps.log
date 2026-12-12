@@ -1,0 +1,14 @@
+== unsupported probes
+sagrep: unsupported option: -q
+q_rc=2
+sagrep: unsupported option: -v
+v_rc=2
+sagrep: empty pattern
+empty_rc=2
+a.b
+literal_rc=0
+== no-prepare probe
+sla_rc=0
+22
+noprepare_rc=0
+no-prepare build-asm rc=0 (22 EXPAND lines in sagrep.sa, 0 in sagrep.s); linked binary: needle t.txt rc=1 no output (grep truth: needle), -n needle t.txt rc=2, stdin needle segfault rc=139. Prepared sagrep-asm needle t.txt rc=0 correct. Conclusion: asm backend silently mislowers EXPAND AT_BYTE/SET_BYTE/OFFSET_PTR/DISTANCE without diagnostic; asm-prepare.py preprocessing is mandatory.

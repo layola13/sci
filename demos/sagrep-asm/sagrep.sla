@@ -1,0 +1,388 @@
+@import "platform.sai"
+
+// Flags: recursive=1, line numbers=2, ASCII fold=4, count=8, list hits=16, list files=32.
+fn prefix_path(out: ptr, path: ptr) -> i32 {
+    let size: u64 = strlen(path);
+    fwrite(path, 1, size, out);
+    fputc(58, out);
+    return 0;
+}
+
+fn scan_span(buf: ptr, base: ptr, complete: u64, out: ptr, path: ptr, prefix: i32, pattern: ptr, plen: u64, flags: u64, lines: u64, anchor: u64) -> i64 {
+    let nil: ptr = null_pointer();
+    if (flags & 24) == 8 { return count_literal_lines(base, complete, pattern, plen, anchor); };
+    let cursor: u64 = 0;
+    let hits: i64 = 0;
+    if memchr(pattern, 10, plen) != nil { return 0; };
+    while cursor < complete {
+        let search: ptr = OFFSET_PTR(base, cursor);
+        let hit: ptr = find_literal(search, complete - cursor, pattern, plen, anchor);
+        if hit == nil { break; };
+        if (flags & 16) != 0 { return 1; };
+        let offset: u64 = DISTANCE(hit, base);
+        let original: ptr = OFFSET_PTR(buf, offset);
+        let newline: ptr = memchr(original, 10, complete - offset);
+        let next: u64 = complete;
+        if newline != nil { next = DISTANCE(newline, buf) + 1; };
+        hits = hits + 1;
+        if out != nil {
+            let begin: ptr = OFFSET_PTR(buf, cursor);
+            let previous: ptr = memrchr(begin, 10, offset - cursor);
+            let start: u64 = cursor;
+            if previous != nil { start = DISTANCE(previous, buf) + 1; };
+            if (flags & 2) != 0 {
+                lines = lines + count_newlines(begin, start - cursor);
+            };
+            let line: ptr = OFFSET_PTR(buf, start);
+            emit_line(out, path, prefix, line, next - start, lines, flags & 2, newline);
+            if (flags & 2) != 0 { lines = lines + 1; };
+        };
+        cursor = next;
+    }
+    return hits;
+}
+
+// The buffer holds one read plus any incomplete line from the previous read.
+// Search complete lines as a single span, skipping directly to the next
+// line after a hit. Only numbered output needs to count skipped delimiters.
+fn scan_lines(file: ptr, out: ptr, path: ptr, prefix: i32, pattern: ptr, plen: u64, flags: u64, binary: ptr) -> i64 {
+    let nil: ptr = null_pointer();
+    let cap: u64 = 65536;
+    let buf: ptr = malloc(cap);
+    let folded: ptr = nil;
+    let folded_cap: u64 = 0;
+    let carry: u64 = 0;
+    let lines: u64 = 1;
+    let hits: i64 = 0;
+    let numbered: u64 = flags & 2;
+    let insensitive: u64 = flags & 4;
+    let anchor: u64 = anchor_offset(pattern, plen);
+    let bigger: ptr = nil;
+    let copy: ptr = nil;
+    while 1 == 1 {
+        if cap - carry < 65536 {
+            cap = cap * 2;
+            bigger = resize_buffer(buf, cap);
+            if bigger == nil {
+                hits = -1;
+                break;
+            };
+            buf = bigger;
+        };
+        if buf == nil {
+            hits = -1;
+            break;
+        };
+        let fresh: ptr = OFFSET_PTR(buf, carry);
+        let got: u64 = fread(fresh, 1, 65536, file);
+        if got == 0 && ferror(file) != 0 {
+            hits = -1;
+            break;
+        };
+        if binary != nil && memchr(fresh, 0, got) != nil {
+            SET_BYTE(binary, 0, 1);
+        };
+        let end: u64 = carry + got;
+        if insensitive != 0 && folded_cap < cap {
+            copy = resize_buffer(folded, cap);
+            if copy == nil {
+                hits = -1;
+                break;
+            };
+            folded = copy;
+            folded_cap = cap;
+        };
+        if insensitive != 0 {
+            let folded_fresh: ptr = OFFSET_PTR(folded, carry);
+            fold_ascii_copy(folded_fresh, fresh, got);
+        };
+        let complete: u64 = end;
+        if got != 0 {
+            complete = carry;
+            let last: ptr = memrchr(fresh, 10, got);
+            if last != nil { complete = DISTANCE(last, buf) + 1; };
+            if complete == carry { complete = 0; };
+        };
+        let base: ptr = buf;
+        if insensitive != 0 { base = folded; };
+        hits = hits + scan_span(buf, base, complete, out, path, prefix, pattern, plen, flags, lines, anchor);
+        if hits > 0 && (flags & 16) != 0 { break; };
+        if numbered != 0 && out != nil {
+            lines = lines + count_newlines(buf, complete);
+        };
+        if got == 0 { break; };
+        carry = end - complete;
+        if carry != 0 && complete != 0 {
+            let tail: ptr = OFFSET_PTR(buf, complete);
+            memmove(buf, tail, carry);
+            if insensitive != 0 {
+                let folded_tail: ptr = OFFSET_PTR(folded, complete);
+                memmove(folded, folded_tail, carry);
+            };
+        };
+    }
+    free(folded);
+    free(buf);
+    return hits;
+}
+
+fn detect_binary(file: ptr) -> i32 {
+    let nil: ptr = null_pointer();
+    let buf: ptr = malloc(65536);
+    if buf == nil { return -1; };
+    let binary: i32 = 0;
+    let size: u64 = fread(buf, 1, 65536, file);
+    while size > 0 {
+        if memchr(buf, 0, size) != nil {
+            binary = 1;
+            break;
+        };
+        size = fread(buf, 1, 65536, file);
+    }
+    if ferror(file) != 0 || fseek(file, 0, 0) != 0 { binary = -1; };
+    free(buf);
+    return binary;
+}
+
+fn copy_output(stage: ptr, out: ptr) -> i32 {
+    let nil: ptr = null_pointer();
+    if fflush(stage) != 0 || fseek(stage, 0, 0) != 0 { return -1; };
+    let buf: ptr = malloc(65536);
+    if buf == nil { return -1; };
+    let size: u64 = fread(buf, 1, 65536, stage);
+    let status: i32 = 0;
+    while size > 0 {
+        if fwrite(buf, 1, size, out) != size {
+            status = -1;
+            break;
+        };
+        size = fread(buf, 1, 65536, stage);
+    }
+    if ferror(stage) != 0 { status = -1; };
+    free(buf);
+    return status;
+}
+
+fn scan_stream(file: ptr, path: ptr, prefix: i32, pattern: ptr, plen: u64, flags: u64, from_stdin: i32) -> i32 {
+    let nil: ptr = null_pointer();
+    let out: ptr = standard_output();
+    let target: ptr = nil;
+    let stage: ptr = nil;
+    let marker: [u8; 1] = [0u8; 1];
+    let count_mode: u64 = flags & 88;
+    let binary: i32 = 0;
+    if from_stdin == 0 && (flags & 4) == 0 {
+        let size: u64 = 0;
+        let mapped: ptr = map_input(file, &size);
+        if mapped != nil {
+            let destination: ptr = out;
+            if count_mode != 0 { destination = nil; };
+            let anchor: u64 = anchor_offset(pattern, plen);
+            let matched: i64 = -2;
+            if prefix == 0 { matched = parallel_span(mapped, size, destination, pattern, plen, flags, anchor, &binary); };
+            if matched != -2 {
+                release_input(mapped, size);
+                return finish_scan(matched, out, path, prefix, count_mode, binary);
+            };
+            if count_mode == 0 && memchr(mapped, 0, size) != nil {
+                destination = nil;
+                binary = 1;
+            };
+            matched = scan_span(mapped, mapped, size, destination, path, prefix, pattern, plen, flags, 1, anchor);
+            release_input(mapped, size);
+            return finish_scan(matched, out, path, prefix, count_mode, binary);
+        };
+    };
+    if count_mode == 0 {
+        let regular: i32 = 0;
+        if from_stdin == 0 { regular = is_regular(file); };
+        if regular != 0 {
+            binary = detect_binary(file);
+            if binary < 0 { return report_error(path, nil); };
+            if binary == 0 { target = out; };
+        };
+        if regular == 0 {
+            stage = tmpfile();
+            if stage == nil { return report_error(path, nil); };
+            target = stage;
+        };
+    };
+    let marker_ptr: ptr = nil;
+    if stage != nil { marker_ptr = OFFSET_PTR(&marker, 0); };
+    let hits: i64 = scan_lines(file, target, path, prefix, pattern, plen, flags, marker_ptr);
+    if stage != nil {
+        if marker[0] != 0 { binary = 1; };
+        if hits >= 0 && binary == 0 {
+            flockfile(out);
+            if copy_output(stage, out) != 0 { hits = -1; };
+            funlockfile(out);
+        };
+        if fclose(stage) != 0 { hits = -1; };
+    };
+    return finish_scan(hits, out, path, prefix, count_mode, binary);
+}
+
+fn finish_scan(hits: i64, out: ptr, path: ptr, prefix: i32, count_mode: u64, binary: i32) -> i32 {
+    if hits < 0 { return report_error(path, null_pointer()); };
+    if (count_mode & 64) != 0 && hits > 0 { return 0; };
+    if (count_mode & 16) != 0 && hits > 0 { return list_path(out, path); };
+    if count_mode == 8 {
+        flockfile(out);
+        if prefix != 0 { prefix_path(out, path); };
+        print_number(out, hits as u64, 10);
+        funlockfile(out);
+    };
+    if count_mode == 0 && binary != 0 && hits > 0 { report_binary(path); };
+    if hits > 0 { return 0; };
+    return 1;
+}
+
+fn merge_status(previous: i32, current: i32) -> i32 {
+    if previous == 2 || current == 2 { return 2; };
+    if previous == 0 || current == 0 { return 0; };
+    return 1;
+}
+
+fn scan_file(path: ptr, prefix: i32, pattern: ptr, plen: u64, flags: u64) -> i32 {
+    let nil: ptr = null_pointer();
+    if (flags & 132) == 128 {
+        let size: u64 = 0;
+        let buf: ptr = read_small_path(path, &size);
+        if buf != nil {
+            let out: ptr = standard_output();
+            let mode: u64 = flags & 88;
+            let anchor: u64 = 0;
+            let dest: ptr = nil;
+            if mode == 0 {
+                anchor = recursive_anchor(pattern, plen);
+                if first_text_match(buf, size, pattern, plen, anchor) == nil { return 1; };
+                if memchr(buf, 0, size) != nil { return finish_scan(1, out, path, prefix, mode, 1); };
+                dest = out;
+            };
+            if mode != 0 { anchor = anchor_offset(pattern, plen); };
+            let hits: i64 = scan_span(buf, buf, size, dest, path, prefix, pattern, plen, flags, 1, anchor);
+            return finish_scan(hits, out, path, prefix, mode, 0);
+        };
+    };
+    let file: ptr = open_input(path);
+    if file == nil { return report_error(path, nil); };
+    let status: i32 = scan_stream(file, path, prefix, pattern, plen, flags, 0);
+    if fclose(file) != 0 { return report_error(path, nil); };
+    return status;
+}
+
+fn scan_path(path: ptr, prefix: i32, pattern: ptr, plen: u64, flags: u64, explicit: i32, kind: i32) -> i32 {
+    let nil: ptr = null_pointer();
+    if kind < 0 { return report_error(path, nil); };
+    if kind == 2 { return 1; };
+    if kind == 0 {
+        if (flags & 32) != 0 { return list_file_path(standard_output(), path); };
+        if explicit == 0 { return scan_file(path, prefix, pattern, plen, flags | 128); };
+        return scan_file(path, prefix, pattern, plen, flags);
+    };
+    if (flags & 1) == 0 { return directory_error(path); };
+    let dir: ptr = opendir(path);
+    if dir == nil { return report_error(path, nil); };
+    if explicit != 0 && (flags & 32) == 0 { start_workers(pattern, plen, flags); };
+    let status: i32 = 1;
+    let len: u64 = strlen(path);
+    let name: ptr = next_name(dir);
+    while name != nil {
+        if dot_entry(name) == 0 {
+            let name_len: u64 = strlen(name);
+            let child: ptr = malloc(len + name_len + 2);
+            if child == nil {
+                status = report_error(path, nil);
+                break;
+            };
+            memcpy(child, path, len);
+            let offset: u64 = len;
+            if AT_BYTE(path, len - 1) != 47 {
+                SET_BYTE(child, offset, 47);
+                offset = offset + 1;
+            };
+            let append: ptr = OFFSET_PTR(child, offset);
+            memcpy(append, name, name_len + 1);
+            let kind_here: i32 = child_kind(child);
+            let queued: i32 = 0;
+            if kind_here == 0 { queued = enqueue_file(child); };
+            if queued == 0 {
+                let result: i32 = scan_path(child, 1, pattern, plen, flags, 0, kind_here);
+                status = merge_status(status, result);
+                free(child);
+            };
+        };
+        name = next_name(dir);
+    }
+    if name == nil && io_errno() != 0 { status = report_error(path, nil); };
+    if closedir(dir) != 0 { status = report_error(path, nil); };
+    if explicit != 0 { status = merge_status(status, finish_workers()); };
+    return status;
+}
+
+fn sagrep_run(argc: i32, argv: ptr) -> i32 {
+    let nil: ptr = null_pointer();
+    let index: u64 = 1;
+    let total: u64 = argc as u64;
+    let flags: u64 = 0;
+    while index < total {
+        let arg: ptr = arg_at(argv, index);
+        if AT_BYTE(arg, 0) != 45 || AT_BYTE(arg, 1) == 0 { break; };
+        index = index + 1;
+        if end_options(arg) != 0 { break; };
+        if files_option(arg) != 0 {
+            flags = flags | 33;
+            continue;
+        };
+        let offset: u64 = 1;
+        let option: u8 = AT_BYTE(arg, offset);
+        while option != 0 {
+            let flag: i32 = option_flag(option as i32);
+            if flag < 0 { return usage_error(arg, 2); };
+            flags = flags | (flag as u64);
+            offset = offset + 1;
+            option = AT_BYTE(arg, offset);
+        }
+    }
+    let raw: ptr = current_dir();
+    let plen: u64 = 0;
+    if (flags & 32) == 0 {
+        if index == total { return usage_error(nil, 0); };
+        raw = arg_at(argv, index);
+        plen = strlen(raw);
+        if plen == 0 { return usage_error(nil, 1); };
+        index = index + 1;
+    };
+    let pattern: ptr = raw;
+    if (flags & 36) == 4 {
+        pattern = malloc(plen);
+        if pattern == nil { return report_error(raw, nil); };
+        fold_ascii_copy(pattern, raw, plen);
+    };
+    let status: i32 = 1;
+    let label: ptr = stdin_name();
+    if index == total {
+        if (flags & 32) != 0 { status = scan_path(raw, 0, pattern, plen, flags, 1, 1); };
+        if (flags & 32) == 0 { status = scan_stream(standard_input(), label, 0, pattern, plen, flags, 1); };
+    };
+    if index < total {
+        let prefix: i32 = 0;
+        if total - index > 1 { prefix = 1; };
+        while index < total {
+            let path: ptr = arg_at(argv, index);
+            let result: i32 = 1;
+            if stdin_operand(path) != 0 && (flags & 32) == 0 {
+                result = scan_stream(standard_input(), label, prefix, pattern, plen, flags, 1);
+            };
+            if stdin_operand(path) == 0 || (flags & 32) != 0 {
+                result = scan_path(path, prefix, pattern, plen, flags, 1, path_kind(path, 1));
+            };
+            status = merge_status(status, result);
+            index = index + 1;
+        }
+    };
+    if pattern != raw { free(pattern); };
+    let out: ptr = standard_output();
+    if fflush(out) != 0 || ferror(out) != 0 { return output_error(); };
+    return status;
+}

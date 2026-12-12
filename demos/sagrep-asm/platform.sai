@@ -1,0 +1,80 @@
+@extern arg_at(args: ptr, index: u64) -> ptr
+@extern standard_input() -> ptr
+@extern standard_output() -> ptr
+@extern path_kind(path: ptr, explicit: i32) -> i32
+@extern is_regular(file: ptr) -> i32
+@extern map_input(file: ptr, &size: ptr) -> ptr
+@extern read_small_path(path: ptr, &size: ptr) -> ptr
+@extern release_input(buf: ptr, size: u64) -> i32
+@extern start_workers(pattern: ptr, plen: u64, flags: u64) -> i32
+@extern enqueue_file(path: ptr) -> i32
+@extern finish_workers() -> i32
+@extern parallel_span(buf: ptr, size: u64, out: ptr, pattern: ptr, plen: u64, flags: u64, anchor: u64, &binary: ptr) -> i64
+@extern flockfile(file: ptr) -> void
+@extern funlockfile(file: ptr) -> void
+@extern next_name(dir: ptr) -> ptr
+@extern child_kind(path: ptr) -> i32
+@extern io_errno() -> i32
+@extern report_error(path: ptr, reason: ptr) -> i32
+@extern print_number(out: ptr, value: u64, suffix: i32) -> i32
+@extern report_binary(path: ptr) -> i32
+@extern open_input(path: ptr) -> ptr
+@extern stdin_name() -> ptr
+@extern stdin_operand(path: ptr) -> i32
+@extern end_options(arg: ptr) -> i32
+@extern files_option(arg: ptr) -> i32
+@extern current_dir() -> ptr
+@extern list_path(out: ptr, path: ptr) -> i32
+@extern list_file_path(out: ptr, path: ptr) -> i32
+@extern dot_entry(path: ptr) -> i32
+@extern directory_error(path: ptr) -> i32
+@extern output_error() -> i32
+@extern usage_error(arg: ptr, kind: i32) -> i32
+@extern option_flag(option: i32) -> i32
+@extern null_pointer() -> ptr
+@extern fclose(file: ptr) -> i32
+@extern fread(buf: ptr, size: u64, count: u64, file: ptr) -> u64
+@extern fwrite(buf: ptr, size: u64, count: u64, file: ptr) -> u64
+@extern fflush(file: ptr) -> i32
+@extern fseek(file: ptr, offset: i64, whence: i32) -> i32
+@extern ferror(file: ptr) -> i32
+@extern tmpfile() -> ptr
+@extern opendir(path: ptr) -> ptr
+@extern closedir(dir: ptr) -> i32
+@extern strlen(text: ptr) -> u64
+@extern malloc(size: u64) -> ptr
+@extern resize_buffer(buf: ptr, size: u64) -> ptr
+@extern free(buf: ptr) -> void
+@extern memcpy(dst: ptr, src: ptr, len: u64) -> ptr
+@extern memmove(dst: ptr, src: ptr, len: u64) -> ptr
+@extern memchr(buf: ptr, byte: i32, len: u64) -> ptr
+@extern memrchr(buf: ptr, byte: i32, len: u64) -> ptr
+@extern count_newlines(buf: ptr, len: u64) -> u64
+@extern emit_line(out: ptr, path: ptr, prefix: i32, line: ptr, size: u64, number: u64, numbered: u64, newline: ptr) -> void
+@extern fold_ascii_copy(buf: ptr, src: ptr, len: u64) -> void
+@extern anchor_offset(pattern: ptr, plen: u64) -> u64
+@extern recursive_anchor(pattern: ptr, plen: u64) -> u64
+@extern first_text_match(buf: ptr, len: u64, pattern: ptr, plen: u64, anchor: u64) -> ptr
+@extern find_literal(buf: ptr, len: u64, pattern: ptr, plen: u64, anchor: u64) -> ptr
+@extern count_literal_lines(buf: ptr, len: u64, pattern: ptr, plen: u64, anchor: u64) -> i64
+@extern fputc(byte: i32, file: ptr) -> i32
+
+[MACRO] OFFSET_PTR %out, %base, %offset
+    %out = ptr_add %base, %offset
+[END_MACRO]
+
+[MACRO] DISTANCE %out, %end, %start
+    %out = sub %end, %start
+[END_MACRO]
+
+[MACRO] AT_BYTE %out, %base, %offset
+    __byte_ptr_%out = ptr_add %base, %offset
+    %out = load __byte_ptr_%out+0 as u8
+    !__byte_ptr_%out
+[END_MACRO]
+
+[MACRO] SET_BYTE %base, %offset, %byte
+    __set_ptr_%base = ptr_add %base, %offset
+    store __set_ptr_%base+0, %byte as u8
+    !__set_ptr_%base
+[END_MACRO]

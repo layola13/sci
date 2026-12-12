@@ -1,0 +1,7 @@
+sagrep-asm: 21 small grep comparisons and 5 specification cases passed
+sagrep-asm: 7 byte-for-byte three-way small comparisons passed
+sagrep-asm: 'allocator' sci src three-way sorted diff empty (10833 lines)
+sagrep-asm: 'pub fn' sci src three-way sorted diff empty (4291 lines)
+sagrep-asm: 'error.OutOfMemory' sci src three-way sorted diff empty (182 lines)
+sagrep-asm: -l and --files sorted comparisons passed
+sagrep-asm: large-file split, match order and late NUL passed

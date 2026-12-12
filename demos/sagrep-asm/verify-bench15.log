@@ -1,0 +1,42 @@
+grep (GNU grep) 3.11
+ripgrep 14.1.0
+x86_64 Intel Xeon Processor (Skylake, IBRS), 8 logical CPUs, affinity 8
+load before: (9.39990234375, 8.771484375, 7.98388671875)
+| Corpus | Tool | Median wall (ms) | MB/s | wall / rg |
+|---|---|---:|---:|---:|
+| 100 MB low | sagrep-asm | 198.010 | 505.0 | 0.66× |
+| 100 MB low | grep | 186.393 | 536.5 | 0.63× |
+| 100 MB low | rg | 297.898 | 335.7 | 1.00× |
+| 100 MB low | sagrep-asm -j1 | 283.772 | 352.4 | 0.95× |
+| 100 MB high | sagrep-asm | 793.815 | 126.0 | 0.98× |
+| 100 MB high | grep | 786.771 | 127.1 | 0.97× |
+| 100 MB high | rg | 809.059 | 123.6 | 1.00× |
+| 100 MB high | sagrep-asm -j1 | 704.933 | 141.9 | 0.87× |
+| 100 MB high / -c | sagrep-asm | 101.336 | 986.8 | 0.33× |
+| 100 MB high / -c | grep | 295.071 | 338.9 | 0.95× |
+| 100 MB high / -c | rg | 310.945 | 321.6 | 1.00× |
+| 100 MB high / -c | sagrep-asm -j1 | 181.324 | 551.5 | 0.58× |
+| 100 MB high / -i | sagrep-asm | 774.247 | 129.2 | 0.65× |
+| 100 MB high / -i | grep | 702.019 | 142.4 | 0.59× |
+| 100 MB high / -i | rg | 1191.318 | 83.9 | 1.00× |
+| 100 MB high / -i | sagrep-asm -j1 | 806.711 | 124.0 | 0.68× |
+| sci src / -r | sagrep-asm | 79.092 | 115.0 | 0.95× |
+| sci src / -r | grep | 94.309 | 96.5 | 1.13× |
+| sci src / -r | rg | 83.505 | 109.0 | 1.00× |
+| sci src / -r | rg -j1 | 92.310 | 98.6 | 1.11× |
+| sci src / -r | sagrep-asm -j1 | 81.739 | 111.3 | 0.98× |
+| 5000 small files / -r | sagrep-asm | 96.883 | 45.8 | 0.99× |
+| 5000 small files / -r | grep | 199.766 | 22.2 | 2.04× |
+| 5000 small files / -r | rg | 97.958 | 45.3 | 1.00× |
+| 5000 small files / -r | rg -j1 | 217.334 | 20.4 | 2.22× |
+| 5000 small files / -r | sagrep-asm -j1 | 190.170 | 23.3 | 1.94× |
+| sci src / -l | sagrep-asm | 8.856 | — | 0.34× |
+| sci src / -l | grep | 67.515 | — | 2.62× |
+| sci src / -l | rg | 25.754 | — | 1.00× |
+| sci src / -l | rg -j1 | 87.786 | — | 3.41× |
+| sci src / -l | sagrep-asm -j1 | 15.683 | — | 0.61× |
+| sci src / --files | sagrep-asm | 3.118 | — | 0.23× |
+| sci src / --files | rg | 13.496 | — | 1.00× |
+| sci src / --files | rg -j1 | 5.580 | — | 0.41× |
+sci src: 507 files, 9098858 bytes
+load after: (3.5234375, 6.701171875, 7.3564453125)
