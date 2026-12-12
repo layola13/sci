@@ -81,6 +81,32 @@ unchanged file on denied replacement, permitted replacement, an excluded
 filename, and output still reaching the originally bound project after a
 directory relocation. The DB repository separately exercises the actual CLI.
 
+## Independent entry authorization for DB storage
+
+The scoped operations below keep the original request and response layouts.
+The plugin requires the new number; an older host must refuse. In this host
+the original numbers also enter the same stricter checks.
+
+| Original | Scoped | Operation | Exact caller create grants (in addition to existing permission checks) |
+| --- | --- | --- | --- |
+| 9 | 16 | New plain table | All four output entries below |
+| 13 | 17 | New table with declared unique index | All six output entries, including the index and versioned metadata |
+| 10, 12, 14 | 18, 19, 20 | Append plain, unique, atomic unique batch | Each of the two entries `.wal` and `.epoch` **if absent**, never inferred from write |
+
+One quoted `'--allow-create=$PROJECT/Orders.wal'` per required leaf.
+Catalog outputs are create-only (no replacement); the schema and guard
+permissions remain separate. On append the broker passes the two exact
+caller decisions, not plugin flags, to the writer. Under the exclusive
+table lock the writer checks missing entries before staging or signaling,
+and checks the creation branch of the signal operation itself. Normal
+updates of two existing entries require no new caller creation grants.
+Manifest read/write and the manifest's existing create checks on log and
+signal remain in force. No deletion, reset, native FFI sandbox, or recovery
+authority is conferred. Read-only operations 7 and 11 are unchanged.
+
+The numbered sections below document the original shapes and historical
+measurements; use the scoped numbers and additional grants above now.
+
 ## Optional v1 operation 9: create a new, native DB catalog
 
 `project_create_table` is a **create-only**, Linux operation for one new, direct-child

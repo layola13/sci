@@ -284,11 +284,16 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.project_publish_interface) => BrokerOp.project_publish_interface,
         @intFromEnum(BrokerOp.project_publish_interface_scoped) => BrokerOp.project_publish_interface_scoped,
         @intFromEnum(BrokerOp.project_create_table) => BrokerOp.project_create_table,
+        @intFromEnum(BrokerOp.project_create_table_scoped) => BrokerOp.project_create_table_scoped,
         @intFromEnum(BrokerOp.project_append_row) => BrokerOp.project_append_row,
+        @intFromEnum(BrokerOp.project_append_row_scoped) => BrokerOp.project_append_row_scoped,
         @intFromEnum(BrokerOp.project_table_snapshot) => BrokerOp.project_table_snapshot,
         @intFromEnum(BrokerOp.project_unique_row) => BrokerOp.project_unique_row,
+        @intFromEnum(BrokerOp.project_unique_row_scoped) => BrokerOp.project_unique_row_scoped,
         @intFromEnum(BrokerOp.project_create_unique_table) => BrokerOp.project_create_unique_table,
+        @intFromEnum(BrokerOp.project_create_unique_table_scoped) => BrokerOp.project_create_unique_table_scoped,
         @intFromEnum(BrokerOp.project_unique_batch) => BrokerOp.project_unique_batch,
+        @intFromEnum(BrokerOp.project_unique_batch_scoped) => BrokerOp.project_unique_batch_scoped,
         @intFromEnum(BrokerOp.http_request) => BrokerOp.http_request,
         @intFromEnum(BrokerOp.process_spawn) => BrokerOp.process_spawn,
         @intFromEnum(BrokerOp.cache_lookup) => BrokerOp.cache_lookup,
@@ -301,11 +306,11 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .fs_read => runtimeBrokerFsRead(broker, req, resp),
         .project_read_leaf => runtimeBrokerProjectReadLeaf(broker, req, resp),
         .project_publish_interface, .project_publish_interface_scoped => runtimeBrokerProjectPublish(broker, req, resp),
-        .project_create_table => runtimeBrokerProjectCreateTable(broker, req, resp),
-        .project_append_row => runtimeBrokerProjectAppendRow(broker, req, resp, .plain),
-        .project_unique_row => runtimeBrokerProjectAppendRow(broker, req, resp, .unique),
-        .project_unique_batch => runtimeBrokerProjectAppendRow(broker, req, resp, .batch),
-        .project_create_unique_table => runtimeBrokerCreateUniqueTable(broker, req, resp),
+        .project_create_table, .project_create_table_scoped => runtimeBrokerProjectCreateTable(broker, req, resp),
+        .project_append_row, .project_append_row_scoped => runtimeBrokerProjectAppendRow(broker, req, resp, .plain),
+        .project_unique_row, .project_unique_row_scoped => runtimeBrokerProjectAppendRow(broker, req, resp, .unique),
+        .project_unique_batch, .project_unique_batch_scoped => runtimeBrokerProjectAppendRow(broker, req, resp, .batch),
+        .project_create_unique_table, .project_create_unique_table_scoped => runtimeBrokerCreateUniqueTable(broker, req, resp),
         .project_table_snapshot => runtimeBrokerTableSnapshot(broker, req, resp),
         .http_request => runtimeBrokerHttpRequest(broker, req, resp),
         .process_spawn => runtimeBrokerProcessSpawn(broker, req, resp),
@@ -365,6 +370,7 @@ fn runtimeBrokerProjectCreateTable(broker: *const RuntimeBroker, req: ?*const an
         if (i < 3) {
             if (!(broker.authorization.allowsRead(a, label) catch return .failed) or !(broker.policy.allowsFs(a, root, .read, label) catch return .failed)) return .denied;
         } else {
+            if (!broker.authorization.project_entries.permits(.create, name)) return .denied;
             if (!(broker.authorization.allowsWrite(a, label) catch return .failed)) return .denied;
             for ([_]@import("plugin_types.zig").FsPermissionOp{ .create, .write }) |op| if (!(broker.policy.allowsFs(a, root, op, label) catch return .failed)) return .denied;
         }
@@ -395,6 +401,7 @@ fn runtimeBrokerCreateUniqueTable(broker:*const RuntimeBroker,req:?*const anyopa
         if(i<db.first_output){
             if(!(broker.authorization.allowsRead(a,label) catch return .failed) or !(broker.policy.allowsFs(a,root,.read,label) catch return .failed))return .denied;
         }else{
+            if (!broker.authorization.project_entries.permits(.create, n)) return .denied;
             if(!(broker.authorization.allowsWrite(a,label) catch return .failed))return .denied;
             for([_]@import("plugin_types.zig").FsPermissionOp{.create,.write})|op|if(!(broker.policy.allowsFs(a,root,op,label) catch return .failed))return .denied;
         }
@@ -456,7 +463,13 @@ fn runtimeBrokerProjectAppendRow(broker: *const RuntimeBroker, req: ?*const anyo
         }
         if (i >= 7 and !(broker.policy.allowsFs(a, root, .create, label) catch return .failed)) return .denied;
     }
-    const state = db.apply(broker.authorization.project_root_object, a, paths, &request, key, count) catch |err| return switch (err) {
+    // The broker, not any plugin-supplied "file exists" bit, chooses whether
+    // an additional entry grant is necessary under the held writer election.
+    const entries = db.EntryAuthority{
+        .create_wal = broker.authorization.project_entries.permits(.create, paths[7]),
+        .create_epoch = broker.authorization.project_entries.permits(.create, paths[8]),
+    };
+    const state = db.apply(broker.authorization.project_root_object, a, paths, &request, key, count, entries) catch |err| return switch (err) {
         error.PolicyDenied => .denied, error.FileNotFound => .not_found, else => .failed,
     };
     out.state = @intFromEnum(state);

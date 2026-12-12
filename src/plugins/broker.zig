@@ -110,6 +110,12 @@ pub const BrokerOp = enum(u32) {
     project_unique_batch = 14,
     /// Refuses earlier hosts rather than implicitly treating write as create/delete.
     project_publish_interface_scoped = 15,
+    // The original request layouts, with explicit caller authority for new entries.
+    project_create_table_scoped = 16,
+    project_create_unique_table_scoped = 17,
+    project_append_row_scoped = 18,
+    project_unique_row_scoped = 19,
+    project_unique_batch_scoped = 20,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,

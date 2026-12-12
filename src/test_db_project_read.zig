@@ -154,11 +154,20 @@ test "managed DB first creation checks every grant before publishing new catalog
     const req = db.Request{ .table_ptr = "Orders", .table_len = 6, .schema_sha = digest, .iface_ptr = iface, .iface_len = iface.len,
         .meta_ptr = meta.ptr, .meta_len = meta.len, .manifest_ptr = manifest.ptr, .manifest_len = manifest.len };
     var out: db.Response = .{ .publication = 99 };
-    const op = @intFromEnum(br.BrokerOp.project_create_table);
+    const op = @intFromEnum(br.BrokerOp.project_create_table_scoped);
+    for ([_][]const u8{ "Orders.write.lock", "Orders.sai", "Orders.meta.0" }) |entry|
+        try auth.project_entries.add(a, .create, entry);
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), runtime.runtimeBrokerCall(&broker,op,&req,&out));
     try std.testing.expectEqual(@as(u32,0), out.publication);
     try std.testing.expectError(error.FileNotFound, base.access("current/Orders.write.lock", .{}));
     try auth.allow_write.append(a, try a.dupe(u8, "$PROJECT/Orders.manifest"));
+    // Even a complete list of write grants does not create the catalog.
+    for ([_]br.BrokerOp{ .project_create_table, .project_create_table_scoped }) |route| {
+        try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), runtime.runtimeBrokerCall(&broker, @intFromEnum(route), &req, &out));
+        try std.testing.expectEqual(@as(u32, 0), out.publication);
+        try std.testing.expectError(error.FileNotFound, base.access("current/Orders.write.lock", .{}));
+    }
+    try auth.project_entries.add(a, .create, "Orders.manifest");
     try base.rename("current",base,"archive");
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok), runtime.runtimeBrokerCall(&broker,op,&req,&out));
     try std.testing.expectEqual(@as(u32,1),out.publication);
@@ -218,12 +227,23 @@ test "two ordinary order plans on one base publish only the granted first transa
     var rq=db.Request{.table_ptr="Orders".ptr,.table_len=6,.disk_epoch=0,.before_rows=0,.before_epoch=0,.wal_len=0,.wal_present=0,
         .manifest_sha=orderDigest(manifest),.meta_sha=orderDigest(meta),.wal_sha=orderDigest(""),.frame_ptr=first.ptr,.frame_len=first.len};
     var response:db.Response=undefined;
-    const op=@intFromEnum(br.BrokerOp.project_append_row);
+    const op=@intFromEnum(br.BrokerOp.project_append_row_scoped);
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied),runtime.runtimeBrokerCall(&broker,op,&rq,&response));
     try std.testing.expectEqual(@as(u64,0),response.rows);try std.testing.expectEqual(@as(u64,0),response.epoch);
     try std.testing.expectError(error.FileNotFound,directory.access("Orders.wal",.{}));
     try std.testing.expectError(error.FileNotFound,directory.access("Orders.epoch",.{}));
     try policy.fs_permissions.append(a,.{.op=.create,.path=try a.dupe(u8,"$PROJECT/**")});
+    for ([_][]const u8{ "Orders.wal", "Orders.epoch" }) |entry| {
+        for ([_]br.BrokerOp{ .project_append_row, .project_append_row_scoped }) |route| {
+            try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), runtime.runtimeBrokerCall(&broker, @intFromEnum(route), &rq, &response));
+            try std.testing.expectEqual(@as(u32, 0), response.state);
+            try std.testing.expectEqual(@as(u64, 0), response.rows);
+            try std.testing.expectEqual(@as(u64, 0), response.epoch);
+            try std.testing.expectError(error.FileNotFound, directory.access("Orders.wal", .{}));
+            try std.testing.expectError(error.FileNotFound, directory.access("Orders.epoch", .{}));
+        }
+        try auth.project_entries.add(a, .create, entry);
+    }
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok),runtime.runtimeBrokerCall(&broker,op,&rq,&response));
     try std.testing.expectEqual(@as(u32,1),response.state);try std.testing.expectEqual(@as(u64,1),response.rows);try std.testing.expectEqual(@as(u64,1),response.epoch);
     rq.frame_ptr=second.ptr;rq.frame_len=second.len;

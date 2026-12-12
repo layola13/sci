@@ -165,7 +165,7 @@ fn checkFrames(data: []const u8, start: Tip, width: usize, max_rows: u64, expect
     if (id != null or (expected_rows != null and units != 1)) return error.Unsupported;
     return tip;
 }
-fn advance(root: Root, a: std.mem.Allocator, parent: i32, name: []const u8) !i32 {
+fn advance(root: Root, a: std.mem.Allocator, parent: i32, name: []const u8, may_create: bool) !i32 {
     if (root.openDbRegular(a, name, .signal)) |fd| {
         errdefer _ = linux.close(fd);
         const f = ioFile(fd);
@@ -180,6 +180,8 @@ fn advance(root: Root, a: std.mem.Allocator, parent: i32, name: []const u8) !i32
     } else |err| {
         if (err != error.FileNotFound) return err;
     }
+    // Check again here: only this branch actually creates a new signal.
+    if (!may_create) return error.PolicyDenied;
     const fd = try catalog.prepared(parent, "");
     errdefer _ = linux.close(fd);
     const z = try a.dupeSentinel(u8, name, 0);
@@ -336,7 +338,11 @@ fn appendFrontier(root: Root, a: std.mem.Allocator, v: Meta, width: usize, raw: 
     return checkFrames(raw[h.offset..], base, width, v.max_rows, null, keys, null);
 }
 
-pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request, key: ?KeyGate, count: u32) !State {
+/// Internal broker rights. Never inferred from the contents of a plan or
+/// supplied over the native request ABI. Normal updates need no new entry.
+pub const EntryAuthority = struct { create_wal: bool, create_epoch: bool };
+
+pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request, key: ?KeyGate, count: u32, entries: EntryAuthority) !State {
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
     const pin = root.fd orelse return error.PolicyDenied;
     if (count == 0 or count > 64 or (count > 1 and key == null) or req.wal_present > 1 or req.frame_len < 80 or req.frame_len > frameCap(count) or req.wal_len > 1024 * 1024 or
@@ -386,6 +392,9 @@ pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request
         _ = linux.close(fd);
     };
     if ((wal != null) != (req.wal_present == 1)) return .stale;
+    // Verify both before staging bytes or advancing the reader notification.
+    if (wal == null and !entries.create_wal) return error.PolicyDenied;
+    if (!entries.create_epoch and !try root.hasLeaf(a, paths[8])) return error.PolicyDenied;
     const prefix = if (wal) |fd| try readHeld(a, fd, 1024 * 1024) else try a.alloc(u8, 0);
     defer a.free(prefix);
     if (prefix.len != req.wal_len or !same(prefix, req.wal_sha)) return .stale;
@@ -421,7 +430,7 @@ pub fn apply(root: Root, a: std.mem.Allocator, paths: Names, req: *const Request
     defer if (staged) |fd| {
         _ = linux.close(fd);
     };
-    const epoch = try advance(root, a, parent, paths[8]);
+    const epoch = try advance(root, a, parent, paths[8], entries.create_epoch);
     defer _ = linux.close(epoch);
     const active: i32 = if (wal) |fd| blk: {
         var sent: usize = 0;
