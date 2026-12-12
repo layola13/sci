@@ -300,6 +300,11 @@ pub export fn sa_fs_write_file_base64(path_ptr: ?[*]const u8, path_len: u64, enc
 
 pub export fn sa_fs_read_dir_json(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
+    // Host-authority gate (muse 49416): listing a directory is a
+    // read, same central gate and denial code as
+    // sa_std_fs_open_read / the read_to_string path. The delegating
+    // sa_std_fs_read_dir_* wrappers inherit this gate.
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     var dir = sio.cwd().openDir(path, .{ .iterate = true }) catch |err| return fail(u64, mapError(err));
     defer dir.close();
 
@@ -348,6 +353,11 @@ pub export fn sa_fs_dir_buffer_free(handle: u64) i32 {
 
 pub export fn sa_fs_read_dir_entries(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
+    // Host-authority gate (muse 49416): listing a directory is a
+    // read, same central gate and denial code as
+    // sa_std_fs_open_read / the read_to_string path. The delegating
+    // sa_std_fs_read_dir_* wrappers inherit this gate.
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     const limit = lenAsUsize(max_entries) catch |err| return fail(u64, mapError(err));
     var entries = readDirEntriesLinux(path, limit) catch |err| return fail(u64, mapError(err));
     const handle = registerResource(.{ .dir_entries = entries }) catch |err| {
