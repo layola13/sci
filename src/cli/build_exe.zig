@@ -556,6 +556,29 @@ pub fn executeBuildC(allocator: std.mem.Allocator, source_path: []const u8, out_
 /// reject (muse 48662). --lib module fragments skip the gate: the
 /// sa_std archive prep emits one module at a time, and a lone module
 /// is not a whole program for the referee.
+/// Extract only the [MACRO]...[END_MACRO] definition blocks from an
+/// import-expanded source. Non-hosted asm modes emit just the named
+/// module (imported functions come from the linked archive), but macro
+/// definitions live in imported files (sagrep: AT_BYTE/SET_BYTE/
+/// OFFSET_PTR/DISTANCE in platform.sai) and the .sa keeps only EXPAND
+/// lines. Without the definitions the emitter cannot expand them;
+/// before muse 49029 it silently skipped them and miscompiled.
+fn extractMacroBlocks(allocator: std.mem.Allocator, expanded: []const u8) ![]u8 {
+    var out = std.array_list.Managed(u8).init(allocator);
+    var in_macro = false;
+    var lines = std.mem.splitScalar(u8, expanded, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trimStart(u8, line, " \t");
+        if (!in_macro and std.mem.startsWith(u8, trimmed, "[MACRO]")) in_macro = true;
+        if (in_macro) {
+            try out.appendSlice(line);
+            try out.append('\n');
+            if (std.mem.startsWith(u8, trimmed, "[END_MACRO]")) in_macro = false;
+        }
+    }
+    return out.items;
+}
+
 pub fn executeBuildAsm(
     allocator: std.mem.Allocator,
     source_path: []const u8,
@@ -621,19 +644,32 @@ pub fn executeBuildAsm(
     // not guess application layout values in the machine emitter.
     var imports: ?@import("../flattener/importexpansion.zig").ImportExpansion = null;
     defer if (imports) |*expanded| expanded.deinit(a);
-    if (asm_driver == .hosted) {
-        // The resolver cache embeds source identities. A null context may
-        // replay a fragment from a different checkout even when this hosted
-        // build has an explicitly staged SDK. Use the actual CLI std root.
-        const std_root = try stdRootFromEnv(a);
-        const project_dir = std.fs.path.dirname(source_path) orelse ".";
-        const resolve_ctx = flattener.ResolveContext{ .options = .{ .project_root = project_dir, .std_root = std_root } };
-        imports = flattener.expandImports(a, source, source_path, null, resolve_ctx) catch |err| {
+    // The resolver cache embeds source identities. A null context may
+    // replay a fragment from a different checkout even when this hosted
+    // build has an explicitly staged SDK. Use the actual CLI std root.
+    const std_root = try stdRootFromEnv(a);
+    const project_dir = std.fs.path.dirname(source_path) orelse ".";
+    const resolve_ctx = flattener.ResolveContext{ .options = .{ .project_root = project_dir, .std_root = std_root } };
+    imports = flattener.expandImports(a, source, source_path, null, resolve_ctx) catch |err| blk: {
+        if (asm_driver == .hosted) {
             try stderr.print("error: hosted asm cannot resolve imports for {s}: {s}\n", .{ source_path, @errorName(err) });
             return 1;
-        };
-    }
-    const asm_source = if (imports) |expanded| expanded.source else source;
+        }
+        // Non-hosted fragments may import modules this checkout cannot
+        // resolve; emit the raw source and let the emitter's
+        // UnknownExpand diagnostic fire if an EXPAND actually needs a
+        // definition we could not see (never a silent skip, muse 49029).
+        break :blk null;
+    };
+    const asm_source = if (asm_driver == .hosted)
+        (if (imports) |expanded| expanded.source else source)
+    else if (imports) |expanded| blk: {
+        // Emit only this module, but prepend imported [MACRO]
+        // definitions so EXPAND lines expand exactly as on the LLVM
+        // and hosted routes (sagrep platform.sai shape, muse 49029).
+        const macro_defs = try extractMacroBlocks(a, expanded.source);
+        break :blk if (macro_defs.len == 0) source else try std.mem.concat(a, u8, &.{ macro_defs, source });
+    } else source;
     emit_x86.emitSourceWithOpts(a, asm_source, &aw.writer, !lib_mode and asm_driver != .hosted, .{
         // SEG70: the default `roundtrip` mode runs only the two stack
         // round-trip rules; the remaining seg-57 passes stay available via

@@ -1,0 +1,19 @@
+[MACRO] OFFSET_PTR %out, %base, %offset
+    %out = ptr_add %base, %offset
+[END_MACRO]
+
+[MACRO] DISTANCE %out, %end, %start
+    %out = sub %end, %start
+[END_MACRO]
+
+[MACRO] AT_BYTE %out, %base, %offset
+    __byte_ptr_%out = ptr_add %base, %offset
+    %out = load __byte_ptr_%out+0 as u8
+    !__byte_ptr_%out
+[END_MACRO]
+
+[MACRO] SET_BYTE %base, %offset, %byte
+    __set_ptr_%base = ptr_add %base, %offset
+    store __set_ptr_%base+0, %byte as u8
+    !__set_ptr_%base
+[END_MACRO]

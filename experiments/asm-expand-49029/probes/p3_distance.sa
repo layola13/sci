@@ -1,0 +1,8 @@
+@import "macros.sai"
+@main() -> i32:
+L_ENTRY:
+    buf = stack_alloc 16
+    EXPAND OFFSET_PTR p, buf, 3
+    EXPAND DISTANCE d, p, buf
+    !p
+    return d

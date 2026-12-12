@@ -1,0 +1,7 @@
+[MACRO] MYADD %out, %a, %b
+    %out = add %a, %b
+[END_MACRO]
+@main() -> i32:
+L_ENTRY:
+    EXPAND MYADD r, 20, 22
+    return r

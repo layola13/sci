@@ -1,0 +1,5 @@
+@main() -> i32:
+L_ENTRY:
+    EXPAND FAKE_ADD tmp_0, 7, 5
+    tmp_1 = add tmp_0, 1
+    return tmp_1
