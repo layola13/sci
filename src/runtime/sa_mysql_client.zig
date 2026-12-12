@@ -335,14 +335,36 @@ pub const Conn = struct {
 
     pub fn recordServerError(self: *Conn, payload: []const u8) void {
         // ERR packet: 0xFF, errno(2 LE), ['#' sqlstate(5)], message.
-        if (payload.len < 3) return;
+        // A malformed packet must not leave a stale error behind:
+        // normalize to HY000 with no message.
+        if (payload.len < 3) {
+            self.err_no = 0;
+            self.sql_state = .{ 'H', 'Y', '0', '0', '0' };
+            if (self.err_msg.len > 0) alloc.free(self.err_msg);
+            self.err_msg = &.{};
+            return;
+        }
         self.err_no = std.mem.readInt(u16, payload[1..3], .little);
         var msg_start: usize = 3;
         if (payload.len >= 9 and payload[3] == '#') {
-            @memcpy(&self.sql_state, payload[4..9]);
+            // SQLSTATE is [0-9A-Z]{5} and never 00000 on an error;
+            // anything else is spoofed/garbled, normalize to HY000.
+            var valid = true;
+            for (payload[4..9]) |c| {
+                if (!((c >= '0' and c <= '9') or (c >= 'A' and c <= 'Z'))) valid = false;
+            }
+            if (std.mem.eql(u8, payload[4..9], "00000")) valid = false;
+            if (valid) {
+                @memcpy(&self.sql_state, payload[4..9]);
+            } else {
+                self.sql_state = .{ 'H', 'Y', '0', '0', '0' };
+            }
             msg_start = 9;
         } else {
             self.sql_state = .{ 'H', 'Y', '0', '0', '0' };
+            // Truncated '#' marker: do not leak the partial
+            // sqlstate bytes into the message.
+            if (payload.len > 3 and payload[3] == '#') msg_start = payload.len;
         }
         const msg = payload[msg_start..];
         const owned = alloc.dupe(u8, msg) catch return;
@@ -1317,6 +1339,8 @@ pub export fn sa_mysql_query(handle: u64, sql_ptr: ?[*]const u8, sql_len: u64, o
     if (conn.dead) return SA_MYSQL_ERR_PROTOCOL;
     const sql = sliceArg(sql_ptr, sql_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     if (sql.len == 0) return SA_STD_ERR_INVALID_ARGUMENT;
+    if (std.mem.indexOfScalar(u8, sql, 0) != null) return SA_STD_ERR_INVALID_ARGUMENT;
+    if (std.mem.indexOfScalar(u8, sql, 0) != null) return SA_STD_ERR_INVALID_ARGUMENT;
     var payload: std.ArrayList(u8) = .empty;
     defer payload.deinit(alloc);
     payload.append(alloc, 0x03) catch return SA_STD_ERR_NO_MEMORY; // COM_QUERY
