@@ -255,6 +255,7 @@ pub const RuntimePermissionPolicy = struct {
     }
 };
 pub const RuntimeHostAuthorization = struct {
+    project_entries: @import("project_entry_grants.zig").Set = .{},
     dev_mode: bool = false,
     project_root: ?[]u8 = null,
     project_root_object: @import("project_root_object.zig").Root = .{},
@@ -285,6 +286,10 @@ pub const RuntimeHostAuthorization = struct {
             try sio.cwd().realpathAlloc(allocator, ".");
         auth.project_root_object = try @import("project_root_object.zig").Root.bind(allocator, auth.project_root.?);
         try appendOwnedStrings(allocator, &auth.allow_env, input.allow_env);
+        // New entry authority must originate from a caller-selected, successfully bound root.
+        if (input.project_root != null and auth.project_root_object.fd != null) {
+            for (input.project_entries) |entry| try auth.project_entries.add(allocator, entry.op, entry.leaf);
+        }
         try appendOwnedStrings(allocator, &auth.allow_read, input.allow_read);
         try appendOwnedStrings(allocator, &auth.allow_write, input.allow_write);
         try appendOwnedStrings(allocator, &auth.allow_net, input.allow_net);
@@ -293,6 +298,7 @@ pub const RuntimeHostAuthorization = struct {
     }
 
     pub fn deinit(self: *RuntimeHostAuthorization, allocator: std.mem.Allocator) void {
+        self.project_entries.deinit(allocator);
         self.project_root_object.close();
         if (self.project_root) |root| allocator.free(root);
         freeOwnedStringList(allocator, &self.allow_env);

@@ -282,6 +282,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         @intFromEnum(BrokerOp.fs_read) => BrokerOp.fs_read,
         @intFromEnum(BrokerOp.project_read_leaf) => BrokerOp.project_read_leaf,
         @intFromEnum(BrokerOp.project_publish_interface) => BrokerOp.project_publish_interface,
+        @intFromEnum(BrokerOp.project_publish_interface_scoped) => BrokerOp.project_publish_interface_scoped,
         @intFromEnum(BrokerOp.project_create_table) => BrokerOp.project_create_table,
         @intFromEnum(BrokerOp.project_append_row) => BrokerOp.project_append_row,
         @intFromEnum(BrokerOp.project_table_snapshot) => BrokerOp.project_table_snapshot,
@@ -299,7 +300,7 @@ pub fn runtimeBrokerCall(ctx: ?*anyopaque, op_value: u32, req: ?*const anyopaque
         .env_get => runtimeBrokerEnvGet(broker, req, resp),
         .fs_read => runtimeBrokerFsRead(broker, req, resp),
         .project_read_leaf => runtimeBrokerProjectReadLeaf(broker, req, resp),
-        .project_publish_interface => runtimeBrokerProjectPublish(broker, req, resp),
+        .project_publish_interface, .project_publish_interface_scoped => runtimeBrokerProjectPublish(broker, req, resp),
         .project_create_table => runtimeBrokerProjectCreateTable(broker, req, resp),
         .project_append_row => runtimeBrokerProjectAppendRow(broker, req, resp, .plain),
         .project_unique_row => runtimeBrokerProjectAppendRow(broker, req, resp, .unique),
@@ -503,22 +504,29 @@ fn runtimeBrokerTableSnapshot(broker: *const RuntimeBroker, req: ?*const anyopaq
 fn runtimeBrokerProjectPublish(broker: *const RuntimeBroker, req: ?*const anyopaque, resp: ?*anyopaque) BrokerStatus {
     const response: *@import("broker.zig").BrokerProjectPublishResponse = @ptrCast(@alignCast(resp orelse return .invalid_request));
     response.* = .{ .publication = 0 };
-    const request: *const @import("broker.zig").BrokerProjectPublishRequest = @ptrCast(@alignCast(req orelse return .invalid_request));
+    const request = @as(*const @import("broker.zig").BrokerProjectPublishRequest, @ptrCast(@alignCast(req orelse return .invalid_request))).*;
     const object = @import("project_root_object.zig");
     if (request.name_len == 0 or request.name_len > 255 or request.data_len == 0 or request.data_len > object.max_bytes) return .invalid_request;
-    const name = request.name_ptr[0..request.name_len];
+    const name = broker.allocator.dupe(u8, request.name_ptr[0..request.name_len]) catch return .failed;
+    defer broker.allocator.free(name);
     if (!object.leaf(name) or !std.mem.endsWith(u8, name, ".sai")) return .denied;
     const root = broker.authorization.project_root orelse return .denied;
     if (broker.authorization.project_root_object.fd == null) return .denied;
     const label = std.fs.path.join(broker.allocator, &.{ root, name }) catch return .failed;
     defer broker.allocator.free(label);
-    if (!(broker.authorization.allowsWrite(broker.allocator, label) catch return .failed)) return .denied;
+    if (!broker.authorization.project_entries.permits(.create, name) or !(broker.authorization.allowsWrite(broker.allocator, label) catch return .failed)) return .denied;
     for ([_]@import("plugin_types.zig").FsPermissionOp{ .write, .create }) |op| {
         if (!(broker.policy.allowsFs(broker.allocator, root, op, label) catch return .failed)) return .denied;
     }
-    // Without manifest delete permission an existing entry is never replaced.
-    const replace = broker.policy.allowsFs(broker.allocator, root, .delete, label) catch return .failed;
-    const result = broker.authorization.project_root_object.publishInterface(broker.allocator, name, request.data_ptr[0..request.data_len], replace) catch |err| return switch (err) {
+    // The directory entry, not the bytes of its previous inode, is being replaced.
+    const replace = broker.authorization.project_entries.permits(.delete, name) and
+        (broker.policy.allowsFs(broker.allocator, root, .delete, label) catch return .failed);
+    // An existing entry without replacement rights must not allocate a temporary inode.
+    // The eventual exclusive link below still enforces no-replace atomically.
+    if (!replace and (broker.authorization.project_root_object.hasLeaf(broker.allocator, name) catch return .denied)) return .denied;
+    const data = broker.allocator.dupe(u8, request.data_ptr[0..request.data_len]) catch return .failed;
+    defer broker.allocator.free(data);
+    const result = broker.authorization.project_root_object.publishInterface(broker.allocator, name, data, replace) catch |err| return switch (err) {
         error.PolicyDenied => .denied,
         else => .failed,
     };

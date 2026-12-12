@@ -453,6 +453,7 @@ pub fn configureCompileDiagnostics(options: *CompileOptions, json_mode: bool) vo
 }
 
 pub const OwnedPluginRuntimeAuthorization = struct {
+    project_entries: @import("../plugins/project_entry_grants.zig").Set = .{},
     input: plugins.RuntimeAuthorizationInput = .{},
     env: []const []const u8 = &.{},
     read: []const []const u8 = &.{},
@@ -462,6 +463,7 @@ pub const OwnedPluginRuntimeAuthorization = struct {
     project_root: ?[]u8 = null,
 
     pub     fn deinit(self: *OwnedPluginRuntimeAuthorization, allocator: std.mem.Allocator) void {
+        self.project_entries.deinit(allocator);
         for (self.env) |entry| allocator.free(entry);
         allocator.free(self.env);
         for (self.read) |entry| allocator.free(entry);

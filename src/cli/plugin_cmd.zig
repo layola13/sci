@@ -86,6 +86,8 @@ pub fn buildPluginRuntimeAuthorization(allocator: std.mem.Allocator, args: []con
         run.deinit();
     }
 
+    var entries: @import("../plugins/project_entry_grants.zig").Set = .{};
+    errdefer entries.deinit(allocator);
     var permission_set: ?[]const u8 = null;
     var allow_env_declared = false;
     var allow_read_declared = false;
@@ -96,6 +98,7 @@ pub fn buildPluginRuntimeAuthorization(allocator: std.mem.Allocator, args: []con
     var i: usize = 2;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
+        if (try entries.parseOption(allocator, arg)) continue;
         if (std.mem.startsWith(u8, arg, "--permission-set=")) {
             permission_set = arg["--permission-set=".len..];
             if (permission_set.?.len == 0) return error.InvalidPermissionSet;
@@ -182,6 +185,7 @@ pub fn buildPluginRuntimeAuthorization(allocator: std.mem.Allocator, args: []con
     try validateRunAllowList(run.items);
 
     var owned = OwnedPluginRuntimeAuthorization{
+        .project_entries = entries,
         .project_root = project_root,
         .env = try env.toOwnedSlice(),
         .read = try read.toOwnedSlice(),
@@ -190,6 +194,7 @@ pub fn buildPluginRuntimeAuthorization(allocator: std.mem.Allocator, args: []con
         .run = try run.toOwnedSlice(),
     };
     owned.input = .{
+        .project_entries = owned.project_entries.entries.items,
         .dev_mode = false,
         .project_root = owned.project_root,
         .allow_env_declared = allow_env_declared,

@@ -108,6 +108,8 @@ pub const BrokerOp = enum(u32) {
     project_unique_row = 12,
     project_create_unique_table = 13,
     project_unique_batch = 14,
+    /// Refuses earlier hosts rather than implicitly treating write as create/delete.
+    project_publish_interface_scoped = 15,
 };
 pub const BrokerStatus = enum(u32) {
     ok = 0,
@@ -226,6 +228,7 @@ pub const BrokerError = error{
     Failed,
 };
 pub const RuntimeAuthorizationInput = struct {
+    project_entries: []const @import("project_entry_grants.zig").Entry = &.{},
     dev_mode: bool = false,
     project_root: ?[]const u8 = null,
     allow_env_declared: bool = false,

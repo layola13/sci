@@ -53,9 +53,12 @@ test "project leaf content uses both grants and the live directory object" {
 }
 
 fn publish(b: *types.RuntimeBroker, name: []const u8, bytes: []const u8, receipt: *u32) u32 {
+    return publishWithOp(b, .project_publish_interface_scoped, name, bytes, receipt);
+}
+fn publishWithOp(b: *types.RuntimeBroker, op: br.BrokerOp, name: []const u8, bytes: []const u8, receipt: *u32) u32 {
     const req = br.BrokerProjectPublishRequest{ .name_ptr = name.ptr, .name_len = name.len, .data_ptr = bytes.ptr, .data_len = bytes.len };
     var resp = br.BrokerProjectPublishResponse{ .publication = 99 };
-    const rc = runtime.runtimeBrokerCall(b, @intFromEnum(br.BrokerOp.project_publish_interface), &req, &resp);
+    const rc = runtime.runtimeBrokerCall(b, @intFromEnum(op), &req, &resp);
     receipt.* = resp.publication;
     return rc;
 }
@@ -83,6 +86,13 @@ test "scoped interface publication needs complete grants and stays in the held p
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), publish(&broker, "Orders.sai", one, &receipt));
     try std.testing.expectError(error.FileNotFound, dir.access("project/Orders.sai", .{}));
     try policy.fs_permissions.append(a, .{ .op = .create, .path = try a.dupe(u8, "$PROJECT/**") });
+    // A deliberately authorized ordinary writer does not own entries.
+    for ([_]br.BrokerOp{ .project_publish_interface, .project_publish_interface_scoped }) |op| {
+        try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), publishWithOp(&broker, op, "Orders.sai", one, &receipt));
+        try std.testing.expectEqual(@as(u32, 0), receipt);
+        try std.testing.expectError(error.FileNotFound, dir.access("project/Orders.sai", .{}));
+    }
+    try auth.project_entries.add(a, .create, "Orders.sai");
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), publish(&broker, "Receipts.sai", one, &receipt));
     try std.testing.expectError(error.FileNotFound, dir.access("project/Receipts.sai", .{}));
     try dir.rename("project", dir, "moved");
@@ -96,6 +106,12 @@ test "scoped interface publication needs complete grants and stays in the held p
     defer a.free(first);
     try std.testing.expectEqualStrings(one, first);
     try policy.fs_permissions.append(a, .{ .op = .delete, .path = try a.dupe(u8, "$PROJECT/**") });
+    // Manifest delete alone never replaces an existing caller entry.
+    for ([_]br.BrokerOp{ .project_publish_interface, .project_publish_interface_scoped }) |op| {
+        try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.denied), publishWithOp(&broker, op, "Orders.sai", two, &receipt));
+        try std.testing.expectEqual(@as(u32, 0), receipt);
+    }
+    try auth.project_entries.add(a, .delete, "Orders.sai");
     try std.testing.expectEqual(@intFromEnum(br.BrokerStatus.ok), publish(&broker, "Orders.sai", two, &receipt));
     try std.testing.expectEqual(@as(u32, 1), receipt);
     const second = try dir.readFileAlloc(a, "moved/Orders.sai", 1024);
