@@ -61,6 +61,7 @@ const statFromRaw = @import("../sa_std.zig").statFromRaw;
 const stringifyToList = @import("../sa_std.zig").stringifyToList;
 const timespecFromUnixMs = @import("../sa_std.zig").timespecFromUnixMs;
 const tsToMs = @import("../sa_std.zig").tsToMs;
+const utf8ValidateFast = @import("../sa_std.zig").utf8ValidateFast;
 const writeJsonBoolField = @import("../sa_std.zig").writeJsonBoolField;
 const writeMetadataJsonExt = @import("../sa_std.zig").writeMetadataJsonExt;
 
@@ -224,7 +225,7 @@ pub export fn sa_fs_read_to_string(path_ptr: ?[*]const u8, path_len: u64, max_by
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
     const cap = lenAsUsize(max_bytes) catch |err| return fail(u64, mapError(err));
     const bytes = @import("std_fs.zig").readWholeFile(path, cap) catch |err| return fail(u64, mapError(err));
-    if (!std.unicode.utf8ValidateSlice(bytes)) {
+    if (!utf8ValidateFast(bytes)) {
         std.heap.smp_allocator.free(bytes);
         return fail(u64, SA_STD_ERR_INVALID_ARGUMENT);
     }

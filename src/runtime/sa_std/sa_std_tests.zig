@@ -30,6 +30,7 @@ const allocPthreadHandle = @import("../sa_std.zig").allocPthreadHandle;
 const applySigpipeIgnore = @import("../sa_std.zig").applySigpipeIgnore;
 const buildInterfaceAddressesJson = @import("../sa_std.zig").buildInterfaceAddressesJson;
 const builtin = @import("../sa_std.zig").builtin;
+const utf8ValidateFast = @import("../sa_std.zig").utf8ValidateFast;
 const ensureSocketHandle = @import("../sa_std.zig").ensureSocketHandle;
 const expectTimeoutRoundedUpWithin = @import("../sa_std.zig").expectTimeoutRoundedUpWithin;
 const fail = @import("../sa_std.zig").fail;
@@ -370,4 +371,66 @@ test "raw socket creation validates shape and registers a datagram handle" {
     } else {
         try std.testing.expectEqual(@as(u64, 0), ping_handle);
     }
+}
+
+test "utf8ValidateFast matches std.unicode.utf8ValidateSlice (muse 50192)" {
+    const cases = [_][]const u8{
+        "",
+        "hello world\n",
+        "a\x00b\x00",
+        "caf\xc3\xa9",
+        "\xc2\x80",
+        "\xdf\xbf",
+        "\xe4\xb8\xad\xe6\x96\x87",
+        "\xe0\xa0\x80",
+        "\xed\x9f\xbf",
+        "\xee\x80\x80",
+        "\xf0\x9f\x98\x80",
+        "\xf0\x90\x80\x80",
+        "\xf4\x8f\xbf\xbf",
+        "\xff",
+        "\xfe",
+        "\xc0\x80",
+        "\xc1\xbf",
+        "\xe0\x80\x80",
+        "\xe0\x9f\xbf",
+        "\xf0\x80\x80\x80",
+        "\xf0\x8f\xbf\xbf",
+        "\xed\xa0\x80",
+        "\xed\xbf\xbf",
+        "\xf4\x90\x80\x80",
+        "\xf5\x80\x80\x80",
+        "\xc3",
+        "\xe4\xb8",
+        "\xf0\x9f\x98",
+        "abc\xe4\xb8",
+        "\x80",
+        "a\xbfb",
+        "\xc2\x41",
+        "\xe4\xb8\x41",
+        "\xf0\x9f\x98\x41",
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(std.unicode.utf8ValidateSlice(c), utf8ValidateFast(c));
+    }
+    // ASCII runs and sequences straddling the 8/16/32-byte scan
+    // boundaries, valid and invalid.
+    var buf: [128]u8 = undefined;
+    const tails = [_][]const u8{ "\xff", "\xed\xa0\x80", "\xe4\xb8\xad", "\xf0\x9f\x98\x80", "\xe4\xb8", "\xc3\xa9" };
+    for ([_]usize{ 0, 1, 6, 7, 8, 9, 14, 15, 16, 17, 30, 31, 32, 33, 62, 63, 64 }) |pad| {
+        @memset(buf[0..pad], 'a');
+        for (tails) |tail| {
+            @memcpy(buf[pad..][0..tail.len], tail);
+            const slice = buf[0 .. pad + tail.len];
+            try std.testing.expectEqual(std.unicode.utf8ValidateSlice(slice), utf8ValidateFast(slice));
+        }
+        const ascii = buf[0..pad];
+        try std.testing.expectEqual(std.unicode.utf8ValidateSlice(ascii), utf8ValidateFast(ascii));
+    }
+    // Dense multibyte, with and without an invalid tail.
+    var dense: [301]u8 = undefined;
+    for (0..100) |k| @memcpy(dense[3 * k ..][0..3], "\xe4\xb8\xad");
+    try std.testing.expect(utf8ValidateFast(dense[0..300]));
+    dense[300] = 0xff;
+    try std.testing.expect(!utf8ValidateFast(dense[0..301]));
 }
