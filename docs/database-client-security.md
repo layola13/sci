@@ -97,3 +97,38 @@ for mode in Debug ReleaseSafe; do
   zig test -O "$mode" --dep sio -Mroot=src/runtime/sa_mysql_client.zig -O "$mode" -Msio=src/sa_io.zig -lc --test-filter 'mysql client ' --test-filter 'scramble known vector'
 done
 ```
+
+## Private Linux PostgreSQL connection with required TLS
+
+`sa_pg.zig:connectVerified` is internal Zig code, not a new exported symbol,
+SLA import, or interpretation of any public `ssl_mode`. Only a trusted native
+owner can choose the independent DER root (one currently valid self-signed
+CA) for this path. It accepts a DNS name, not an IP address, and uses the
+same name for the existing connect gate, dial, SNI and peer verification.
+The gate runs before name resolution or I/O. This path does not consult a
+global CA list, supply a name override, or enable unverifiable sessions.
+
+The only pre-TLS PG request is SSLRequest on that socket. An unsupported
+upgrade, identity mismatch or untrusted chain stops before startup. After
+the TLS handshake the same PG startup and server-verified SCRAM state machine,
+queries, replies and Terminate use TLS. An ordinary SQL handle is registered
+only after startup completes. The original public ABI still rejects nonzero
+modes. This is not a live database, general PKI, other-platform or MySQL TLS
+acceptance result.
+
+Reproduce on Linux (Zig 0.17, Python 3, OpenSSL; `work` is an existing owned
+scratch directory). Each run creates fresh local test CA material, removes
+it at the end, and only listens on ephemeral IPv4 loopback ports.
+
+```sh
+for mode in Debug ReleaseSafe; do
+  zig build-exe -O "$mode" --dep sio -Mroot=src/runtime/test_db_pg_verified.zig \
+    -O "$mode" -Msio=src/sa_io.zig -lc -femit-bin="$work/pg-verified-$mode"
+  python3 -B tests/check_pg_verified.py "$work/pg-verified-$mode" --scratch "$work"
+done
+```
+
+The five checks cover no connect permission, normal server refusal of TLS,
+a different DNS name, a different CA, and a verified session with the
+original synthetic SCRAM vector, a one-row query and orderly close. The
+test does not connect to a real service or use a live account.

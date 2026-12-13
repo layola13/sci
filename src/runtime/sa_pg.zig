@@ -18,7 +18,7 @@
 //!
 //! v1 scope: startup + server-verified SCRAM-SHA-256 auth,
 //! simple query, extended query (Parse/Bind/Describe/Execute/Sync)
-//! with text-format parameters and results. TLS is NOT implemented:
+//! with text-format parameters and results. The public v1 ABI has no TLS:
 //! ssl_mode != 0 fails with 8 (unsupported) instead of silently
 //! falling back to plaintext. Type coverage is by text round-trip:
 //! int2/int4/int8, float4/float8, text/varchar, bool, date,
@@ -120,7 +120,10 @@ const Result = struct {
     }
 };
 
+const Channel = @import("db_client_tls.zig").Channel;
+
 pub const Conn = struct {
+    verified: ?*Channel = null,
     stream: std.Io.net.Stream,
     fd: std.posix.fd_t,
     read_buf: [16384]u8 = undefined,
@@ -333,16 +336,52 @@ pub export fn sa_pg_connect(
         return statusOf(err);
     };
 
-    registryLock();
-    const handle = registry_next;
-    registry_next += 1;
-    registry_conns.put(ALLOC, handle, conn) catch {
-        registryUnlock();
+    out.* = registerConnection(conn) catch {
+        conn.deinit();
+        ALLOC.destroy(conn);
+        stream.close(sio.io());
         return ERR_NOMEM;
     };
-    registryUnlock();
-    out.* = handle;
     return OK;
+}
+
+const SslRequest = struct {
+    timeout_ms: u32,
+
+    pub fn request(self: SslRequest, fd: std.posix.fd_t, reader: *std.Io.Reader, writer: *std.Io.Writer) !void {
+        setSockTimeouts(fd, if (self.timeout_ms == 0) 10000 else self.timeout_ms);
+        try writer.writeInt(u32, 8, .big);
+        try writer.writeInt(u32, 80877103, .big);
+        try writer.flush();
+        switch (try reader.takeByte()) {
+            'S' => {},
+            'N' => return error.Unsupported,
+            else => return error.Protocol,
+        }
+    }
+};
+
+/// Native-only path. The external v1 ssl_mode contract is unchanged.
+/// The verified transport owns the socket; no raw reader/writer is installed.
+pub fn connectVerified(host: []const u8, port: u16, user: []const u8, password: []const u8, database: []const u8, timeout_ms: u32, root_der: []const u8) !u64 {
+    if (user.len == 0 or database.len == 0) return error.InvalidArgument;
+    const channel = try Channel.open(host, if (port == 0) 5432 else port, root_der, SslRequest{ .timeout_ms = timeout_ms });
+    errdefer channel.close(false);
+    const conn = try ALLOC.create(Conn);
+    errdefer ALLOC.destroy(conn);
+    conn.* = .{ .stream = channel.stream, .fd = channel.stream.socket.handle, .verified = channel };
+    errdefer conn.deinit();
+    try finishConnect(conn, user, password, database);
+    return registerConnection(conn);
+}
+
+fn registerConnection(conn: *Conn) !u64 {
+    registryLock();
+    defer registryUnlock();
+    const handle = registry_next;
+    try registry_conns.put(ALLOC, handle, conn);
+    registry_next += 1;
+    return handle;
 }
 
 pub const dial = @import("sa_pg_connect.zig").dial;
@@ -372,9 +411,11 @@ pub export fn sa_pg_close(handle: u64) i32 {
     if (!c.dead) {
         var b = MsgBuilder{};
         defer b.deinit();
-        b.send(c, 'X') catch {}; // Terminate; close regardless
+        b.send(c, 'X') catch {
+            c.dead = true;
+        };
     }
-    c.stream.close(sio.io());
+    if (c.verified) |secure| secure.close(!c.dead) else c.stream.close(sio.io());
     c.deinit();
     ALLOC.destroy(c);
     return OK;

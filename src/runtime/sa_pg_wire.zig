@@ -6,17 +6,23 @@ const PgErr = @import("sa_pg.zig").PgErr;
 const freeSlice = @import("sa_pg.zig").freeSlice;
 
 pub fn writeAll(conn: *Conn, bytes: []const u8) PgErr!void {
-    conn.net_writer.interface.writeAll(bytes) catch return error.Io;
+    const writer = if (conn.verified) |secure| &secure.client.writer else &conn.net_writer.interface;
+    writer.writeAll(bytes) catch return error.Io;
 }
 
 pub fn flushWrites(conn: *Conn) PgErr!void {
-    conn.net_writer.interface.flush() catch return error.Io;
+    if (conn.verified) |secure| {
+        secure.flush() catch return error.Io;
+    } else {
+        conn.net_writer.interface.flush() catch return error.Io;
+    }
 }
 
 pub fn readExact(conn: *Conn, out: []u8) PgErr!void {
+    const reader = if (conn.verified) |secure| &secure.client.reader else &conn.net_reader.interface;
     var off: usize = 0;
     while (off < out.len) {
-        const n = conn.net_reader.interface.readSliceShort(out[off..]) catch return error.Io;
+        const n = reader.readSliceShort(out[off..]) catch return error.Io;
         if (n == 0) return error.Io; // orderly shutdown mid-conversation
         off += n;
     }

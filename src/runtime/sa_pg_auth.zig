@@ -202,7 +202,10 @@ const AuthProgress = struct {
             b.deinit();
         }
         // send flushes the frame; a failed send terminates this attempt.
-        defer std.crypto.secureZero(u8, &conn.write_buf);
+        defer if (conn.verified) |secure|
+            std.crypto.secureZero(u8, &secure.plain_out)
+        else
+            std.crypto.secureZero(u8, &conn.write_buf);
         try b.send(conn, 'p');
         self.phase = .final_sent;
     }
@@ -235,7 +238,7 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                 const code = try r.u32v();
                 switch (code) {
                     0 => return progress.complete(),
-                    // v1 has no authenticated TLS channel. Never send a raw
+                    // Even over verified transport, never send a raw
                     // credential or negotiate legacy/trust in place of SCRAM.
                     3, 5 => return error.Unsupported,
                     10 => { // SASL: mechanism name list, empty string ends it
