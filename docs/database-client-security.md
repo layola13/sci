@@ -66,3 +66,26 @@ checks one allowed destination, two refused destinations/directions, and
 unchanged grant count on unsupported transport. The real shared-library check
 exercises five refusal/unsupported rows and their actual return codes. Neither
 test attempts a network connection or claims a successful login.
+
+## MySQL v1 session boundary
+
+Both connection entry points now keep the connection diagnostic-only until
+the login exchange returns success. Failure after allocation still hands the
+caller a handle for the original error accessors and close; the stream is
+closed before return. This is different from a normal SQL statement error
+on a connected session. A preflight refusal still gives a zero handle.
+
+The login writer reserves space for the complete packet before copying its
+response. It clears its packet, temporary proof material and connection
+write buffer before waiting for the next authentication message. The
+caller owns the input password. This is not wire encryption or a claim
+about every internal copy made by the compiler, OS or crypto implementation.
+
+The two loopback cases use an ephemeral listener and grant only that
+endpoint within each test. No live MySQL instance or real account is used.
+
+```sh
+for mode in Debug ReleaseSafe; do
+  zig test -O "$mode" --dep sio -Mroot=src/runtime/sa_mysql_client.zig -O "$mode" -Msio=src/sa_io.zig -lc --test-filter 'mysql client ' --test-filter 'scramble known vector'
+done
+```

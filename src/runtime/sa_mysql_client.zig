@@ -207,13 +207,16 @@ pub fn writeLenencString(out: *std.ArrayList(u8), a: std.mem.Allocator, s: []con
 pub fn nativePasswordToken(password: []const u8, salt: []const u8, out: *[20]u8) usize {
     if (password.len == 0) return 0;
     var stage1: [20]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stage1);
     std.crypto.hash.Sha1.hash(password, &stage1, .{});
     var stage2: [20]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stage2);
     std.crypto.hash.Sha1.hash(&stage1, &stage2, .{});
     var h = std.crypto.hash.Sha1.init(.{});
     h.update(salt);
     h.update(&stage2);
     var mask: [20]u8 = undefined;
+    defer std.crypto.secureZero(u8, &mask);
     h.final(&mask);
     for (0..20) |i| out[i] = stage1[i] ^ mask[i];
     return 20;
@@ -226,13 +229,16 @@ pub fn cachingSha2Token(password: []const u8, salt: []const u8, out: *[32]u8) us
     if (password.len == 0) return 0;
     const Sha256 = std.crypto.hash.sha2.Sha256;
     var stage1: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stage1);
     Sha256.hash(password, &stage1, .{});
     var stage2: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stage2);
     Sha256.hash(&stage1, &stage2, .{});
     var h = Sha256.init(.{});
     h.update(&stage2);
     h.update(salt);
     var mask: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &mask);
     h.final(&mask);
     for (0..32) |i| out[i] = stage1[i] ^ mask[i];
     return 32;
@@ -250,12 +256,7 @@ pub fn authPluginFromName(name: []const u8) AuthPlugin {
 /// written to `out` (max 32 bytes), or null for an unsupported plugin.
 pub fn authToken(plugin: AuthPlugin, password: []const u8, salt: []const u8, out: *[32]u8) ?usize {
     switch (plugin) {
-        .native_password => {
-            var t: [20]u8 = undefined;
-            const n = nativePasswordToken(password, salt, &t);
-            @memcpy(out[0..n], t[0..n]);
-            return n;
-        },
+        .native_password => return nativePasswordToken(password, salt, out[0..20]),
         .caching_sha2 => return cachingSha2Token(password, salt, out),
         .unsupported => return null,
     }
@@ -518,6 +519,53 @@ pub fn parseHandshake(payload: []const u8) ?Handshake {
     };
 }
 
+// The request is fully flushed by writePacket. Dispose of all client-
+// owned token buffers before waiting for an authentication reply.
+fn sendLogin(conn: *Conn, caps: u32, plugin: AuthPlugin, user: []const u8, password: []const u8, salt: []const u8, database: []const u8) i32 {
+    var token_buf: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &token_buf);
+    const token_len = authToken(plugin, password, salt, &token_buf) orelse
+        return SA_MYSQL_ERR_AUTH_PLUGIN;
+
+    const plugin_name_str: []const u8 = switch (plugin) {
+        .native_password => "mysql_native_password",
+        .caching_sha2 => "caching_sha2_password",
+        .unsupported => unreachable,
+    };
+    var pkt: std.ArrayList(u8) = .empty;
+    defer {
+        std.crypto.secureZero(u8, pkt.items);
+        pkt.deinit(alloc);
+    }
+    {
+        var fixed: [4 + 4 + 1 + 23]u8 = undefined;
+        std.mem.writeInt(u32, fixed[0..4], caps, .little);
+        std.mem.writeInt(u32, fixed[4..8], 0, .little); // max packet size: server default
+        fixed[8] = MYSQL_CHARSET_UTF8MB4;
+        @memset(fixed[9..32], 0);
+        pkt.appendSlice(alloc, &fixed) catch return SA_STD_ERR_NO_MEMORY;
+        pkt.appendSlice(alloc, user) catch return SA_STD_ERR_NO_MEMORY;
+        pkt.append(alloc, 0) catch return SA_STD_ERR_NO_MEMORY;
+        // Auth response: 1-byte length (CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
+        // is not negotiated).
+        pkt.append(alloc, @intCast(token_len)) catch return SA_STD_ERR_NO_MEMORY;
+        // Reserve the rest BEFORE appending the token so no subsequent
+        // list growth releases an intermediate copy of the proof.
+        const tail = std.math.add(usize, database.len, token_len + 2 + plugin_name_str.len) catch return SA_STD_ERR_NO_MEMORY;
+        pkt.ensureUnusedCapacity(alloc, tail) catch return SA_STD_ERR_NO_MEMORY;
+        pkt.appendSliceAssumeCapacity(token_buf[0..token_len]);
+        if (database.len > 0) {
+            pkt.appendSliceAssumeCapacity(database);
+            pkt.appendAssumeCapacity(0);
+        }
+    }
+    pkt.appendSliceAssumeCapacity(plugin_name_str);
+    pkt.appendAssumeCapacity(0);
+    defer std.crypto.secureZero(u8, &conn.write_buf);
+    writePacket(conn, pkt.items) catch |e| return mapIoErr(e);
+    return SA_STD_OK;
+}
+
 /// Send the handshake response and run the auth conversation.
 /// Returns SA_STD_OK or a negative status; on failure the connection
 /// keeps the recorded server error (if any) for the accessors.
@@ -531,40 +579,8 @@ pub fn runAuth(conn: *Conn, hs: Handshake, user: []const u8, password: []const u
     caps |= CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION | CLIENT_PLUGIN_AUTH;
     if (database.len > 0) caps |= CLIENT_CONNECT_WITH_DB;
 
-    var token_buf: [32]u8 = undefined;
-    const token_len = authToken(plugin, password, salt, &token_buf) orelse
-        return SA_MYSQL_ERR_AUTH_PLUGIN;
-
-    var pkt: std.ArrayList(u8) = .empty;
-    defer pkt.deinit(alloc);
-    {
-        var fixed: [4 + 4 + 1 + 23]u8 = undefined;
-        std.mem.writeInt(u32, fixed[0..4], caps, .little);
-        std.mem.writeInt(u32, fixed[4..8], 0, .little); // max packet size: server default
-        fixed[8] = MYSQL_CHARSET_UTF8MB4;
-        @memset(fixed[9..32], 0);
-        pkt.appendSlice(alloc, &fixed) catch return SA_STD_ERR_NO_MEMORY;
-        pkt.appendSlice(alloc, user) catch return SA_STD_ERR_NO_MEMORY;
-        pkt.append(alloc, 0) catch return SA_STD_ERR_NO_MEMORY;
-        // Auth response: 1-byte length (CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA
-        // is not negotiated).
-        pkt.append(alloc, @intCast(token_len)) catch return SA_STD_ERR_NO_MEMORY;
-        pkt.appendSlice(alloc, token_buf[0..token_len]) catch return SA_STD_ERR_NO_MEMORY;
-        if (database.len > 0) {
-            pkt.appendSlice(alloc, database) catch return SA_STD_ERR_NO_MEMORY;
-            pkt.append(alloc, 0) catch return SA_STD_ERR_NO_MEMORY;
-        }
-    }
-    // Plugin name (NUL-terminated).
-    const plugin_name_str: []const u8 = switch (plugin) {
-        .native_password => "mysql_native_password",
-        .caching_sha2 => "caching_sha2_password",
-        .unsupported => unreachable,
-    };
-    pkt.appendSlice(alloc, plugin_name_str) catch return SA_STD_ERR_NO_MEMORY;
-    pkt.append(alloc, 0) catch return SA_STD_ERR_NO_MEMORY;
-
-    writePacket(conn, pkt.items) catch |e| return mapIoErr(e);
+    const rc = sendLogin(conn, caps, plugin, user, password, salt, database);
+    if (rc != SA_STD_OK) return rc;
 
     // Auth conversation.
     while (true) {
@@ -597,6 +613,9 @@ pub fn runAuth(conn: *Conn, hs: Handshake, user: []const u8, password: []const u
                 }
                 @memcpy(salt_buf[0..new_salt.len], new_salt);
                 salt = salt_buf[0..new_salt.len];
+                var token_buf: [32]u8 = undefined;
+                defer std.crypto.secureZero(u8, &token_buf);
+                defer std.crypto.secureZero(u8, &conn.write_buf);
                 const tl = authToken(plugin, password, salt, &token_buf) orelse
                     return SA_MYSQL_ERR_AUTH_PLUGIN;
                 writePacket(conn, token_buf[0..tl]) catch |e| return mapIoErr(e);
@@ -1209,35 +1228,27 @@ pub export fn sa_mysql_connect(
     slot.* = @intFromPtr(conn);
 
     const stream = dialHost(host, @intCast(port)) catch return SA_STD_ERR_IO;
+    // The allocated handle is diagnostic-only until runAuth succeeds.
+    // Keep its recorded error, not a usable transport, on every refusal.
     conn.stream = stream;
+    defer if (conn.dead) conn.markDead();
     conn.reader = stream.reader(sio.io(), &conn.read_buf);
     conn.writer = stream.writer(sio.io(), &conn.write_buf);
-    conn.dead = false;
     conn.seq = 0;
 
-    const hs_pkt = readPacket(conn) catch |e| {
-        conn.markDead();
-        return mapIoErr(e);
-    };
+    const hs_pkt = readPacket(conn) catch |e| return mapIoErr(e);
     if (hs_pkt.len > 0 and hs_pkt[0] == 0xFF) {
         conn.recordServerError(hs_pkt);
-        conn.markDead();
         return SA_MYSQL_ERR_SERVER;
     }
-    const hs = parseHandshake(hs_pkt) orelse {
-        conn.markDead();
-        return SA_MYSQL_ERR_PROTOCOL;
-    };
+    const hs = parseHandshake(hs_pkt) orelse return SA_MYSQL_ERR_PROTOCOL;
     conn.connection_id = hs.connection_id;
     conn.server_capabilities = hs.capabilities;
     conn.server_version = alloc.dupe(u8, hs.server_version) catch return SA_STD_ERR_NO_MEMORY;
 
     const rc = runAuth(conn, hs, user, pass, database);
-    if (rc != SA_STD_OK) {
-        if (rc != SA_MYSQL_ERR_SERVER) conn.markDead();
-        return rc;
-    }
-    return SA_STD_OK;
+    if (rc == SA_STD_OK) conn.dead = false;
+    return rc;
 }
 
 /// The original v1 entry explicitly has plaintext transport semantics. This
@@ -1666,6 +1677,7 @@ test "mysql binary row decoding renders text values" {
 
 pub const FakeServer = struct {
     listener: *std.Io.net.Server,
+    account_enabled: bool = true,
     token_ok: bool = false,
     user_ok: bool = false,
     saw_query: bool = false,
@@ -1787,6 +1799,11 @@ pub const FakeServer = struct {
         var expected: [20]u8 = undefined;
         hexToBytes("2016259fa51e35448bff4fbeb2c9262025edfac9", &expected);
         self.token_ok = std.mem.eql(u8, pkt.items[pos .. pos + tlen], &expected);
+        if (!self.account_enabled) {
+            // Ordinary account refusal; this fixture uses no password.
+            if (tlen != 0 or !send(&wr, 2, "\xff\x15\x04#28000Account not enabled")) self.failed = true;
+            return;
+        }
         if (!send(&wr, 2, &.{ 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00 })) return;
 
         // 3. COM_QUERY -> two-column text result set.
@@ -1894,6 +1911,50 @@ pub const FakeServer = struct {
     }
 };
 
+// Test-only host context: exactly the ephemeral endpoint owned here.
+fn testPolicy(port: u16) !@import("sa_policy.zig").PolicyContext {
+    const policy = @import("sa_policy.zig");
+    const a = testing.allocator;
+    var rule: [120]u8 = undefined;
+    const grants = try std.fmt.bufPrint(&rule, "{{\"permissions\":{{\"net\":{{\"mode\":\"allow-list\",\"allow\":[\"connect:127.0.0.1:{d}\"]}}}}}}", .{port});
+    return policy.PolicyContext.init(a, 12, try policy.parsePolicyJson(a, grants));
+}
+
+test "mysql client declined login retains diagnostics only" {
+    const policy = @import("sa_policy.zig");
+    const loopback = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
+    var listener = try loopback.listen(sio.io(), .{});
+    defer listener.deinit(sio.io());
+    const port = listener.socket.address.ip4.port;
+    var ctx = try testPolicy(port);
+    defer ctx.deinit(testing.allocator);
+    const previous = policy.active_context;
+    policy.installContext(&ctx);
+    defer if (previous) |old| policy.installContext(old) else policy.clearContext();
+
+    var service = FakeServer{ .listener = &listener, .account_enabled = false };
+    const worker = try std.Thread.spawn(.{}, FakeServer.run, .{&service});
+    const host = "127.0.0.1";
+    const user = "tester";
+    const db = "orders";
+    var handle: u64 = 0;
+    const rc = sa_mysql_connect_with_transport(host.ptr, host.len, port, user.ptr, user.len, null, 0, db.ptr, db.len, 0, &handle);
+    worker.join();
+    try testing.expect(!service.failed and service.user_ok);
+    try testing.expectEqual(SA_MYSQL_ERR_SERVER, rc);
+    const conn = connFrom(handle) orelse return error.MissingDiagnosticHandle;
+    defer testing.expectEqual(SA_STD_OK, sa_mysql_close(handle)) catch unreachable;
+    try testing.expect(conn.dead and conn.stream == null and conn.writer == null and conn.reader == null);
+    try testing.expect(std.mem.allEqual(u8, &conn.write_buf, 0));
+    try testing.expectEqual(@as(u32, 1045), sa_mysql_errno(handle));
+    var value: ?[*]const u8 = null;
+    var len: u64 = 0;
+    try testing.expectEqual(SA_STD_OK, sa_mysql_sqlstate(handle, &value, &len));
+    try testing.expectEqualStrings("28000", value.?[0..@intCast(len)]);
+    try testing.expectEqual(SA_STD_OK, sa_mysql_error_message(handle, &value, &len));
+    try testing.expectEqualStrings("Account not enabled", value.?[0..@intCast(len)]);
+}
+
 test "mysql client end-to-end against scripted fake server" {
     const probe = try std.Io.net.IpAddress.parseIp4("127.0.0.1", 0);
     var listener = try probe.listen(sio.io(), .{ .reuse_address = true });
@@ -1902,6 +1963,12 @@ test "mysql client end-to-end against scripted fake server" {
         .ip4 => |a| a.port,
         .ip6 => |a| a.port,
     };
+    const policy = @import("sa_policy.zig");
+    var ctx = try testPolicy(port);
+    defer ctx.deinit(testing.allocator);
+    const previous = policy.active_context;
+    policy.installContext(&ctx);
+    defer if (previous) |old| policy.installContext(old) else policy.clearContext();
     var fake = FakeServer{ .listener = &listener };
     const thread = try std.Thread.spawn(.{}, FakeServer.run, .{&fake});
 
@@ -1916,6 +1983,7 @@ test "mysql client end-to-end against scripted fake server" {
     defer if (!closed) {
         _ = sa_mysql_close(conn);
     };
+    try testing.expect(std.mem.allEqual(u8, &connFrom(conn).?.write_buf, 0));
     try testing.expectEqual(@as(u32, 42), sa_mysql_connection_id(conn));
     {
         var vp: ?[*]const u8 = null;
