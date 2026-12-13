@@ -17,11 +17,19 @@ This is an intentional compatibility change for servers configured to use
 trust/password/MD5 instead of SCRAM. No server configuration or credentials are
 changed here. The standalone MD5 vector helper is not a negotiated auth path.
 
+The client-final message takes one allocation, owned by the frame writer.
+The client clears the salted password and transient SCRAM keys when deriving
+that frame, the frame and write scratch when sending it, and its expected
+server proof on verification or authentication exit. The public test vector
+checks the exact frame, the regular server proof and retained state using
+an in-memory writer. This does not wipe the caller's input, erase OS or
+compiler copies, or establish an encrypted connection.
+
 Re-run named, ordinary offline tests with Zig 0.17.0, an owned scratch/cache,
 and the real runtime sources:
 
 ```sh
-zig test -OReleaseSafe --dep sio -Mroot=src/runtime/sa_pg.zig -OReleaseSafe -Msio=src/sa_io.zig -lc --test-filter 'pg authenticated readiness'
+zig test -OReleaseSafe --dep sio -Mroot=src/runtime/sa_pg.zig -OReleaseSafe -Msio=src/sa_io.zig -lc --test-filter 'pg authenticated readiness' --test-filter 'pg transient SCRAM'
 zig test -OReleaseSafe --dep sio -Mroot=src/runtime/sa_pg_test.zig -OReleaseSafe -Msio=src/sa_io.zig -lc --test-filter 'pg scram-sha-256 client final and server verify'
 zig build --search-prefix "$SA_NATIVE_DEPENDENCIES" -j2 -Doptimize=ReleaseSafe -Dllvm=false sa-std-shared
 ```

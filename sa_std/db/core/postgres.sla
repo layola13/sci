@@ -1,6 +1,6 @@
 // SLA import surface for the built-in PostgreSQL client.
-// The wire protocol, authentication (trust / cleartext / md5 /
-// SCRAM-SHA-256) and result storage live in the sa_std runtime
-// (sci src/runtime/sa_pg.zig); this file is the import surface,
-// mirroring the plugin_sqlite.sla precedent.
+// The sa_std runtime (src/runtime/sa_pg.zig) requires SCRAM-SHA-256
+// and verifies the server proof. No trust, raw password or MD5 fallback.
+// SCRAM does not encrypt SQL or results. v1 supports plaintext mode 0
+// only; a request for TLS is refused, not silently downgraded.
 @import "sa_std/db/core/postgres.sai"

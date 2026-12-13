@@ -46,6 +46,7 @@ pub const ScramState = struct {
     salted_password: [32]u8 = undefined,
 
     pub fn deinit(self: *ScramState) void {
+        std.crypto.secureZero(u8, &self.salted_password);
         freeSlice(self.client_nonce);
         freeSlice(self.client_first_bare);
     }
@@ -84,6 +85,10 @@ pub fn scramClientFirst(user: []const u8, state: *ScramState) PgErr![]u8 {
 }
 
 pub fn scramClientFinal(state: *ScramState, password: []const u8, server_first: []const u8, expected_server_sig: *[32]u8) PgErr![]u8 {
+    // Keep only the expected server verifier across the round trip.
+    // Neither the caller's password nor the received salt is owned here.
+    defer std.crypto.secureZero(u8, &state.salted_password);
+    errdefer std.crypto.secureZero(u8, expected_server_sig);
     var server_nonce: []const u8 = "";
     var salt_b64: []const u8 = "";
     var iterations: u32 = 0;
@@ -112,8 +117,10 @@ pub fn scramClientFinal(state: *ScramState, password: []const u8, server_first: 
     std.crypto.pwhash.pbkdf2(&state.salted_password, password, salt[0..salt_len], iterations, HmacSha256) catch return error.Protocol;
 
     var client_key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &client_key);
     HmacSha256.create(&client_key, "Client Key", &state.salted_password);
     var stored_key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &stored_key);
     std.crypto.hash.sha2.Sha256.hash(&client_key, &stored_key, .{});
 
     // client-final-without-proof = "c=biws,r=<server nonce>"
@@ -131,22 +138,22 @@ pub fn scramClientFinal(state: *ScramState, password: []const u8, server_first: 
     auth_message.appendSlice(without_proof.items) catch return error.OutOfMemory;
 
     var client_signature: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &client_signature);
     HmacSha256.create(&client_signature, auth_message.items, &stored_key);
     var proof: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &proof);
     for (0..32) |i| proof[i] = client_key[i] ^ client_signature[i];
 
     var server_key: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &server_key);
     HmacSha256.create(&server_key, "Server Key", &state.salted_password);
     HmacSha256.create(expected_server_sig, auth_message.items, &server_key);
 
     var proof_b64: [44]u8 = undefined;
+    defer std.crypto.secureZero(u8, &proof_b64);
     const proof_enc = std.base64.standard.Encoder.encode(&proof_b64, &proof);
-    var final_msg: std.array_list.Managed(u8) = .init(ALLOC);
-    errdefer final_msg.deinit();
-    final_msg.appendSlice(without_proof.items) catch return error.OutOfMemory;
-    final_msg.appendSlice(",p=") catch return error.OutOfMemory;
-    final_msg.appendSlice(proof_enc) catch return error.OutOfMemory;
-    return final_msg.toOwnedSlice() catch error.OutOfMemory;
+    // One exact allocation: do not leave a reallocating list of proofs.
+    return std.mem.concat(ALLOC, u8, &.{ without_proof.items, ",p=", proof_enc }) catch error.OutOfMemory;
 }
 
 pub fn scramVerifyServerFinal(expected: *const [32]u8, server_final: []const u8) PgErr!void {
@@ -156,6 +163,7 @@ pub fn scramVerifyServerFinal(expected: *const [32]u8, server_final: []const u8)
     if (first[0] == 'e') return error.ServerError;
     if (first[0] != 'v') return error.Protocol;
     var got: [32]u8 = undefined;
+    defer std.crypto.secureZero(u8, &got);
     const n = std.base64.standard.Decoder.calcSizeForSlice(first[2..]) catch return error.Protocol;
     if (n != got.len) return error.Protocol;
     std.base64.standard.Decoder.decode(&got, first[2..]) catch return error.Protocol;
@@ -185,8 +193,23 @@ const AuthProgress = struct {
     phase: Phase = .initial,
     expected: [32]u8 = @splat(0),
 
+    fn sendFinal(self: *AuthProgress, conn: *Conn, state: *ScramState, password: []const u8, first: []const u8) PgErr!void {
+        if (self.phase != .first_sent) return error.Protocol;
+        const owned = try scramClientFinal(state, password, first, &self.expected);
+        var b = MsgBuilder{ .buf = .fromOwnedSlice(ALLOC, owned) };
+        defer {
+            std.crypto.secureZero(u8, b.buf.items);
+            b.deinit();
+        }
+        // send flushes the frame; a failed send terminates this attempt.
+        defer std.crypto.secureZero(u8, &conn.write_buf);
+        try b.send(conn, 'p');
+        self.phase = .final_sent;
+    }
+
     fn verify(self: *AuthProgress, final: []const u8) PgErr!void {
         if (self.phase != .final_sent) return error.Protocol;
+        defer std.crypto.secureZero(u8, &self.expected);
         try scramVerifyServerFinal(&self.expected, final);
         self.phase = .server_verified;
     }
@@ -201,6 +224,7 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
         if (scram) |*s| s.deinit();
     }
     var progress = AuthProgress{};
+    defer std.crypto.secureZero(u8, &progress.expected);
 
     while (true) {
         const msg = try readMessage(conn);
@@ -235,16 +259,11 @@ pub fn authenticate(conn: *Conn, user: []const u8, password: []const u8) PgErr!v
                         progress.phase = .first_sent;
                     },
                     11 => { // SASLContinue: server-first (body after the auth type code)
-                        if (progress.phase != .first_sent or scram == null) return error.Protocol;
-                        const final_msg = try scramClientFinal(&scram.?, password, msg.body[r.pos..], &progress.expected);
-                        defer ALLOC.free(final_msg);
-                        var b = MsgBuilder{};
-                        defer b.deinit();
-                        try b.bytes(final_msg);
-                        try b.send(conn, 'p');
-                        progress.phase = .final_sent;
+                        if (scram == null) return error.Protocol;
+                        try progress.sendFinal(conn, &scram.?, password, msg.body[r.pos..]);
                     },
                     12 => { // SASLFinal: verify server signature, then 'R' 0 follows
+                        defer std.crypto.secureZero(u8, msg.body);
                         try progress.verify(msg.body[r.pos..]);
                     },
                     else => return error.Unsupported, // e.g. GSSAPI / SSPI / SCM credentials
@@ -271,4 +290,29 @@ test "pg authenticated readiness uses the verified ordinary SCRAM proof" {
     try std.testing.expectError(error.Protocol, p.complete());
     try p.verify("v=AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=,x=normal");
     try p.complete();
+}
+
+test "pg transient SCRAM material is cleared across the ordinary final exchange" {
+    // Capture only this public test vector in a fixed writer, not a socket.
+    var output: [160]u8 = undefined;
+    var conn = Conn{ .stream = undefined, .fd = undefined, .write_buf = @splat(42) };
+    conn.net_writer.interface = .fixed(&output);
+    var state = ScramState{ .client_nonce = "", .client_first_bare = "" };
+    defer state.deinit();
+    state.client_nonce = try ALLOC.dupe(u8, "ClientNonce123");
+    state.client_first_bare = try ALLOC.dupe(u8, "n=alice,r=ClientNonce123");
+    var password = "wonderland".*;
+    var progress = AuthProgress{ .phase = .first_sent };
+    try progress.sendFinal(&conn, &state, &password, "r=ClientNonce123ServerNonce,s=AAECAwQFBgcICQoLDA0ODw==,i=4096");
+    const frame = conn.net_writer.interface.buffered();
+    try std.testing.expect(frame.len >= 5 and frame[0] == 'p');
+    try std.testing.expectEqual(frame.len - 1, std.mem.readInt(u32, frame[1..5], .big));
+    try std.testing.expectEqualStrings("c=biws,r=ClientNonce123ServerNonce,p=csb5CfCFSUvpkjN2wstfk95EFZMTN7Uv1LwkLTcNwh0=", frame[5..]);
+    try std.testing.expectEqualStrings("wonderland", &password);
+    try std.testing.expect(std.mem.allEqual(u8, &state.salted_password, 0));
+    try std.testing.expect(std.mem.allEqual(u8, &conn.write_buf, 0));
+    try std.testing.expect(!std.mem.allEqual(u8, &progress.expected, 0));
+    try progress.verify("v=P4/PjPVdJBzd6HipXn8WldnX0faYBNTBHQLSg47Hsqw=");
+    try std.testing.expect(std.mem.allEqual(u8, &progress.expected, 0));
+    try progress.complete();
 }
