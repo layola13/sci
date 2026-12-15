@@ -47,6 +47,16 @@ pub export fn sa_env_set_current_dir(path_ptr: ?[*]const u8, path_len: u64) i32 
 }
 
 pub export fn sa_env_temp_dir() u64 {
+    // muse 55704: gate the env key actually used (TMPDIR/TMP/TEMP);
+    // the constant "/tmp" default reads no env and stays available.
+    for ([_][]const u8{ "TMPDIR", "TMP", "TEMP" }) |key| {
+        if (envValueFromCurrentProcess(key)) |value| {
+            if (value.len != 0) {
+                if (!policyAllows(.{ .env = key })) return 0;
+                break;
+            }
+        }
+    }
     const path = tempRootAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedEnvBuffer(path) catch return 0;
 }
@@ -57,6 +67,8 @@ pub export fn sa_env_current_exe() u64 {
 }
 
 pub export fn sa_env_home_dir() u64 {
+    // muse 55704: HOME is an env read; same per-key gate as sa_env_get.
+    if (!policyAllows(.{ .env = "HOME" })) return 0;
     const owned = envGetOwned("HOME") catch return 0;
     return openOwnedEnvBuffer(owned) catch return 0;
 }
@@ -91,38 +103,65 @@ pub export fn sa_env_join_paths_json(paths_json_ptr: ?[*]const u8, paths_json_le
     return openOwnedEnvBuffer(joined) catch return 0;
 }
 
+// muse 55704: xdg home class reads env_key when set non-empty, else
+// falls back to HOME; gate whichever key is actually used.
+fn xdgHomeGate(env_key: []const u8) bool {
+    if (envValueFromCurrentProcess(env_key)) |value| {
+        if (value.len != 0) return policyAllows(.{ .env = env_key });
+    }
+    return policyAllows(.{ .env = "HOME" });
+}
+
+// muse 55704: xdg dirs class reads env_key when set non-empty, else a
+// constant default that reads no env.
+fn xdgDirsGate(env_key: []const u8) bool {
+    if (envValueFromCurrentProcess(env_key)) |value| {
+        if (value.len != 0) return policyAllows(.{ .env = env_key });
+    }
+    return true;
+}
+
 pub export fn sa_env_xdg_data_home_dir() u64 {
+    if (!xdgHomeGate("XDG_DATA_HOME")) return 0;
     const path = xdgHomeSubdirAlloc(std.heap.page_allocator, "XDG_DATA_HOME", ".local/share") catch return 0;
     return openOwnedEnvBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_config_home_dir() u64 {
+    if (!xdgHomeGate("XDG_CONFIG_HOME")) return 0;
     const path = xdgHomeSubdirAlloc(std.heap.page_allocator, "XDG_CONFIG_HOME", ".config") catch return 0;
     return openOwnedEnvBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_state_home_dir() u64 {
+    if (!xdgHomeGate("XDG_STATE_HOME")) return 0;
     const path = xdgHomeSubdirAlloc(std.heap.page_allocator, "XDG_STATE_HOME", ".local/state") catch return 0;
     return openOwnedEnvBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_cache_home_dir() u64 {
+    if (!xdgHomeGate("XDG_CACHE_HOME")) return 0;
     const path = xdgHomeSubdirAlloc(std.heap.page_allocator, "XDG_CACHE_HOME", ".cache") catch return 0;
     return openOwnedEnvBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_data_dirs() u64 {
+    if (!xdgDirsGate("XDG_DATA_DIRS")) return 0;
     const dirs = xdgDirsAlloc(std.heap.page_allocator, "XDG_DATA_DIRS", "/usr/local/share/:/usr/share/") catch return 0;
     return openOwnedEnvBuffer(dirs) catch return 0;
 }
 
 pub export fn sa_env_xdg_config_dirs() u64 {
+    if (!xdgDirsGate("XDG_CONFIG_DIRS")) return 0;
     const dirs = xdgDirsAlloc(std.heap.page_allocator, "XDG_CONFIG_DIRS", "/etc/xdg") catch return 0;
     return openOwnedEnvBuffer(dirs) catch return 0;
 }
 
 pub export fn sa_env_has(key_ptr: ?[*]const u8, key_len: u64) i32 {
     const key = envKeyBytes(key_ptr, key_len) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    // muse 55704: presence is env information; per-key gate like
+    // sa_env_get, denial=10 (same caliber as gated fs_exists).
+    if (!policyAllows(.{ .env = key })) return finish(sa_std.SA_STD_ERR_PERMISSION_DENIED);
     const present = envValueFromCurrentProcess(key) != null;
     return finish(if (present) SA_STD_OK else SA_STD_ERR_NOT_FOUND);
 }

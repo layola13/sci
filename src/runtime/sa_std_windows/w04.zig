@@ -147,8 +147,11 @@ pub fn spawnProcessCwd(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, mode: P
     // (which reads COMSPEC/SystemRoot and may substitute cmd/powershell)
     // and before any child exists. Denial is error.PolicyDenied, mapped to
     // SA_STD_ERR_PERMISSION_DENIED (10) in w02.mapError, same as POSIX.
-    // Env/cwd inheritance is unchanged (child inherits parent env, cwd is
-    // applied by Child.spawn): POSIX gates neither, registered residual.
+    // muse 55704: ambient launch inherits the full host environment
+    // and applies guest cwd; executable allow-list alone is not child
+    // confinement. Host interop first (no token consumption), then
+    // the run gate, mirroring POSIX saStdPolicyAllowsRun.
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return error.PolicyDenied;
     if (!policy_bootstrap.policyAllows(.{ .run = argv[0] })) return error.PolicyDenied;
     var compat = try allocCompatArgv(std.heap.page_allocator, argv, arg0_override);
     defer compat.deinit(std.heap.page_allocator);

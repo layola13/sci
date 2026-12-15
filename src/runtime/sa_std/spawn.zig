@@ -23,7 +23,6 @@ const libcErrRc = @import("../sa_std.zig").libcErrRc;
 const lxCheck = @import("../sa_std.zig").lxCheck;
 const lxClose = @import("../sa_std.zig").lxClose;
 const pathBytes = @import("../sa_std.zig").pathBytes;
-const policyAllows = @import("../sa_std.zig").policyAllows;
 const registerResource = @import("../sa_std.zig").registerResource;
 extern "c" var environ: [*:null]?[*:0]u8;
 
@@ -153,7 +152,12 @@ pub fn spawnProcessConfiguredCwd(allocator: std.mem.Allocator, argv: []const []c
     if (comptime is_wasm) return error.Unsupported;
     if (argv.len == 0) return error.InvalidArgument;
     if (config.stdin and mode != .stream) return error.InvalidArgument;
-    if (!policyAllows(.{ .run = argv[0] })) return error.PolicyDenied;
+    // muse 55704: ambient launch inherits the full host environment
+    // and applies guest cwd/chroot/uid/gid/groups/setsid; an executable
+    // allow-list alone is not child confinement. Same gate as direct
+    // exec and PTY (saStdPolicyAllowsRun: host interop first, so a
+    // managed token is never consumed, then the run gate).
+    if (!sa_std.saStdPolicyAllowsRun(argv[0])) return error.PolicyDenied;
     if (config.arg0) |arg0| {
         if (std.mem.indexOfScalar(u8, arg0, 0) != null) return error.InvalidArgument;
     }

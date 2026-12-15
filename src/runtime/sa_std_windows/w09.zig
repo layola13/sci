@@ -563,15 +563,19 @@ pub export fn sa_std_process_spawn_stream_command_ext_groups(argv_ptr: ?[*]const
     return sa_std_process_spawn_stream_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_process, out_stdout, out_stderr);
 }
 
-pub export fn sa_std_process_run_command_ext_chroot(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u8, _: u64, _: u32, out_handle: ?*u64) i32 {
+pub export fn sa_std_process_run_command_ext_chroot(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u8, _: u64, has_chroot: u32, out_handle: ?*u64) i32 {
+    // muse 55704: Windows has no chroot; never silently discard it.
+    if (has_chroot != 0) { if (out_handle) |p| p.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_run_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_handle);
 }
 
-pub export fn sa_std_process_spawn_command_ext_chroot(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u8, _: u64, _: u32, out_handle: ?*u64) i32 {
+pub export fn sa_std_process_spawn_command_ext_chroot(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u8, _: u64, has_chroot: u32, out_handle: ?*u64) i32 {
+    if (has_chroot != 0) { if (out_handle) |p| p.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_spawn_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_handle);
 }
 
-pub export fn sa_std_process_spawn_stream_command_ext_chroot(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u8, _: u64, _: u32, out_process: ?*u64, out_stdout: ?*u64, out_stderr: ?*u64) i32 {
+pub export fn sa_std_process_spawn_stream_command_ext_chroot(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u8, _: u64, has_chroot: u32, out_process: ?*u64, out_stdout: ?*u64, out_stderr: ?*u64) i32 {
+    if (has_chroot != 0) { if (out_process) |p| p.* = 0; if (out_stdout) |p| p.* = 0; if (out_stderr) |p| p.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_spawn_stream_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_process, out_stdout, out_stderr);
 }
 
@@ -585,7 +589,8 @@ pub export fn sa_std_process_exec_command_ext(argv_ptr: ?[*]const SaProcessArgv,
     _ = has_groups;
     _ = chroot_ptr;
     _ = chroot_len;
-    _ = has_chroot;
+    // muse 55704: Windows has no chroot; never silently discard it.
+    if (has_chroot != 0) return finish(SA_STD_ERR_UNSUPPORTED);
     var handle: u64 = 0;
     const status = sa_std_process_run_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, &handle);
     if (status != SA_STD_OK) return status;

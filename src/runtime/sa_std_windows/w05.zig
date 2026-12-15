@@ -129,6 +129,8 @@ pub export fn sa_env_get(key_ptr: ?[*]const u8, key_len: u64) u64 {
 
 pub export fn sa_env_has(key_ptr: ?[*]const u8, key_len: u64) i32 {
     const key = envKeyBytes(key_ptr, key_len) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    // muse 55704: presence is env information; per-key gate, denial=10.
+    if (!policy_bootstrap.policyAllows(.{ .env = key })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     return finish(if (envHas(key)) SA_STD_OK else SA_STD_ERR_NOT_FOUND);
 }
 
@@ -153,42 +155,90 @@ pub export fn sa_env_current_exe() u64 {
     return openOwnedByteBuffer(path) catch return 0;
 }
 
+// muse 55704: derived env reads gate the key actually used, mirroring
+// POSIX env.zig. Selection order matches w02 helpers.
+fn envNonEmptyWin(key: []const u8) bool {
+    const value = envGetOwned(key) catch return false;
+    defer std.heap.page_allocator.free(value);
+    return value.len != 0;
+}
+
+fn tempGateWin() bool {
+    for ([_][]const u8{ "TMP", "TEMP", "TMPDIR" }) |key| {
+        if (envNonEmptyWin(key)) return policy_bootstrap.policyAllows(.{ .env = key });
+    }
+    return true;
+}
+
+fn homeGateWin() bool {
+    if (envNonEmptyWin("USERPROFILE"))
+        return policy_bootstrap.policyAllows(.{ .env = "USERPROFILE" });
+    if (envNonEmptyWin("HOMEDRIVE") and envNonEmptyWin("HOMEPATH"))
+        return policy_bootstrap.policyAllows(.{ .env = "HOMEDRIVE" }) and
+            policy_bootstrap.policyAllows(.{ .env = "HOMEPATH" });
+    if (envNonEmptyWin("HOME"))
+        return policy_bootstrap.policyAllows(.{ .env = "HOME" });
+    return true;
+}
+
+fn xdgHomeGateWin(env_key: []const u8) bool {
+    if (envNonEmptyWin(env_key)) return policy_bootstrap.policyAllows(.{ .env = env_key });
+    if (envNonEmptyWin("LOCALAPPDATA"))
+        return policy_bootstrap.policyAllows(.{ .env = "LOCALAPPDATA" });
+    return homeGateWin();
+}
+
+fn xdgDirsGateWin(env_key: []const u8) bool {
+    if (envNonEmptyWin(env_key)) return policy_bootstrap.policyAllows(.{ .env = env_key });
+    if (envNonEmptyWin("PROGRAMDATA"))
+        return policy_bootstrap.policyAllows(.{ .env = "PROGRAMDATA" });
+    return homeGateWin();
+}
+
 pub export fn sa_env_temp_dir() u64 {
+    if (!tempGateWin()) return 0;
     const path = tempRootAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_home_dir() u64 {
+    if (!homeGateWin()) return 0;
     const path = homeDirAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_data_home_dir() u64 {
+    if (!xdgHomeGateWin("XDG_DATA_HOME")) return 0;
     const path = xdgHomeAlloc(std.heap.page_allocator, "XDG_DATA_HOME") catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_config_home_dir() u64 {
+    if (!xdgHomeGateWin("XDG_CONFIG_HOME")) return 0;
     const path = xdgHomeAlloc(std.heap.page_allocator, "XDG_CONFIG_HOME") catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_state_home_dir() u64 {
+    if (!xdgHomeGateWin("XDG_STATE_HOME")) return 0;
     const path = xdgHomeAlloc(std.heap.page_allocator, "XDG_STATE_HOME") catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_cache_home_dir() u64 {
+    if (!xdgHomeGateWin("XDG_CACHE_HOME")) return 0;
     const path = xdgHomeAlloc(std.heap.page_allocator, "XDG_CACHE_HOME") catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_data_dirs() u64 {
+    if (!xdgDirsGateWin("XDG_DATA_DIRS")) return 0;
     const path = xdgDirsAlloc(std.heap.page_allocator, "XDG_DATA_DIRS") catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
 
 pub export fn sa_env_xdg_config_dirs() u64 {
+    if (!xdgDirsGateWin("XDG_CONFIG_DIRS")) return 0;
     const path = xdgDirsAlloc(std.heap.page_allocator, "XDG_CONFIG_DIRS") catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }
