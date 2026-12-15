@@ -792,11 +792,15 @@ const ParentLeaf = struct {
 /// is never resolved or followed here; each operation acts on the
 /// (parent fd, leaf) pair in one syscall.
 fn parentLeaf(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) !ParentLeaf {
+    const scope = try scopeOf(ctx);
+    return parentLeafIn(a, scope.write_dirs.items, raw_path);
+}
+
+fn parentLeafIn(a: std.mem.Allocator, grants: []const Grant, raw_path: []const u8) !ParentLeaf {
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
     const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
     errdefer a.free(path);
-    const scope = try scopeOf(ctx);
-    const match = findGrant(scope.write_dirs.items, path, true) orelse return error.PolicyDenied;
+    const match = findGrant(grants, path, true) orelse return error.PolicyDenied;
     const anchor = match.grant;
     if (match.tail.len == 0 or match.tail[0] == '/') return error.PolicyDenied;
     const slash = std.mem.lastIndexOfScalar(u8, match.tail, '/');
@@ -990,4 +994,224 @@ pub fn mkfifoBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path
     const z = try a.dupeSentinel(u8, pl.leaf, 0);
     defer a.free(z);
     _ = try writeCallsafe(linux.mknodat(pl.parent, z.ptr, linux.S.IFIFO | @as(u32, @intCast(mode)), 0));
+}
+
+// ---------------------------------------------------------------------
+// Metadata-surface bound acquisition (muse 55457). Allow-list
+// metadata entries act on the pinned grant object or on a
+// (parent fd, leaf name) pair resolved beneath the grant
+// (beneath|no_magic|no_symlinks|no_xdev, retained per ruling):
+// stat/lchown use AT_SYMLINK_NOFOLLOW so a leaf link is reported /
+// owned as itself and never followed out of the grant, while the
+// follow-semantics mutations (chmod/times/chown) open the leaf
+// beneath the parent with NOFOLLOW and apply f* to the verified
+// descriptor, so a leaf link denies instead of mutating its
+// target. An exact-file grant verifies the ambient object is the
+// pinned identity before any stat result or mutation. Every
+// policy failure is PolicyDenied (denial 10 at the entry surface).
+// Windows has no equivalent yet (separate item) and JS registers
+// the residual.
+
+fn metaCallsafe(rc: usize) !usize {
+    return switch (linux.errno(rc)) {
+        .SUCCESS => rc,
+        .NOENT => error.FileNotFound,
+        .NOTDIR => error.NotDir,
+        .ACCES, .PERM => error.AccessDenied,
+        .INVAL => error.InvalidArgument,
+        .NOMEM => error.OutOfMemory,
+        .MFILE, .NFILE => error.ProcessFdQuotaExceeded,
+        else => error.PolicyDenied,
+    };
+}
+
+fn statxAt(dir: i32, name: []const u8, flags: u32, a: std.mem.Allocator) !linux.Statx {
+    const z = try a.dupeSentinel(u8, name, 0);
+    defer a.free(z);
+    var mask = linux.STATX.BASIC_STATS;
+    mask.MNT_ID = true;
+    var st: linux.Statx = undefined;
+    _ = try metaCallsafe(linux.statx(dir, z.ptr, flags, mask, &st));
+    if (!st.mask.TYPE or !st.mask.MNT_ID) return error.PolicyDenied;
+    return st;
+}
+
+fn identityOfStatx(st: linux.Statx) Identity {
+    return .{
+        .dev_major = st.dev_major,
+        .dev_minor = st.dev_minor,
+        .mount = st.mnt_id,
+        .inode = st.ino,
+        .kind = st.mode & 0o170000, // S_IFMT
+    };
+}
+
+/// lstat of the bound object: exact grant verified against its
+/// pinned identity, grant root stat'ed on its pinned fd, and
+/// descendants stat'ed by (parent fd, leaf) with NOFOLLOW, so the
+/// leaf link itself is reported but no parent component can carry
+/// the lookup out of the grant.
+pub fn metadataBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) !linux.Statx {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+    for (scope.grants.items) |g| {
+        if (g.directory or !std.mem.eql(u8, g.label, path)) continue;
+        const st = try statxAt(linux.AT.FDCWD, path, linux.AT.SYMLINK_NOFOLLOW, a);
+        if (!std.meta.eql(identityOfStatx(st), g.identity)) return error.PolicyDenied;
+        return st;
+    }
+    const match = findGrant(scope.grants.items, path, false) orelse return error.PolicyDenied;
+    if (match.tail.len == 0) {
+        const st = try statxAt(match.grant.fd, "", linux.AT.EMPTY_PATH, a);
+        if (!std.meta.eql(identityOfStatx(st), match.grant.identity)) return error.PolicyDenied;
+        return st;
+    }
+    if (!match.grant.directory or match.tail[0] == '/') return error.PolicyDenied;
+    const slash = std.mem.lastIndexOfScalar(u8, match.tail, '/');
+    const leaf = if (slash) |i| match.tail[i + 1 ..] else match.tail;
+    if (leaf.len == 0 or std.mem.eql(u8, leaf, ".")) return error.PolicyDenied;
+    const parent = if (slash) |i|
+        try metaFd(match.grant.fd, match.tail[0..i], beneath | no_magic | no_symlinks | no_xdev, a)
+    else
+        match.grant.fd;
+    defer if (slash != null) {
+        _ = linux.close(parent);
+    };
+    if (!linux.S.ISDIR((try fileInfo(parent)).mode)) return error.NotDir;
+    const st = try statxAt(parent, leaf, linux.AT.SYMLINK_NOFOLLOW, a);
+    const id = identityOfStatx(st);
+    if (id.dev_major != match.grant.identity.dev_major or id.dev_minor != match.grant.identity.dev_minor or id.mount != match.grant.identity.mount)
+        return error.PolicyDenied;
+    return st;
+}
+
+fn openatMeta(dir: i32, name: []const u8, resolve: u64, a: std.mem.Allocator) !i32 {
+    const z = try a.dupeSentinel(u8, name, 0);
+    defer a.free(z);
+    // NONBLOCK so a fifo/device cannot block the open before its
+    // type is verified; NOFOLLOW so a leaf link is never the
+    // mutation target.
+    const flags: linux.O = .{ .ACCMODE = .RDONLY, .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = true };
+    const how = How{ .flags = @as(u32, @bitCast(flags)), .resolve = resolve };
+    return @intCast(try writeCallsafe(linux.syscall4(.openat2, @bitCast(@as(isize, dir)), @intFromPtr(z.ptr), @intFromPtr(&how), @sizeOf(How))));
+}
+
+fn finishMetaFd(fd: i32, anchor: Identity) !BoundObject {
+    errdefer _ = linux.close(fd);
+    const id = try identityOfFd(fd);
+    // Only regular files and directories are metadata-mutation
+    // targets under a grant; fifos/devices/sockets deny, as on
+    // the write surface.
+    if (id.kind != 0o100000 and id.kind != 0o040000) return error.PolicyDenied;
+    if (id.dev_major != anchor.dev_major or id.dev_minor != anchor.dev_minor or id.mount != anchor.mount)
+        return error.PolicyDenied;
+    return .{ .fd = fd, .identity = id };
+}
+
+/// Descriptor for a follow-semantics metadata mutation under a
+/// write grant: exact-file grant identity-verified, grant root
+/// opened beneath its pinned fd, descendants opened by
+/// (parent fd, leaf) beneath the grant.
+pub fn openBoundMeta(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) !BoundObject {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+    for (scope.write_dirs.items) |g| {
+        if (g.directory or !std.mem.eql(u8, g.label, path)) continue;
+        const fd = try openatMeta(linux.AT.FDCWD, path, 0, a);
+        const id = identityOfFd(fd) catch |err| {
+            _ = linux.close(fd);
+            return err;
+        };
+        if (!std.meta.eql(id, g.identity)) {
+            _ = linux.close(fd);
+            return error.PolicyDenied;
+        }
+        return finishMetaFd(fd, g.identity);
+    }
+    const match = findGrant(scope.write_dirs.items, path, true) orelse return error.PolicyDenied;
+    if (match.tail.len == 0) {
+        const fd = try openatMeta(match.grant.fd, ".", beneath | no_magic | no_symlinks | no_xdev, a);
+        return finishMetaFd(fd, match.grant.identity);
+    }
+    const pl = try parentLeaf(a, ctx, raw_path);
+    defer pl.deinit(a);
+    const fd = try openatMeta(pl.parent, pl.leaf, beneath | no_magic | no_symlinks | no_xdev, a);
+    return finishMetaFd(fd, pl.anchor);
+}
+
+/// Ambient metadata descriptor verified against an expected
+/// identity, for the token-authorized path (deny/ask mode).
+pub fn openAmbientVerifiedMeta(a: std.mem.Allocator, path: []const u8, expected: Identity) !BoundObject {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const fd = try openatMeta(linux.AT.FDCWD, path, 0, a);
+    const id = identityOfFd(fd) catch |err| {
+        _ = linux.close(fd);
+        return err;
+    };
+    if (!std.meta.eql(id, expected)) {
+        _ = linux.close(fd);
+        return error.PolicyDenied;
+    }
+    return finishMetaFd(fd, expected);
+}
+
+pub fn chmodBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, mode: u32) !void {
+    const obj = try openBoundMeta(a, ctx, path);
+    defer _ = linux.close(obj.fd);
+    _ = try metaCallsafe(linux.fchmod(obj.fd, @intCast(mode)));
+}
+
+pub fn chmodAmbientVerified(a: std.mem.Allocator, path: []const u8, mode: u32, expected: Identity) !void {
+    const obj = try openAmbientVerifiedMeta(a, path, expected);
+    defer _ = linux.close(obj.fd);
+    _ = try metaCallsafe(linux.fchmod(obj.fd, @intCast(mode)));
+}
+
+pub fn utimensBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, times: *const [2]std.posix.timespec) !void {
+    const obj = try openBoundMeta(a, ctx, path);
+    defer _ = linux.close(obj.fd);
+    _ = try metaCallsafe(linux.futimens(obj.fd, @ptrCast(times)));
+}
+
+pub fn utimensAmbientVerified(a: std.mem.Allocator, path: []const u8, times: *const [2]std.posix.timespec, expected: Identity) !void {
+    const obj = try openAmbientVerifiedMeta(a, path, expected);
+    defer _ = linux.close(obj.fd);
+    _ = try metaCallsafe(linux.futimens(obj.fd, @ptrCast(times)));
+}
+
+/// chown under a write grant. Follow semantics mutate the verified
+/// descriptor; lchown on a descendant acts on the (parent fd,
+/// leaf) pair with AT_SYMLINK_NOFOLLOW in one syscall, so the leaf
+/// link itself is owned and its target is never touched.
+pub fn chownBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, uid: u32, gid: u32, nofollow: bool) !void {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    if (nofollow) {
+        const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+        defer a.free(path);
+        const scope = try scopeOf(ctx);
+        if (findGrant(scope.write_dirs.items, path, false)) |match| {
+            if (match.tail.len > 0 and match.grant.directory) {
+                const pl = try parentLeaf(a, ctx, raw_path);
+                defer pl.deinit(a);
+                const z = try a.dupeSentinel(u8, pl.leaf, 0);
+                defer a.free(z);
+                const rc = linux.syscall5(.fchownat, @as(usize, @bitCast(@as(isize, pl.parent))), @intFromPtr(z.ptr), uid, gid, linux.AT.SYMLINK_NOFOLLOW);
+                _ = try metaCallsafe(rc);
+                return;
+            }
+        }
+    }
+    const obj = try openBoundMeta(a, ctx, raw_path);
+    defer _ = linux.close(obj.fd);
+    _ = try metaCallsafe(linux.fchown(obj.fd, uid, gid));
+}
+
+pub fn chownAmbientVerified(a: std.mem.Allocator, path: []const u8, uid: u32, gid: u32, expected: Identity) !void {
+    const obj = try openAmbientVerifiedMeta(a, path, expected);
+    defer _ = linux.close(obj.fd);
+    _ = try metaCallsafe(linux.fchown(obj.fd, uid, gid));
 }

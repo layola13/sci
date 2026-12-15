@@ -198,29 +198,33 @@ pub fn rawStatFromIo(st: sio.Stat) RawStat {
     };
 }
 
+pub fn rawStatFromStatx(stx: std.os.linux.Statx) RawStat {
+    return .{
+        .ino = stx.ino,
+        .nlink = stx.nlink,
+        .size = stx.size,
+        .mode = stx.mode,
+        .uid = stx.uid,
+        .gid = stx.gid,
+        .dev_major = stx.dev_major,
+        .dev_minor = stx.dev_minor,
+        .rdev_major = stx.rdev_major,
+        .rdev_minor = stx.rdev_minor,
+        .blksize = stx.blksize,
+        .blocks = stx.blocks,
+        .atime = .{ .sec = @intCast(stx.atime.sec), .nsec = stx.atime.nsec },
+        .mtime = .{ .sec = @intCast(stx.mtime.sec), .nsec = stx.mtime.nsec },
+        .ctime = .{ .sec = @intCast(stx.ctime.sec), .nsec = stx.ctime.nsec },
+    };
+}
+
 pub fn lxStatxNoFollow(path: []const u8) !RawStat {
     if (comptime is_wasm) return error.Unsupported;
     if (comptime is_linux) {
         const z = try std.posix.toPosixPath(path);
         var stx: std.os.linux.Statx = undefined;
         _ = try lxCheck(std.os.linux.statx(std.posix.AT.FDCWD, &z, 0x100, std.os.linux.STATX.BASIC_STATS, &stx));
-        return .{
-            .ino = stx.ino,
-            .nlink = stx.nlink,
-            .size = stx.size,
-            .mode = stx.mode,
-            .uid = stx.uid,
-            .gid = stx.gid,
-            .dev_major = stx.dev_major,
-            .dev_minor = stx.dev_minor,
-            .rdev_major = stx.rdev_major,
-            .rdev_minor = stx.rdev_minor,
-            .blksize = stx.blksize,
-            .blocks = stx.blocks,
-            .atime = .{ .sec = @intCast(stx.atime.sec), .nsec = stx.atime.nsec },
-            .mtime = .{ .sec = @intCast(stx.mtime.sec), .nsec = stx.mtime.nsec },
-            .ctime = .{ .sec = @intCast(stx.ctime.sec), .nsec = stx.ctime.nsec },
-        };
+        return rawStatFromStatx(stx);
     }
     const st = try sio.cwd().inner.statFile(sio.io(), path, .{ .follow_symlinks = false });
     return rawStatFromIo(st);

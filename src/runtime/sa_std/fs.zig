@@ -11,7 +11,6 @@ const SA_STD_OK = @import("../sa_std.zig").SA_STD_OK;
 const Timespec = @import("../sa_std.zig").Timespec;
 const builtin = @import("../sa_std.zig").builtin;
 const chownId = @import("../sa_std.zig").chownId;
-const chownPath = @import("../sa_std.zig").chownPath;
 const constBytes = @import("../sa_std.zig").constBytes;
 const fail = @import("../sa_std.zig").fail;
 const fileSeekBy = @import("../sa_std.zig").fileSeekBy;
@@ -30,11 +29,8 @@ const lenAsUsize = @import("../sa_std.zig").lenAsUsize;
 const libc = @import("../sa_std.zig").libc;
 const listWriter = @import("../sa_std.zig").listWriter;
 const lxChroot = @import("../sa_std.zig").lxChroot;
-const lxFchmodat = @import("../sa_std.zig").lxFchmodat;
-const lxFutimens = @import("../sa_std.zig").lxFutimens;
 const lxLink = @import("../sa_std.zig").lxLink;
 const lxMkdirat = @import("../sa_std.zig").lxMkdirat;
-const lxStatxNoFollow = @import("../sa_std.zig").lxStatxNoFollow;
 const mapError = @import("../sa_std.zig").mapError;
 const metadataI64TimeFieldMs = @import("../sa_std.zig").metadataI64TimeFieldMs;
 const metadataI64TimeFieldNsec = @import("../sa_std.zig").metadataI64TimeFieldNsec;
@@ -532,8 +528,9 @@ pub export fn sa_fs_dir_entry_free(handle: u64) i32 {
 
 pub export fn sa_fs_metadata(path_ptr: ?[*]const u8, path_len: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
-    const stx = lxStatxNoFollow(path) catch |err| return fail(u64, mapError(err));
+    // muse 55457: metadata read is bound acquisition in allow-list
+    // mode (parent fd + leaf lstat); denial stays 10.
+    const stx = @import("std_fs.zig").metadataForPath(path) catch |err| return fail(u64, mapError(err));
     const stat = statFromRaw(stx);
     const handle = registerResource(.{ .metadata = .{ .allocator = std.heap.page_allocator, .stat = stat, .raw = stx } }) catch |err| return fail(u64, mapError(err));
     return ok(u64, handle);
@@ -688,20 +685,18 @@ pub export fn sa_fs_copy_file(from_path: ?[*]const u8, from_len: u64, to_path: ?
 
 pub export fn sa_fs_set_permissions(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    lxFchmodat(std.posix.AT.FDCWD, path, @as(std.posix.mode_t, @intCast(mode))) catch |err| return finishErr(err);
+    // muse 55457: bound parent-fd + leaf acquisition in allow-list
+    // mode; a leaf link denies instead of chmod'ing its target.
+    @import("std_fs.zig").setPermissionsForPath(path, mode) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_set_times_ms(path_ptr: ?[*]const u8, path_len: u64, accessed_ms: i64, modified_ms: i64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const atime = timespecFromUnixMs(accessed_ms) catch |err| return finishErr(err);
     const mtime = timespecFromUnixMs(modified_ms) catch |err| return finishErr(err);
-    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return finishErr(err);
-    defer file.close();
-    var times = [2]Timespec{ atime, mtime };
-    lxFutimens(file.inner.handle, &times) catch |err| return finishErr(err);
+    // muse 55457: bound acquisition in allow-list mode.
+    @import("std_fs.zig").setTimesForPath(path, atime, mtime) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
@@ -723,11 +718,19 @@ pub export fn sa_fs_symlink(target_path: ?[*]const u8, target_len: u64, link_pat
 }
 
 pub export fn sa_fs_chown(path_ptr: ?[*]const u8, path_len: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32) i32 {
-    return chownPath(path_ptr, path_len, uid, gid, has_uid, has_gid, false);
+    if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    // muse 55457: bound acquisition in allow-list mode; lchown
+    // acts on the leaf itself by (parent fd, leaf) NOFOLLOW.
+    @import("std_fs.zig").chownForPath(path, uid, gid, has_uid, has_gid, false) catch |err| return finishErr(err);
+    return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_lchown(path_ptr: ?[*]const u8, path_len: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32) i32 {
-    return chownPath(path_ptr, path_len, uid, gid, has_uid, has_gid, true);
+    if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    @import("std_fs.zig").chownForPath(path, uid, gid, has_uid, has_gid, true) catch |err| return finishErr(err);
+    return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_fchown(handle: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32) i32 {

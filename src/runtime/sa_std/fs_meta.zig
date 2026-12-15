@@ -5,7 +5,6 @@ const SA_STD_OK = @import("../sa_std.zig").SA_STD_OK;
 const fail = @import("../sa_std.zig").fail;
 const getResourceLocked = @import("../sa_std.zig").getResourceLocked;
 const listWriter = @import("../sa_std.zig").listWriter;
-const lxStatxNoFollow = @import("../sa_std.zig").lxStatxNoFollow;
 const mapError = @import("../sa_std.zig").mapError;
 const metadataI64TimeFieldMs = @import("../sa_std.zig").metadataI64TimeFieldMs;
 const metadataI64TimeFieldNsec = @import("../sa_std.zig").metadataI64TimeFieldNsec;
@@ -13,9 +12,7 @@ const metadataI64TimeFieldSec = @import("../sa_std.zig").metadataI64TimeFieldSec
 const metadataModeMatches = @import("../sa_std.zig").metadataModeMatches;
 const metadataU64Field = @import("../sa_std.zig").metadataU64Field;
 const ok = @import("../sa_std.zig").ok;
-const SA_STD_ERR_PERMISSION_DENIED = @import("../sa_std.zig").SA_STD_ERR_PERMISSION_DENIED;
 const pathBytes = @import("../sa_std.zig").pathBytes;
-const policyAllows = @import("../sa_std.zig").policyAllows;
 const registerResource = @import("../sa_std.zig").registerResource;
 const registry_mutex = @import("../sa_std.zig").registry_mutex;
 const sa_std_close = @import("../sa_std.zig").sa_std_close;
@@ -25,8 +22,8 @@ const writeMetadataJsonExt = @import("../sa_std.zig").writeMetadataJsonExt;
 
 pub export fn sa_fs_metadata_json(path_ptr: ?[*]const u8, path_len: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
-    const stx = lxStatxNoFollow(path) catch |err| return fail(u64, mapError(err));
+    // muse 55457: same bound metadata acquisition as sa_fs_metadata.
+    const stx = @import("std_fs.zig").metadataForPath(path) catch |err| return fail(u64, mapError(err));
     const stat = statFromRaw(stx);
     var out = std.array_list.Managed(u8).init(std.heap.page_allocator);
     errdefer out.deinit();

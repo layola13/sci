@@ -33,6 +33,15 @@ const sa_std_close = @import("../sa_std.zig").sa_std_close;
 const sa_std_read = @import("../sa_std.zig").sa_std_read;
 const sa_std_write = @import("../sa_std.zig").sa_std_write;
 const sio = @import("../sa_std.zig").sio;
+const RawStat = @import("../sa_std.zig").RawStat;
+const Timespec = @import("../sa_std.zig").Timespec;
+const chownAmbient = @import("../sa_std.zig").chownAmbient;
+const chownId = @import("../sa_std.zig").chownId;
+const groupId = @import("../sa_std.zig").groupId;
+const lxFchmodat = @import("../sa_std.zig").lxFchmodat;
+const lxFutimens = @import("../sa_std.zig").lxFutimens;
+const lxStatxNoFollow = @import("../sa_std.zig").lxStatxNoFollow;
+const rawStatFromStatx = @import("../sa_std.zig").rawStatFromStatx;
 
 pub export fn sa_std_fs_open_read(path_ptr: ?[*]const u8, path_len: u64, out_handle: ?*u64) i32 {
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
@@ -693,5 +702,99 @@ pub fn copyFileForPath(from: []const u8, to: []const u8) !void {
         if (linux.errno(rc) == .SUCCESS and st.mask.MODE) {
             _ = linux.fchmod(dst.inner.handle, @intCast(st.mode & 0o7777));
         }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Metadata-surface acquisition (muse 55457), mirroring the read and
+// write surfaces: allow/audit keep the ambient host grant;
+// allow-list acts through the bound layer (parent fd + leaf name /
+// pinned identity, link escape denies with PolicyDenied = 10);
+// deny/ask follow-semantics mutations can only have passed the
+// gate on an identity-bound one-time token, so the ambient
+// descriptor is verified against the identity captured before the
+// gate consumed that token. Non-open metadata reads (lstat,
+// lchown) execute ambiently after the identity-token gate, as
+// with canonicalize/read_link on the read side; the check-use
+// window is registered.
+
+fn tokenExpectedIdentity(path: []const u8) ?bound_scope.Identity {
+    const linux = comptime @import("builtin").os.tag == .linux;
+    const peek = @import("../sa_policy.zig").active_context;
+    const token_path = linux and peek != null and peek.?.policy.fs.mode != .allow and peek.?.policy.fs.mode != .audit and peek.?.policy.fs.mode != .allow_list;
+    if (!token_path) return null;
+    return bound_scope.identityForPath(std.heap.page_allocator, path) catch null;
+}
+
+pub fn metadataForPath(path: []const u8) !RawStat {
+    const ctx = try fsPathContext(path, false);
+    if (ctx.policy.fs.mode == .allow_list and comptime @import("builtin").os.tag == .linux) {
+        return rawStatFromStatx(try bound_scope.metadataBound(std.heap.page_allocator, ctx, path));
+    }
+    return lxStatxNoFollow(path);
+}
+
+pub fn setPermissionsForPath(path: []const u8, mode: u32) !void {
+    const expected = tokenExpectedIdentity(path);
+    const ctx = try fsPathContext(path, true);
+    const linux = comptime @import("builtin").os.tag == .linux;
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => try lxFchmodat(std.posix.AT.FDCWD, path, @as(std.posix.mode_t, @intCast(mode))),
+        .allow_list => {
+            if (comptime !linux) return lxFchmodat(std.posix.AT.FDCWD, path, @as(std.posix.mode_t, @intCast(mode)));
+            try bound_scope.chmodBound(std.heap.page_allocator, ctx, path, mode);
+        },
+        else => {
+            if (comptime !linux) return lxFchmodat(std.posix.AT.FDCWD, path, @as(std.posix.mode_t, @intCast(mode)));
+            const want = expected orelse return error.PolicyDenied;
+            try bound_scope.chmodAmbientVerified(std.heap.page_allocator, path, mode, want);
+        },
+    }
+}
+
+fn ambientSetTimes(path: []const u8, times: *const [2]Timespec) !void {
+    const file = try sio.cwd().openFile(path, .{ .mode = .read_only });
+    defer file.close();
+    try lxFutimens(file.inner.handle, times);
+}
+
+pub fn setTimesForPath(path: []const u8, accessed: Timespec, modified: Timespec) !void {
+    const expected = tokenExpectedIdentity(path);
+    const ctx = try fsPathContext(path, true);
+    const linux = comptime @import("builtin").os.tag == .linux;
+    var times = [2]Timespec{ accessed, modified };
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => try ambientSetTimes(path, &times),
+        .allow_list => {
+            if (comptime !linux) return ambientSetTimes(path, &times);
+            try bound_scope.utimensBound(std.heap.page_allocator, ctx, path, &times);
+        },
+        else => {
+            if (comptime !linux) return ambientSetTimes(path, &times);
+            const want = expected orelse return error.PolicyDenied;
+            try bound_scope.utimensAmbientVerified(std.heap.page_allocator, path, &times, want);
+        },
+    }
+}
+
+pub fn chownForPath(path: []const u8, uid: u32, gid: u32, has_uid: u32, has_gid: u32, nofollow: bool) !void {
+    const expected = if (nofollow) null else tokenExpectedIdentity(path);
+    const ctx = try fsPathContext(path, true);
+    const linux = comptime @import("builtin").os.tag == .linux;
+    const uid_v: u32 = @intCast(chownId(uid, has_uid));
+    const gid_v: u32 = @intCast(groupId(gid, has_gid));
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => try chownAmbient(path, uid_v, gid_v, nofollow),
+        .allow_list => {
+            if (comptime !linux) return chownAmbient(path, uid_v, gid_v, nofollow);
+            try bound_scope.chownBound(std.heap.page_allocator, ctx, path, uid_v, gid_v, nofollow);
+        },
+        else => {
+            // lchown is a non-open mutation: ambient after the
+            // identity-token gate (registered window, as above).
+            if (nofollow or comptime !linux) return chownAmbient(path, uid_v, gid_v, nofollow);
+            const want = expected orelse return error.PolicyDenied;
+            try bound_scope.chownAmbientVerified(std.heap.page_allocator, path, uid_v, gid_v, want);
+        },
     }
 }

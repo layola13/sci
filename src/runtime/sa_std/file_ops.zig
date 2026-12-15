@@ -213,32 +213,55 @@ pub fn chownId(value: u32, enabled: u32) std.c.uid_t {
     return if (enabled != 0) @as(std.c.uid_t, @intCast(value)) else ~@as(std.c.uid_t, 0);
 }
 
+/// Ambient chown/lchown with no policy gate of its own: callers
+/// (std_fs chownForPath) gate and route bound/token modes first,
+/// so a one-time token is never consumed twice.
+pub fn chownAmbient(path: []const u8, uid: u32, gid: u32, nofollow: bool) !void {
+    if (comptime is_wasm) return error.Unsupported;
+    if (comptime is_linux) {
+        const path_z = try std.posix.toPosixPath(path);
+        const flags: u32 = if (nofollow) std.os.linux.AT.SYMLINK_NOFOLLOW else 0;
+        while (true) {
+            const rc = std.os.linux.syscall5(
+                .fchownat,
+                @as(usize, @bitCast(@as(isize, std.os.linux.AT.FDCWD))),
+                @intFromPtr(&path_z),
+                uid,
+                gid,
+                flags,
+            );
+            switch (std.os.linux.errno(rc)) {
+                .SUCCESS => return,
+                .INTR => continue,
+                .NOENT => return error.FileNotFound,
+                .NOTDIR => return error.NotDir,
+                .ACCES, .PERM => return error.AccessDenied,
+                .INVAL => return error.InvalidArgument,
+                else => return error.InputOutput,
+            }
+        }
+    }
+    const path_z = try std.posix.toPosixPath(path);
+    const rc = if (nofollow)
+        libc.lchown(&path_z, @intCast(uid), @intCast(gid))
+    else
+        libc.chown(&path_z, @intCast(uid), @intCast(gid));
+    return switch (std.posix.errno(rc)) {
+        .SUCCESS => {},
+        .NOENT => error.FileNotFound,
+        .NOTDIR => error.NotDir,
+        .ACCES, .PERM => error.AccessDenied,
+        .INVAL => error.InvalidArgument,
+        else => error.InputOutput,
+    };
+}
+
 pub fn chownPath(path_ptr: ?[*]const u8, path_len: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32, nofollow: bool) i32 {
     if (comptime is_wasm) return finish(SA_STD_ERR_UNSUPPORTED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    if (comptime is_linux) {
-        const path_z = std.posix.toPosixPath(path) catch |err| return finishErr(err);
-        const flags: u32 = if (nofollow) std.os.linux.AT.SYMLINK_NOFOLLOW else 0;
-        const rc = std.os.linux.syscall5(
-            .fchownat,
-            @as(usize, @bitCast(@as(isize, std.os.linux.AT.FDCWD))),
-            @intFromPtr(&path_z),
-            chownId(uid, has_uid),
-            groupId(gid, has_gid),
-            flags,
-        );
-        switch (std.os.linux.errno(rc)) {
-            .INTR => return chownPath(path_ptr, path_len, uid, gid, has_uid, has_gid, nofollow),
-            else => return finishChownErrno(rc),
-        }
-    }
-    const path_z = std.posix.toPosixPath(path) catch |err| return finishErr(err);
-    const rc = if (nofollow)
-        libc.lchown(&path_z, chownId(uid, has_uid), groupId(gid, has_gid))
-    else
-        libc.chown(&path_z, chownId(uid, has_uid), groupId(gid, has_gid));
-    return finishErrnoAny(std.posix.errno(rc));
+    chownAmbient(path, chownId(uid, has_uid), groupId(gid, has_gid), nofollow) catch |err| return finishErr(err);
+    return finish(SA_STD_OK);
 }
 
 pub fn writeIpv6SegmentsNative(out: []u8, octets: *const [16]u8) void {
