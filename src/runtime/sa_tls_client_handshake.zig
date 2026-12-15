@@ -32,7 +32,7 @@ pub fn performHandshake(h: *TlsClientHandle, verify_name: []const u8, cfg: ?*con
             return SA_STD_OK;
         }
         if (c.verify_self_signed) {
-            if (c.ca_files.items.len != 0 or c.ca_pem.items.len != 0) return SA_STD_ERR_INVALID_ARGUMENT;
+            if (c.ca_pem.items.len != 0) return SA_STD_ERR_INVALID_ARGUMENT;
             h.client = std.crypto.tls.Client.init(&h.stream_reader.interface, &h.stream_writer.interface, .{
                 .host = .{ .explicit = verify_name },
                 .ca = .self_signed,
@@ -44,7 +44,7 @@ pub fn performHandshake(h: *TlsClientHandle, verify_name: []const u8, cfg: ?*con
             }) catch |err| return mapTlsErr(err);
             return SA_STD_OK;
         }
-        if (c.ca_files.items.len != 0 or c.ca_pem.items.len != 0) {
+        if (c.ca_pem.items.len != 0) {
             // Per-connection bundle: OS trust store + this config's anchors.
             // Built outside the singleton mutex; the handle owns it and
             // close() releases it (owns_bundle).
@@ -53,15 +53,8 @@ pub fn performHandshake(h: *TlsClientHandle, verify_name: []const u8, cfg: ?*con
                 b.deinit(gpa);
                 return mapBundleErr(err);
             };
-            const now = std.Io.Clock.real.now(sio.io());
-            for (c.ca_files.items) |path| {
-                b.addCertsFromFilePathAbsolute(gpa, sio.io(), now, path) catch |err| {
-                    b.deinit(gpa);
-                    return mapBundleErr(err);
-                };
-            }
             if (c.ca_pem.items.len != 0) {
-                addCertsFromMemory(&b, c.ca_pem.items, std.Io.Clock.real.now(sio.io()).toSeconds()) catch |err| {
+                addCertsFromMemory(gpa, &b, c.ca_pem.items, std.Io.Clock.real.now(sio.io()).toSeconds()) catch |err| {
                     b.deinit(gpa);
                     return switch (err) {
                         error.OutOfMemory => SA_STD_ERR_NO_MEMORY,

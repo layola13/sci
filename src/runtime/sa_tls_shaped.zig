@@ -268,6 +268,7 @@ pub export fn sa_std_tls_shaped_connect(host_ptr: ?[*]const u8, host_len: u64, p
             error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
             error.TlsVerify => SA_STD_ERR_TLS_VERIFY,
             error.Unsupported => SA_STD_ERR_UNSUPPORTED,
+            error.PermissionDenied => SA_STD_ERR_PERMISSION_DENIED,
             else => SA_STD_ERR_IO,
         };
     };
@@ -275,7 +276,7 @@ pub export fn sa_std_tls_shaped_connect(host_ptr: ?[*]const u8, host_len: u64, p
     return SA_STD_OK;
 }
 
-pub const ConnectError = error{ InvalidArgument, OutOfMemory, TlsVerify, Unsupported, Io };
+pub const ConnectError = error{ InvalidArgument, OutOfMemory, TlsVerify, Unsupported, Io, PermissionDenied };
 
 /// Validate a profile JSON document exactly as connect would
 /// (parse + resolve), without dialing. Returns SA_STD_OK for an
@@ -410,6 +411,7 @@ pub export fn sa_std_tls_shaped_start_tls(fd: i32, host_ptr: ?[*]const u8, host_
             error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
             error.TlsVerify => SA_STD_ERR_TLS_VERIFY,
             error.Unsupported => SA_STD_ERR_UNSUPPORTED,
+            error.PermissionDenied => SA_STD_ERR_PERMISSION_DENIED,
             else => SA_STD_ERR_IO,
         };
     };

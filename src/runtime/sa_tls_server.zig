@@ -19,8 +19,20 @@ pub const SA_STD_ERR_UNSUPPORTED: i32 = -1;
 pub const SA_STD_ERR_IO: i32 = -5;
 const SA_STD_ERR_TLS_VERIFY: i32 = -100;
 
-const policyAllows = @import("sa_std.zig").policyAllows;
 const SA_STD_ERR_PERMISSION_DENIED = @import("sa_std.zig").SA_STD_ERR_PERMISSION_DENIED;
+const scoped_file = @import("scoped_file.zig");
+
+/// Map a scoped acquisition failure onto this surface's codes:
+/// policy denial stays 10, everything else is the IO family the
+/// file APIs already returned for an unreadable cert/key/CA.
+fn scopedErr(err: anyerror) i32 {
+    return switch (err) {
+        error.PolicyDenied => SA_STD_ERR_PERMISSION_DENIED,
+        error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
+        error.InvalidArgument => SA_STD_ERR_INVALID_ARGUMENT,
+        else => SA_STD_ERR_IO,
+    };
+}
 
 // wasm32-wasi: usize is 32-bit, C ABI passes u64 lengths. Checked conversion.
 fn u64ToUsize(v: u64) ?usize {
@@ -369,26 +381,22 @@ pub export fn sa_std_tls_server_ctx_create(cert_path_ptr: ?[*]const u8, cert_pat
     const key_n = u64ToUsize(key_path_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const cert_path = if (cert_path_ptr) |p| p[0..cert_n] else return SA_STD_ERR_INVALID_ARGUMENT;
     const key_path = if (key_path_ptr) |p| p[0..key_n] else return SA_STD_ERR_INVALID_ARGUMENT;
-    var cert_z: [4096]u8 = undefined;
-    var key_z: [4096]u8 = undefined;
-    if (cert_path.len >= cert_z.len) return SA_STD_ERR_INVALID_ARGUMENT;
-    if (key_path.len >= key_z.len) return SA_STD_ERR_INVALID_ARGUMENT;
-    // Host-authority gate: reading the cert/key files needs .fs read
-    // authorization for both paths (rename precedent: both paths gated).
-    if (!policyAllows(.{ .fs = .{ .path = cert_path, .write = false } })) return SA_STD_ERR_PERMISSION_DENIED;
-    if (!policyAllows(.{ .fs = .{ .path = key_path, .write = false } })) return SA_STD_ERR_PERMISSION_DENIED;
-    @memcpy(cert_z[0..cert_path.len], cert_path);
-    cert_z[cert_path.len] = 0;
-    @memcpy(key_z[0..key_path.len], key_path);
-    key_z[key_path.len] = 0;
+    // Bound acquisition (muse 55532): both files are acquired under
+    // the fs policy here and OpenSSL reads the acquired descriptors
+    // (/proc/self/fd/N), so a grant-internal symlink cannot redirect
+    // it outside the grant. No context denies.
+    var cert_file = scoped_file.acquire(std.heap.page_allocator, cert_path) catch |err| return scopedErr(err);
+    defer cert_file.deinit();
+    var key_file = scoped_file.acquire(std.heap.page_allocator, key_path) catch |err| return scopedErr(err);
+    defer key_file.deinit();
 
     const method = api.method_new() orelse return SA_STD_ERR_UNSUPPORTED;
     const ctx = api.ctx_new(method) orelse return SA_STD_ERR_IO;
-    if (api.use_cert_file(ctx, @ptrCast(&cert_z), SSL_FILETYPE_PEM) != 1) {
+    if (api.use_cert_file(ctx, cert_file.path().ptr, SSL_FILETYPE_PEM) != 1) {
         api.ctx_free(ctx);
         return SA_STD_ERR_IO;
     }
-    if (api.use_key_file(ctx, @ptrCast(&key_z), SSL_FILETYPE_PEM) != 1) {
+    if (api.use_key_file(ctx, key_file.path().ptr, SSL_FILETYPE_PEM) != 1) {
         api.ctx_free(ctx);
         return SA_STD_ERR_IO;
     }
@@ -691,11 +699,10 @@ pub export fn sa_std_tls_server_ctx_require_client_cert(ctx_handle: u64, ca_path
         if (api.ctx_set_default_verify_paths(ctx) != 1) return SA_STD_ERR_IO;
     } else {
         const path = if (ca_path_ptr) |p| p[0..n] else return SA_STD_ERR_INVALID_ARGUMENT;
-        var path_buf: [4096]u8 = undefined;
-        if (path.len >= path_buf.len) return SA_STD_ERR_INVALID_ARGUMENT;
-        @memcpy(path_buf[0..path.len], path);
-        path_buf[path.len] = 0;
-        if (api.ctx_load_verify_locations(ctx, @ptrCast(&path_buf), null) != 1) return SA_STD_ERR_IO;
+        // Bound acquisition (muse 55532), as ctx_create.
+        var ca_file = scoped_file.acquire(std.heap.page_allocator, path) catch |err| return scopedErr(err);
+        defer ca_file.deinit();
+        if (api.ctx_load_verify_locations(ctx, ca_file.path().ptr, null) != 1) return SA_STD_ERR_IO;
     }
     api.ctx_set_verify(ctx, SSL_VERIFY_PEER_MODE | SSL_VERIFY_FAIL_IF_NO_PEER_CERT | SSL_VERIFY_CLIENT_ONCE, null);
     if (!ctxOptionsSetRequireClientCert(ctx_handle)) return SA_STD_ERR_NO_MEMORY;

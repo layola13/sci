@@ -271,14 +271,19 @@ pub const HttpClient = struct {
     fn configureHttpsTrust(self: *HttpClient, cfg: HttpClientConfig) !void {
         if (std.http.Client.disable_tls or cfg.use_tls == 0) return;
         if (cfg.ca_bundle_path) |bundle_path| {
-            const abs_path = try sio.cwd().realpathAlloc(self.allocator, bundle_path);
-            defer self.allocator.free(abs_path);
+            // Bound acquisition (muse 55532): collect the bundle
+            // bytes under the fs policy and load from memory. A
+            // policy denial surfaces as this family's io_error (6)
+            // through statusFromOperationError, its existing
+            // net-gate precedent; no context denies.
+            const pem = try @import("../scoped_file.zig").readBytes(self.allocator, bundle_path);
+            defer self.allocator.free(pem);
             const now = std.Io.Clock.real.now(sio.io());
-            try self.client.ca_bundle.addCertsFromFilePathAbsolute(
+            try @import("../sa_tls_client_config.zig").addCertsFromMemory(
                 self.allocator,
-                sio.io(),
-                now,
-                abs_path,
+                &self.client.ca_bundle,
+                pem,
+                now.toSeconds(),
             );
             // NOTE(Zig 0.17): std.http.Client.fetch() rescans the OS trust
             // store and SWAPS OUT our bundle when client.now == null. Pin now

@@ -267,11 +267,23 @@ pub export fn sa_std_tls_client_add_ca_file(path_ptr: ?[*]const u8, path_len: u6
     // addCertsFromFilePathAbsolute asserts an absolute path; reject early with
     // a contract error instead of tripping the assert.
     if (!std.fs.path.isAbsolute(path)) return SA_STD_ERR_INVALID_ARGUMENT;
+    // Bound acquisition (muse 55532): the CA bytes are collected
+    // under the fs policy and fed to the bundle from memory; the
+    // bundle loader never opens the guest pathname itself.
+    const pem = @import("scoped_file.zig").readBytes(std.heap.page_allocator, path) catch |err| {
+        return switch (err) {
+            error.PolicyDenied => SA_STD_ERR_PERMISSION_DENIED,
+            error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
+            error.InvalidArgument => SA_STD_ERR_INVALID_ARGUMENT,
+            else => SA_STD_ERR_IO,
+        };
+    };
+    defer std.heap.page_allocator.free(pem);
     bundle_mutex.lockUncancelable(sio.io());
     defer bundle_mutex.unlock(sio.io());
     const b = ensureBundleLocked() catch |err| return mapBundleErr(err);
     const now = std.Io.Clock.real.now(sio.io());
-    b.addCertsFromFilePathAbsolute(std.heap.page_allocator, sio.io(), now, path) catch |err| {
+    addCertsFromMemory(std.heap.page_allocator, b, pem, now.toSeconds()) catch |err| {
         return switch (err) {
             error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
             else => SA_STD_ERR_IO,
@@ -613,6 +625,12 @@ test "misaligned handle (e.g. 10) returns INVALID_ARGUMENT instead of panicking"
 }
 
 test "add_ca_file rejects bad paths" {
+    // Bound acquisition (muse 55532) gates this entry: run under an
+    // authorized context so the argument/IO contract is what is
+    // being measured, not the no-context denial.
+    var test_pol = try @import("test_policy.zig").TestPolicy.installAllowNetFs();
+    test_pol.install();
+    defer test_pol.deinit();
     try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_add_ca_file(null, 0));
     const empty = "";
     try testing.expectEqual(@as(i32, SA_STD_ERR_INVALID_ARGUMENT), sa_std_tls_client_add_ca_file(empty.ptr, 0));

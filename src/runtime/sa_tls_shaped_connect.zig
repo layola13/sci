@@ -21,6 +21,15 @@ const sio = @import("sa_tls_shaped.zig").sio;
 const toZ = @import("sa_tls_shaped.zig").toZ;
 const versionConst = @import("sa_tls_shaped.zig").versionConst;
 
+fn scopedConnectErr(err: anyerror) ConnectError {
+    return switch (err) {
+        error.PolicyDenied => ConnectError.PermissionDenied,
+        error.OutOfMemory => ConnectError.OutOfMemory,
+        error.InvalidArgument => ConnectError.InvalidArgument,
+        else => ConnectError.Io,
+    };
+}
+
 pub fn loadCaPemIntoStore(api: *SslApi, ctx: *SslCtx, pem: []const u8) bool {
     const store = api.ctx_get_cert_store(ctx) orelse return false;
     const bio = api.bio_new_mem_buf(pem.ptr, @intCast(@min(pem.len, @as(usize, @intCast(std.math.maxInt(c_int)))))) orelse return false;
@@ -72,12 +81,17 @@ pub fn doConnectOnStream(api: *SslApi, stream: std.Io.net.Stream, host_slice: []
     // Client certificate presentation (mutual TLS): both files or neither
     // (validated in effectiveFromProfile).
     if (eff.cert_file) |cf| {
-        const cz = toZ(alloc, cf) orelse return ConnectError.OutOfMemory;
-        defer alloc.free(cz);
-        if (api.ctx_use_cert_chain_file(ctx, cz.ptr) != 1) return ConnectError.Io;
-        const kz = toZ(alloc, eff.key_file.?) orelse return ConnectError.OutOfMemory;
-        defer alloc.free(kz);
-        if (api.ctx_use_key_file(ctx, kz.ptr, SSL_FILETYPE_PEM) != 1) return ConnectError.Io;
+        // Bound acquisition (muse 55532): OpenSSL reads the acquired
+        // descriptors (/proc/self/fd/N), never the profile pathnames.
+        // Acquisition stays after the dial (doConnect) so a denial
+        // still closes a connected stream, as the file-load failure
+        // did before.
+        var cert_file = @import("scoped_file.zig").acquire(alloc, cf) catch |err| return scopedConnectErr(err);
+        defer cert_file.deinit();
+        if (api.ctx_use_cert_chain_file(ctx, cert_file.path().ptr) != 1) return ConnectError.Io;
+        var key_file = @import("scoped_file.zig").acquire(alloc, eff.key_file.?) catch |err| return scopedConnectErr(err);
+        defer key_file.deinit();
+        if (api.ctx_use_key_file(ctx, key_file.path().ptr, SSL_FILETYPE_PEM) != 1) return ConnectError.Io;
         if (api.ctx_check_private_key(ctx) != 1) return ConnectError.Io;
     }
     if (eff.min_version) |v| {
@@ -97,9 +111,9 @@ pub fn doConnectOnStream(api: *SslApi, stream: std.Io.net.Stream, host_slice: []
         if (!loadCaPemIntoStore(api, ctx, v)) return ConnectError.InvalidArgument;
         api.ctx_set_verify(ctx, SSL_VERIFY_PEER, null);
     } else if (eff.ca_file) |v| {
-        const z = toZ(alloc, v) orelse return ConnectError.OutOfMemory;
-        defer alloc.free(z);
-        if (api.ctx_load_verify_locations(ctx, z.ptr, null) != 1) return ConnectError.Io;
+        var ca_file = @import("scoped_file.zig").acquire(alloc, v) catch |err| return scopedConnectErr(err);
+        defer ca_file.deinit();
+        if (api.ctx_load_verify_locations(ctx, ca_file.path().ptr, null) != 1) return ConnectError.Io;
         api.ctx_set_verify(ctx, SSL_VERIFY_PEER, null);
     } else {
         if (api.ctx_set_default_verify_paths(ctx) != 1) return ConnectError.Io;

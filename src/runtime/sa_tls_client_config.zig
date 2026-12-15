@@ -1,5 +1,7 @@
 const std = @import("std");
 const SA_STD_ERR_INVALID_ARGUMENT = @import("sa_tls_client.zig").SA_STD_ERR_INVALID_ARGUMENT;
+const SA_STD_ERR_IO = @import("sa_tls_client.zig").SA_STD_ERR_IO;
+const SA_STD_ERR_PERMISSION_DENIED = @import("sa_std.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_NO_MEMORY = @import("sa_tls_client.zig").SA_STD_ERR_NO_MEMORY;
 const SA_STD_OK = @import("sa_tls_client.zig").SA_STD_OK;
 const sio = @import("sa_tls_client.zig").sio;
@@ -7,7 +9,9 @@ const u64ToUsize = @import("sa_tls_client.zig").u64ToUsize;
 
 pub const TlsClientConfig = struct {
     server_name: ?[]u8 = null,
-    ca_files: std.ArrayListUnmanaged([]u8) = .empty,
+    /// CA anchors as PEM bytes. add_ca_file collects the bytes at
+    /// add time under the fs policy (muse 55532 bound acquisition);
+    /// no pathname is stored for a later ambient open at handshake.
     ca_pem: std.ArrayListUnmanaged(u8) = .empty,
     insecure_no_verification: bool = false,
     verify_self_signed: bool = false,
@@ -31,8 +35,6 @@ pub export fn sa_std_tls_client_config_new(out_config: ?*u64) i32 {
 pub export fn sa_std_tls_client_config_free(config: u64) i32 {
     const cfg = configFromU64(config) orelse return SA_STD_OK;
     if (cfg.server_name) |n| std.heap.page_allocator.free(n);
-    for (cfg.ca_files.items) |p| std.heap.page_allocator.free(p);
-    cfg.ca_files.deinit(std.heap.page_allocator);
     cfg.ca_pem.deinit(std.heap.page_allocator);
     std.heap.page_allocator.destroy(cfg);
     return SA_STD_OK;
@@ -61,16 +63,25 @@ pub export fn sa_std_tls_client_config_add_ca_file(config: u64, path_ptr: ?[*]co
     // Same early contract check as the process-wide add_ca_file: the
     // underlying bundle API asserts on relative paths.
     if (!std.fs.path.isAbsolute(path)) return SA_STD_ERR_INVALID_ARGUMENT;
-    const owned = std.heap.page_allocator.dupe(u8, path) catch return SA_STD_ERR_NO_MEMORY;
-    cfg.ca_files.append(std.heap.page_allocator, owned) catch {
-        std.heap.page_allocator.free(owned);
-        return SA_STD_ERR_NO_MEMORY;
+    // Bound acquisition at add time (muse 55532): collect the PEM
+    // bytes under the fs policy now. A missing/unreadable file
+    // therefore fails here (IO) instead of at handshake, and a
+    // policy denial is 10; the handshake only ever sees bytes.
+    const pem = @import("scoped_file.zig").readBytes(std.heap.page_allocator, path) catch |err| {
+        return switch (err) {
+            error.PolicyDenied => SA_STD_ERR_PERMISSION_DENIED,
+            error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
+            error.InvalidArgument => SA_STD_ERR_INVALID_ARGUMENT,
+            else => SA_STD_ERR_IO,
+        };
     };
+    defer std.heap.page_allocator.free(pem);
+    cfg.ca_pem.appendSlice(std.heap.page_allocator, pem) catch return SA_STD_ERR_NO_MEMORY;
+    cfg.ca_pem.append(std.heap.page_allocator, '\n') catch return SA_STD_ERR_NO_MEMORY;
     return SA_STD_OK;
 }
 
-pub fn addCertsFromMemory(bundle: *std.crypto.Certificate.Bundle, pem: []const u8, now_sec: i64) !void {
-    const gpa = std.heap.page_allocator;
+pub fn addCertsFromMemory(gpa: std.mem.Allocator, bundle: *std.crypto.Certificate.Bundle, pem: []const u8, now_sec: i64) !void {
     const decoder = std.base64.standard.decoderWithIgnore(" \t\r\n");
     const begin_marker = "-----BEGIN CERTIFICATE-----";
     const end_marker = "-----END CERTIFICATE-----";
@@ -102,7 +113,7 @@ pub export fn sa_std_tls_client_config_add_ca_memory(config: u64, pem_ptr: ?[*]c
     // loudly, instead of being silently dropped at connect time.
     var scratch: std.crypto.Certificate.Bundle = .empty;
     defer scratch.deinit(std.heap.page_allocator);
-    addCertsFromMemory(&scratch, pem, std.Io.Clock.real.now(sio.io()).toSeconds()) catch |err| {
+    addCertsFromMemory(std.heap.page_allocator, &scratch, pem, std.Io.Clock.real.now(sio.io()).toSeconds()) catch |err| {
         return switch (err) {
             error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
             else => SA_STD_ERR_INVALID_ARGUMENT,

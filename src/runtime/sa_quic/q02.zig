@@ -63,6 +63,19 @@ const SA_STD_ERR_IO = @import("q01.zig").SA_STD_ERR_IO;
 const SA_STD_ERR_NO_MEMORY = @import("q01.zig").SA_STD_ERR_NO_MEMORY;
 const SA_STD_ERR_UNSUPPORTED = @import("q01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("q01.zig").SA_STD_OK;
+/// Policy denial (muse 55532): QUIC cert/key/CA previously had no
+/// fs gate; bound acquisition introduces the same +10 as TLS.
+const SA_STD_ERR_PERMISSION_DENIED: i32 = 10;
+const scoped_file = @import("../scoped_file.zig");
+
+fn scopedErr(err: anyerror) i32 {
+    return switch (err) {
+        error.PolicyDenied => SA_STD_ERR_PERMISSION_DENIED,
+        error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
+        error.InvalidArgument => SA_STD_ERR_INVALID_ARGUMENT,
+        else => SA_STD_ERR_IO,
+    };
+}
 const SockAddrIn = @import("q01.zig").SockAddrIn;
 const SockStorage = @import("q01.zig").SockStorage;
 const cbGetNewConnectionId = @import("q01.zig").cbGetNewConnectionId;
@@ -524,7 +537,18 @@ pub export fn sa_std_quic_client_connect(endpoint: u64, host_ptr: ?[*]const u8, 
     socketLocalAddr(fd, &qc.local, &qc.local_len) catch return SA_STD_ERR_IO;
     qc.conn_ref = .{ .get_conn = &cryptoGetConn, .user_data = qc };
 
-    gnuClientSession(ga, ng, qc, sni, if (ca_file.len == 0) null else ca_file, alpn_eff) catch return SA_STD_ERR_IO;
+    // Bound acquisition (muse 55532): GnuTLS reads the acquired
+    // descriptor (/proc/self/fd/N), never the guest pathname.
+    var ca_scoped: ?scoped_file.ScopedFile = null;
+    defer if (ca_scoped) |*f| f.deinit();
+    if (ca_file.len != 0) {
+        ca_scoped = scoped_file.acquire(std.heap.page_allocator, ca_file) catch |err| {
+            lxClose(fd);
+            std.heap.page_allocator.destroy(qc);
+            return scopedErr(err);
+        };
+    }
+    gnuClientSession(ga, ng, qc, sni, if (ca_scoped) |*f| f.path() else null, alpn_eff) catch return SA_STD_ERR_IO;
 
     var dcid: NgCid = .{ .datalen = 8, .data = @splat(0) };
     sio.io().random(dcid.data[0..8]);
@@ -555,21 +579,25 @@ pub export fn sa_std_quic_client_connect(endpoint: u64, host_ptr: ?[*]const u8, 
 pub export fn sa_std_quic_server_listen(endpoint: u64, port: u32, cert_ptr: ?[*]const u8, cert_len: u64, key_ptr: ?[*]const u8, key_len: u64) i32 {
     const ep = endpointFrom(endpoint) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     if (ep.listener != null) return SA_STD_ERR_INVALID_ARGUMENT;
-    if (port == 0 or port > 65535) return SA_STD_ERR_INVALID_ARGUMENT;
     const ga = loadGnuApi() orelse return SA_STD_ERR_UNSUPPORTED;
     if (loadNgApi() == null) return SA_STD_ERR_UNSUPPORTED;
     const cert = strArg(cert_ptr, cert_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const key = strArg(key_ptr, key_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     if (cert.len == 0 or key.len == 0) return SA_STD_ERR_INVALID_ARGUMENT;
+    // Bound acquisition (muse 55532) before the remaining argument
+    // validation, so a policy denial is reported as 10 rather than
+    // being masked by an unrelated invalid argument. GnuTLS reads
+    // the acquired descriptors (/proc/self/fd/N).
+    var cert_file = scoped_file.acquire(std.heap.page_allocator, cert) catch |err| return scopedErr(err);
+    defer cert_file.deinit();
+    var key_file = scoped_file.acquire(std.heap.page_allocator, key) catch |err| return scopedErr(err);
+    defer key_file.deinit();
+    if (port == 0 or port > 65535) return SA_STD_ERR_INVALID_ARGUMENT;
 
     var cred: ?*GnuCred = null;
     if (ga.cert_allocate(&cred) != 0) return SA_STD_ERR_IO;
     errdefer ga.cert_free(cred);
-    const cert_z = toZ(std.heap.page_allocator, cert) orelse return SA_STD_ERR_NO_MEMORY;
-    defer std.heap.page_allocator.free(cert_z);
-    const key_z = toZ(std.heap.page_allocator, key) orelse return SA_STD_ERR_NO_MEMORY;
-    defer std.heap.page_allocator.free(key_z);
-    if (ga.cert_key_file(cred, cert_z.ptr, key_z.ptr, GNUTLS_X509_FMT_PEM) < 0) return SA_STD_ERR_IO;
+    if (ga.cert_key_file(cred, cert_file.path().ptr, key_file.path().ptr, GNUTLS_X509_FMT_PEM) < 0) return SA_STD_ERR_IO;
 
     const fd = udpSocket() catch return SA_STD_ERR_IO;
     errdefer lxClose(fd);

@@ -33,6 +33,20 @@ const SA_STD_ERR_INVALID_ARGUMENT: i32 = -22;
 const SA_STD_ERR_UNSUPPORTED: i32 = -1;
 const SA_STD_ERR_IO: i32 = -5;
 const SA_STD_ERR_NO_MEMORY: i32 = -12;
+/// Policy denial (muse 55532): this surface previously had no fs
+/// gate at all; bound acquisition introduces the same +10 the
+/// TLS-server surface already returned.
+const SA_STD_ERR_PERMISSION_DENIED: i32 = 10;
+const scoped_file = @import("scoped_file.zig");
+
+fn scopedErr(err: anyerror) i32 {
+    return switch (err) {
+        error.PolicyDenied => SA_STD_ERR_PERMISSION_DENIED,
+        error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
+        error.InvalidArgument => SA_STD_ERR_INVALID_ARGUMENT,
+        else => SA_STD_ERR_IO,
+    };
+}
 
 // wasm32-wasi: usize is 32-bit, C ABI passes u64 lengths. Checked conversion
 // returns INVALID_ARGUMENT instead of silent truncation or wasm trap.
@@ -215,21 +229,20 @@ pub export fn sa_std_dtls_server_ctx_create(cert_path_ptr: ?[*]const u8, cert_pa
     const key_n = u64ToUsize(key_path_len) orelse return SA_STD_ERR_INVALID_ARGUMENT;
     const cert_path = if (cert_path_ptr) |p| p[0..cert_n] else return SA_STD_ERR_INVALID_ARGUMENT;
     const key_path = if (key_path_ptr) |p| p[0..key_n] else return SA_STD_ERR_INVALID_ARGUMENT;
-    var cert_z: [4096]u8 = undefined;
-    var key_z: [4096]u8 = undefined;
-    if (cert_path.len >= cert_z.len or key_path.len >= key_z.len) return SA_STD_ERR_INVALID_ARGUMENT;
-    @memcpy(cert_z[0..cert_path.len], cert_path);
-    cert_z[cert_path.len] = 0;
-    @memcpy(key_z[0..key_path.len], key_path);
-    key_z[key_path.len] = 0;
+    // Bound acquisition (muse 55532): OpenSSL reads the acquired
+    // descriptors (/proc/self/fd/N), never the guest pathname.
+    var cert_file = scoped_file.acquire(std.heap.page_allocator, cert_path) catch |err| return scopedErr(err);
+    defer cert_file.deinit();
+    var key_file = scoped_file.acquire(std.heap.page_allocator, key_path) catch |err| return scopedErr(err);
+    defer key_file.deinit();
 
     const method = api.method_new() orelse return SA_STD_ERR_UNSUPPORTED;
     const ctx = api.ctx_new(method) orelse return SA_STD_ERR_IO;
-    if (api.use_cert_file(ctx, @ptrCast(&cert_z), SSL_FILETYPE_PEM) != 1) {
+    if (api.use_cert_file(ctx, cert_file.path().ptr, SSL_FILETYPE_PEM) != 1) {
         api.ctx_free(ctx);
         return SA_STD_ERR_IO;
     }
-    if (api.use_key_file(ctx, @ptrCast(&key_z), SSL_FILETYPE_PEM) != 1) {
+    if (api.use_key_file(ctx, key_file.path().ptr, SSL_FILETYPE_PEM) != 1) {
         api.ctx_free(ctx);
         return SA_STD_ERR_IO;
     }
