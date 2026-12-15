@@ -12,6 +12,8 @@ const LabelSnapshot = @import("reg_state_change.zig").LabelSnapshot;
 const SaxValidationContext = @import("reg_state_change.zig").SaxValidationContext;
 const VerifierBufferPool = @import("clear_borrow_ctx.zig").VerifierBufferPool;
 
+pub const TakenField = struct { reg: u32, offset: u64 };
+
 pub const VerifyBodyCtx = struct {
     // Only the currently verified region, never a whole-body approval.
     local_owners: @import("ownership_ledger.zig").Ledger,
@@ -35,6 +37,13 @@ pub const VerifyBodyCtx = struct {
     current_scope: ?FunctionRegScope,
     interior: InteriorContext,
     atomic_history: std.AutoHashMap(u64, u8),
+    /// Stage2 F3: fields of the current register value from which an
+    /// owning value was already extracted (`take`, or an owning-typed
+    /// `load`) on this straight-line segment. Entries are cleared when
+    /// the field is rewritten, when the source register is rebound,
+    /// and at labels/function starts (the label-merge remainder is
+    /// registered in docs/oc-stage2-fix-result-20261216.md).
+    taken_fields: std.AutoHashMap(TakenField, void),
     labels: std.AutoHashMap(u32, LabelSnapshot),
     defined_labels: std.AutoHashMap(u32, void),
     /// MEM-EXT: labels that are the target of a backwards branch. Their

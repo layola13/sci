@@ -31,6 +31,29 @@ const staticByteOffset = @import("snapshot_merge_state_in_scope.zig").staticByte
 const trapReport = @import("snapshot_merge_state_in_scope.zig").trapReport;
 const writeCheck = @import("collect_metadata.zig").writeCheck;
 const VerifyBodyCtx = @import("verify_body_ctx.zig").VerifyBodyCtx;
+const TakenField = @import("verify_body_ctx.zig").TakenField;
+
+/// Stage2 F3: drop every taken-field record for one register value.
+pub fn clearTakenReg(vb: *VerifyBodyCtx, reg: u32) void {
+    // Restart after each removal: mutating a hash map mid-iteration is
+    // unsafe, and taken sets are tiny straight-line records.
+    var again = true;
+    while (again) {
+        again = false;
+        var it = vb.taken_fields.keyIterator();
+        while (it.next()) |key| {
+            if (key.reg == reg) {
+                _ = vb.taken_fields.remove(key.*);
+                again = true;
+                break;
+            }
+        }
+    }
+}
+
+fn clearTakenField(vb: *VerifyBodyCtx, reg: u32, offset: u64) void {
+    _ = vb.taken_fields.remove(.{ .reg = reg, .offset = offset });
+}
 
 pub fn armAlloc(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifier.ClassifiedLine) !?VerifyBodyResult {
     if (assignValue(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags, allocDefaultMask(vb.default_immutable), &vb.interior)) |tr| return tr;
@@ -69,6 +92,25 @@ pub fn armLoad(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifie
     const load_is_borrowed_ptr =
         loaded_ty == .ptr and
         ((source_mask & (maskOf(.borrow_view) | maskOf(.ffi_borrow))) != 0);
+    // Stage2 F3 (double-take): extracting an owning value from a field
+    // claims that field's ownership. A second owning extraction from
+    // the same field of the same register value would create a second
+    // owner for one value (double free on release). Scalar fields are
+    // plain copies and stay exempt.
+    if (!sig.isScalarPrimType(loaded_ty)) {
+        if (staticByteOffset(item.operands[2])) |taken_offset| {
+            const field = TakenField{ .reg = item.operands[1].reg, .offset = taken_offset };
+            if (vb.taken_fields.contains(field)) {
+                return trapReport(.use_after_move, item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[1], null, source_mask, "owned field value already taken from this container", "take each owned field once, or store a new value before taking again");
+            }
+            vb.taken_fields.put(field, {}) catch {
+                return trapReport(.arena_oom, item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[1], null, null, "unable to record field extraction", null);
+            };
+        }
+    }
+    if (item.operands[0] == .reg and item.operands[0].reg != item.operands[1].reg) {
+        clearTakenReg(vb, item.operands[0].reg);
+    }
     const new_mask = maskOf(.active) | if (load_is_borrowed_ptr) maskOf(.interior_ptr) else 0;
     if (assignValue(item, vb.current_function_text, vb.current_is_ffi_wrapper, classified.parts[0], item.operands[0].reg, vb.state, vb.flags, new_mask, &vb.interior)) |tr| return tr;
     // VERIFIER-BFULL (suggestion 3): a load's scalar status follows the
@@ -122,6 +164,12 @@ pub fn armStore(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classifi
             vb.checked_store = @import("text_effects.zig").CheckedStore.capture(&vb.local_owners, &item, value_id, vb.flags);
         }
     }
+    // Stage2 F3: rewriting this field makes a later take fresh again.
+    if (item.operands[0] == .reg) {
+        if (staticByteOffset(item.operands[1])) |written_offset| {
+            clearTakenField(vb, item.operands[0].reg, written_offset);
+        }
+    }
     return null;
 }
 
@@ -167,6 +215,8 @@ pub fn armMemcpy(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
             vb.state[origin_idx] = maskOf(.locked_mut);
         }
     }
+    // Stage2 F3: a bulk copy rewrites the destination range.
+    clearTakenReg(vb, item.operands[0].reg);
     return null;
 }
 
@@ -193,6 +243,8 @@ pub fn armMemset(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
             }
         }
     }
+    // Stage2 F3: a bulk fill rewrites the destination range.
+    clearTakenReg(vb, item.operands[0].reg);
     return null;
 }
 
@@ -229,6 +281,11 @@ pub fn armAtomicStore(vb: *VerifyBodyCtx, item: inst.Instruction, classified: cl
             if (resolveScopedRegId(&scope, &vb.metadata.symbols, item.operands[2].text)) |value_id| {
                 if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, item.operands[2].text, value_id, vb.state, vb.flags)) |tr| return tr;
             }
+        }
+    }
+    if (item.operands[0] == .reg) {
+        if (staticByteOffset(item.operands[1])) |written_offset| {
+            clearTakenField(vb, item.operands[0].reg, written_offset);
         }
     }
     return null;
@@ -419,5 +476,8 @@ pub fn armTransfer(vb: *VerifyBodyCtx, item: inst.Instruction, classified: class
     // ownership transfer"); pairing belongs to the SLA/codegen
     // layer, which owns the DropPlan and can see the drops.
     vb.state[ci] |= maskOf(.owns_children);
+    // Stage2 F3: ownership moved back into the container; a later
+    // extraction from it is a fresh claim.
+    clearTakenReg(vb, item.operands[0].reg);
     return null;
 }

@@ -219,3 +219,89 @@ test "text dispatch: ordinary block reads and writes reach checked executable st
         try std.testing.expectEqual(expected.len, count);
     }
 }
+
+// Stage2 F3 (double-take): `take` is a move-out of a container field,
+// and an owning-typed `load` claims the same ownership. Taking the
+// same owning field twice creates two owners for one value; releasing
+// both would free it twice. The second extraction must trap, while a
+// rewritten field, exclusive arms, and scalar fields stay legal.
+test "stage2 F3: double take of one owning field is rejected" {
+    const std = @import("std");
+    const a = std.testing.allocator;
+    const trap = @import("common/trap.zig").Trap;
+    const verify_input = @import("verifier/free_annotated_slice.zig").verifyInput;
+    const Case = struct { source: []const u8, want_trap: bool };
+    for ([_]Case{
+        .{ .source =
+            \\@export f(weight: u64) -> u64:
+            \\    parcel = alloc 16
+            \\    v1 = take parcel+0 as blob_handle
+            \\    v2 = take parcel+0 as blob_handle
+            \\    !v1
+            \\    !v2
+            \\    !parcel
+            \\    return weight
+        , .want_trap = true },
+        .{ .source =
+            \\@export f(weight: u64) -> u64:
+            \\    parcel = alloc 16
+            \\    v1 = load parcel+0 as blob_handle
+            \\    v2 = load parcel+0 as blob_handle
+            \\    !v1
+            \\    !v2
+            \\    !parcel
+            \\    return weight
+        , .want_trap = true },
+        .{ .source =
+            \\@export f(weight: u64) -> u64:
+            \\    parcel = alloc 16
+            \\    v1 = take parcel+0 as blob_handle
+            \\    store parcel+0, v1 as blob_handle
+            \\    transfer parcel, v1
+            \\    v2 = take parcel+0 as blob_handle
+            \\    !v2
+            \\    !parcel
+            \\    return weight
+        , .want_trap = false },
+        .{ .source =
+            \\@export f(priority: u8, weight: u64) -> u64:
+            \\    parcel = alloc 16
+            \\    br priority -> L_A, L_B
+            \\L_A:
+            \\    v1 = take parcel+0 as blob_handle
+            \\    !v1
+            \\    !parcel
+            \\    return weight
+            \\L_B:
+            \\    v2 = take parcel+0 as blob_handle
+            \\    !v2
+            \\    !parcel
+            \\    return weight
+        , .want_trap = false },
+        .{ .source =
+            \\@export f(weight: u64) -> u64:
+            \\    parcel = alloc 16
+            \\    x = take parcel+0 as i64
+            \\    y = take parcel+0 as i64
+            \\    !x
+            \\    !y
+            \\    !parcel
+            \\    return weight
+        , .want_trap = false },
+    }) |case| {
+        var flat = try @import("flattener.zig").flatten(a, case.source);
+        defer flat.deinit(a);
+        const result = try verify_input(a, flat.instructions, flat.const_decls, .{ .jobs = 1 }, true);
+        switch (result) {
+            .ok => |ok| {
+                var owned = ok;
+                defer owned.deinit(a);
+                try std.testing.expect(!case.want_trap);
+            },
+            .trap => |report| {
+                try std.testing.expect(case.want_trap);
+                try std.testing.expectEqual(trap.use_after_move, report.trap);
+            },
+        }
+    }
+}

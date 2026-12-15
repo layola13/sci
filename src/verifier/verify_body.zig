@@ -116,6 +116,7 @@ pub fn verifyBody(
             .alloc_size_known = &.{},
         },
         .atomic_history = std.AutoHashMap(u64, u8).init(allocator),
+        .taken_fields = std.AutoHashMap(@import("verify_body_ctx.zig").TakenField, void).init(allocator),
         .labels = std.AutoHashMap(u32, LabelSnapshot).init(allocator),
         .defined_labels = std.AutoHashMap(u32, void).init(allocator),
         .backedge_labels = std.AutoHashMap(u32, void).init(allocator),
@@ -163,6 +164,7 @@ pub fn verifyBody(
     }
     defer vb.defined_labels.deinit();
     defer vb.backedge_labels.deinit();
+    defer vb.taken_fields.deinit();
     var completed = false;
     defer {
         if (!completed) {
@@ -825,6 +827,7 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, joins: *forward.Blocks, raw_item: inst.Ins
         }
 
         vb.atomic_history.clearRetainingCapacity();
+        vb.taken_fields.clearRetainingCapacity();
         vb.defined_labels.clearRetainingCapacity();
         // Do NOT clear backedge_labels here: 53b pre-scans it for the whole
         // module above. Label ids are module-wide interned, so entries for
@@ -867,6 +870,7 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, joins: *forward.Blocks, raw_item: inst.Ins
 
     if (label) {
         vb.last_seen_label = item.operands[1].label;
+        vb.taken_fields.clearRetainingCapacity();
         vb.local_owners.restartProjection();
         if (vb.defined_labels.contains(item.operands[1].label)) {
             return trapReport(.duplicate_label, item, vb.current_function_text, vb.current_is_ffi_wrapper, null, null, null, "label is already defined", "rename the label or merge the blocks");
@@ -1005,6 +1009,14 @@ fn verifyBodyStep(vb: *VerifyBodyCtx, joins: *forward.Blocks, raw_item: inst.Ins
         try schedule.ReadTrail.begin(vb, gate.plan, &vb.instructions[inst_idx])
     else
         null;
+
+    // Stage2 F3: a fresh value in a destination register does not inherit
+    // fields already taken from that register's previous value. load/take
+    // clear their own destination inside armLoad, after the source check.
+    if (item.operands[0] == .reg) switch (item.kind) {
+        .alloc, .stack_alloc, .assign, .op, .ptr_add, .borrow, .call, .atomic_load, .cmpxchg, .atomic_rmw, .try_, .early_return => @import("verify_body_arms_alloc_borrow.zig").clearTakenReg(vb, item.operands[0].reg),
+        else => {},
+    };
 
     switch (item.kind) {
         .alloc => {
