@@ -139,6 +139,110 @@ fn openWriteFd(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, write_list: 
     }
 }
 
+
+// Parent-fd + leaf-name mutation primitives under test. Pre-fix
+// fallbacks reproduce current entry behaviour (lexical gate +
+// ambient path operation).
+fn errName(result: anytype) []const u8 {
+    result catch |err| return @errorName(err);
+    return "ok";
+}
+
+fn mkdirOp(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, wl: []const []const u8, path: []const u8, parents: bool) []const u8 {
+    if (@hasDecl(scope, "mkdirBound")) {
+        return errName(scope.mkdirBound(a, ctx, path, 0o777, parents));
+    }
+    if (!sa_policy.fsListAllows(wl, path)) return "PolicyDenied";
+    if (parents) {
+        var i: usize = 1;
+        while (i <= path.len) : (i += 1) {
+            if (i != path.len and path[i] != 47) continue;
+            const z = a.dupeSentinel(u8, path[0..i], 0) catch return "OutOfMemory";
+            const rc = linux.mkdir(z.ptr, 0o777);
+            switch (linux.errno(rc)) {
+                .SUCCESS, .EXIST => {},
+                .NOENT => return "FileNotFound",
+                .NOTDIR => return "NotDir",
+                else => return "MkdirFailed",
+            }
+        }
+        return "ok";
+    }
+    const z = a.dupeSentinel(u8, path, 0) catch return "OutOfMemory";
+    const rc = linux.mkdir(z.ptr, 0o777);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => "ok",
+        .EXIST => "PathAlreadyExists",
+        .NOENT => "FileNotFound",
+        .NOTDIR => "NotDir",
+        else => "MkdirFailed",
+    };
+}
+
+fn renameOp(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, wl: []const []const u8, from: []const u8, to: []const u8) []const u8 {
+    if (@hasDecl(scope, "renameBound")) {
+        return errName(scope.renameBound(a, ctx, from, to));
+    }
+    if (!sa_policy.fsListAllows(wl, from) or !sa_policy.fsListAllows(wl, to)) return "PolicyDenied";
+    const fz = a.dupeSentinel(u8, from, 0) catch return "OutOfMemory";
+    const tz = a.dupeSentinel(u8, to, 0) catch return "OutOfMemory";
+    const rc = linux.rename(fz.ptr, tz.ptr);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => "ok",
+        .NOENT => "FileNotFound",
+        .NOTDIR => "NotDir",
+        .ISDIR => "IsDir",
+        else => "RenameFailed",
+    };
+}
+
+fn symlinkOp(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, wl: []const []const u8, target: []const u8, link: []const u8) []const u8 {
+    if (@hasDecl(scope, "symlinkBound")) {
+        return errName(scope.symlinkBound(a, ctx, target, link));
+    }
+    if (!sa_policy.fsListAllows(wl, link)) return "PolicyDenied";
+    const tz = a.dupeSentinel(u8, target, 0) catch return "OutOfMemory";
+    const lz = a.dupeSentinel(u8, link, 0) catch return "OutOfMemory";
+    const rc = linux.symlink(tz.ptr, lz.ptr);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => "ok",
+        .EXIST => "PathAlreadyExists",
+        .NOENT => "FileNotFound",
+        else => "SymlinkFailed",
+    };
+}
+
+fn hardLinkOp(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, wl: []const []const u8, from: []const u8, to: []const u8) []const u8 {
+    if (@hasDecl(scope, "hardLinkBound")) {
+        return errName(scope.hardLinkBound(a, ctx, from, to));
+    }
+    if (!sa_policy.fsListAllows(wl, from) or !sa_policy.fsListAllows(wl, to)) return "PolicyDenied";
+    const fz = a.dupeSentinel(u8, from, 0) catch return "OutOfMemory";
+    const tz = a.dupeSentinel(u8, to, 0) catch return "OutOfMemory";
+    const rc = linux.link(fz.ptr, tz.ptr);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => "ok",
+        .EXIST => "PathAlreadyExists",
+        .NOENT => "FileNotFound",
+        else => "LinkFailed",
+    };
+}
+
+fn mkfifoOp(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, wl: []const []const u8, path: []const u8) []const u8 {
+    if (@hasDecl(scope, "mkfifoBound")) {
+        return errName(scope.mkfifoBound(a, ctx, path, 0o666));
+    }
+    if (!sa_policy.fsListAllows(wl, path)) return "PolicyDenied";
+    const z = a.dupeSentinel(u8, path, 0) catch return "OutOfMemory";
+    const rc = linux.mknod(z.ptr, linux.S.IFIFO | 0o666, 0);
+    return switch (linux.errno(rc)) {
+        .SUCCESS => "ok",
+        .EXIST => "PathAlreadyExists",
+        .NOENT => "FileNotFound",
+        else => "MknodFailed",
+    };
+}
+
 pub fn main() !void {
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     const a = arena.allocator();
@@ -227,6 +331,39 @@ pub fn main() !void {
         _ = linux.rename(grant ++ "/exact.txt.bak", grant ++ "/exact.txt");
         writeAmbient(exact, "exact");
     }
+
+
+    // Parent-fd + leaf-name mutations (mkdir/rename/symlink/
+    // hardlink/mkfifo): legitimate in-grant ops keep working,
+    // link-component escapes deny and create/move nothing outside.
+    expect("mkdir grant ok", std.mem.eql(u8, mkdirOp(a, ctx, &wl, grant ++ "/newdir", false), "ok"), true);
+    expect("mkdir existing PathAlreadyExists", std.mem.eql(u8, mkdirOp(a, ctx, &wl, grant ++ "/newdir", false), "PathAlreadyExists"), true);
+    expect("mkdir via dir link denied", std.mem.eql(u8, mkdirOp(a, ctx, &wl, grant ++ "/link/evil", false), "PolicyDenied"), true);
+    expect("mkdir via dir link absent outside", existsAmbient(outside ++ "/evil"), false);
+    expect("mkdir_p grant ok", std.mem.eql(u8, mkdirOp(a, ctx, &wl, grant ++ "/a/b/c", true), "ok"), true);
+    expect("mkdir_p existing ok", std.mem.eql(u8, mkdirOp(a, ctx, &wl, grant ++ "/a/b/c", true), "ok"), true);
+    expect("mkdir_p via dir link denied", std.mem.eql(u8, mkdirOp(a, ctx, &wl, grant ++ "/link/x/y", true), "PolicyDenied"), true);
+    expect("mkdir_p via dir link absent outside", existsAmbient(outside ++ "/x"), false);
+    writeAmbient(grant ++ "/file.txt", "hello");
+    expect("rename grant ok", std.mem.eql(u8, renameOp(a, ctx, &wl, grant ++ "/file.txt", grant ++ "/renamed.txt"), "ok"), true);
+    expect("rename grant content", std.mem.eql(u8, readAmbient(a, grant ++ "/renamed.txt"), "hello"), true);
+    _ = linux.rename(grant ++ "/renamed.txt", grant ++ "/file.txt");
+    writeAmbient(grant ++ "/sub/inner.txt", "inner");
+    expect("rename out via dir link denied", std.mem.eql(u8, renameOp(a, ctx, &wl, grant ++ "/sub/inner.txt", grant ++ "/link/stolen.txt"), "PolicyDenied"), true);
+    expect("rename out source intact", std.mem.eql(u8, readAmbient(a, grant ++ "/sub/inner.txt"), "inner"), true);
+    expect("rename out absent outside", existsAmbient(outside ++ "/stolen.txt"), false);
+    writeAmbient(secret, "secret");
+    expect("rename in via dir link denied", std.mem.eql(u8, renameOp(a, ctx, &wl, grant ++ "/link/secret.txt", grant ++ "/stolen2.txt"), "PolicyDenied"), true);
+    expect("rename in secret intact", std.mem.eql(u8, readAmbient(a, secret), "secret"), true);
+    expect("symlink in grant ok (target stored)", std.mem.eql(u8, symlinkOp(a, ctx, &wl, "../outside/secret.txt", grant ++ "/newlink"), "ok"), true);
+    expect("symlink via dir link denied", std.mem.eql(u8, symlinkOp(a, ctx, &wl, "x", grant ++ "/link/evil_link"), "PolicyDenied"), true);
+    expect("symlink via dir link absent outside", existsAmbient(outside ++ "/evil_link"), false);
+    expect("hardlink grant ok", std.mem.eql(u8, hardLinkOp(a, ctx, &wl, grant ++ "/file.txt", grant ++ "/file2.txt"), "ok"), true);
+    expect("hardlink out via dir link denied", std.mem.eql(u8, hardLinkOp(a, ctx, &wl, grant ++ "/file.txt", grant ++ "/link/hard_out.txt"), "PolicyDenied"), true);
+    expect("hardlink out absent outside", existsAmbient(outside ++ "/hard_out.txt"), false);
+    expect("mkfifo grant ok", std.mem.eql(u8, mkfifoOp(a, ctx, &wl, grant ++ "/newpipe"), "ok"), true);
+    expect("mkfifo via dir link denied", std.mem.eql(u8, mkfifoOp(a, ctx, &wl, grant ++ "/link/evilpipe"), "PolicyDenied"), true);
+    expect("mkfifo via dir link absent outside", existsAmbient(outside ++ "/evilpipe"), false);
 
     // Write token identity binding (mirror of read surface).
     {
