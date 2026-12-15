@@ -618,18 +618,24 @@ pub export fn sa_fs_remove_path(path_ptr: ?[*]const u8, path_len: u64) i32 {
 pub export fn sa_fs_copy_file(from_path: ?[*]const u8, from_len: u64, to_path: ?[*]const u8, to_len: u64) i32 {
     const from = pathBytes(from_path, from_len) catch |err| return finishErr(err);
     const to = pathBytes(to_path, to_len) catch |err| return finishErr(err);
+    // muse 53197: copy moves file contents; gate source as read and
+    // destination as write, same central gate as rename/hard_link.
+    if (!policyAllows(.{ .fs = .{ .path = from, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    if (!policyAllows(.{ .fs = .{ .path = to, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().copyFile(from, sio.cwd(), to, .{}) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_set_permissions(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     lxFchmodat(std.posix.AT.FDCWD, path, @as(std.posix.mode_t, @intCast(mode))) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_set_times_ms(path_ptr: ?[*]const u8, path_len: u64, accessed_ms: i64, modified_ms: i64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const atime = timespecFromUnixMs(accessed_ms) catch |err| return finishErr(err);
     const mtime = timespecFromUnixMs(modified_ms) catch |err| return finishErr(err);
     const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return finishErr(err);
@@ -651,6 +657,9 @@ pub export fn sa_fs_hard_link(from_path: ?[*]const u8, from_len: u64, to_path: ?
 pub export fn sa_fs_symlink(target_path: ?[*]const u8, target_len: u64, link_path: ?[*]const u8, link_len: u64) i32 {
     const target = pathBytes(target_path, target_len) catch |err| return finishErr(err);
     const link = pathBytes(link_path, link_len) catch |err| return finishErr(err);
+    // muse 53197: creating the link mutates the link path; the target
+    // is stored as a string and not accessed, so it is not gated.
+    if (!policyAllows(.{ .fs = .{ .path = link, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().symLink(target, link, .{}) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }

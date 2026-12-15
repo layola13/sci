@@ -316,6 +316,28 @@ test "policy gate intercepts fs.zig and std_fs.zig surfaces (restore-52865)" {
     try std.testing.expectEqual(denied, sa_std.sa_std_fs_try_exists(path.ptr, path.len, &exists));
     var len: u64 = 0;
     try std.testing.expectEqual(denied, sa_std.sa_std_fs_len(path.ptr, path.len, &len));
+
+    // muse 53197: copy_file/set_permissions/set_times_ms/symlink had
+    // no policy gate, so legacy (no context) or deny-all could move
+    // file contents and mutate metadata. Real tmp file so ungated
+    // calls would succeed; gated calls must deny before touching FS.
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var f = try tmp.dir.createFile(std.testing.io, "src.txt", .{});
+        defer f.close(std.testing.io);
+        try f.writeStreamingAll(std.testing.io, "x");
+    }
+    const src = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/src.txt", .{&tmp.sub_path});
+    defer allocator.free(src);
+    const dst = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/dst.txt", .{&tmp.sub_path});
+    defer allocator.free(dst);
+    const lnk = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/lnk.txt", .{&tmp.sub_path});
+    defer allocator.free(lnk);
+    try std.testing.expectEqual(denied, sa_std.sa_fs_copy_file(src.ptr, src.len, dst.ptr, dst.len));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_set_permissions(src.ptr, src.len, 0o600));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_set_times_ms(src.ptr, src.len, 0, 0));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_symlink(src.ptr, src.len, lnk.ptr, lnk.len));
 }
 
 test "num checked arithmetic returns exact results incl. boundaries" {
