@@ -17,9 +17,13 @@
 //! can only have passed the gate on an identity-bound one-time
 //! token, so the ambient open is verified against the identity
 //! captured before the gate consumed that token. No context denies.
-//! Windows has no bound equivalent yet (registered residual): the
-//! lexical gate still runs and allow-list/deny/ask fall back to the
-//! ambient path there, exactly as the metadata surface does.
+//! Windows bound acquisition (muse 55604) verifies the final
+//! path of the opened object against the grant (windows_bound);
+//! readBytes reads from that verified handle, while acquire()
+//! returning a name for a C file API still hands back the ambient
+//! path after verification, so a check-to-use race remains on
+//! that arm (no Windows C TLS consumer is in the current
+//! closure; the pure-Zig client reads bytes).
 //!
 //! dl_open is deliberately NOT routed here: native code cannot be
 //! confined by a file grant and stays behind
@@ -124,9 +128,9 @@ pub fn acquire(allocator: std.mem.Allocator, path: []const u8) !ScopedFile {
         },
         .allow_list => {
             if (comptime !is_linux) {
-                // Windows bound residual (registered): lexical gate
-                // above is the only check until a Windows bound
-                // layer exists.
+                // muse 55604: final-path bound verification
+                // before the ambient name is handed out.
+                if (comptime builtin.os.tag == .windows) try @import("windows_bound.zig").checkPath(path, false);
                 return .{
                     .path_z = try allocator.dupeSentinel(u8, path, 0),
                     .allocator = allocator,
@@ -137,6 +141,7 @@ pub fn acquire(allocator: std.mem.Allocator, path: []const u8) !ScopedFile {
         },
         else => {
             if (comptime !is_linux) {
+                if (comptime builtin.os.tag == .windows) try @import("windows_bound.zig").checkPath(path, false);
                 return .{
                     .path_z = try allocator.dupeSentinel(u8, path, 0),
                     .allocator = allocator,
@@ -172,5 +177,11 @@ pub fn readBytes(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
     }
     const f = try sio.cwd().openFile(file.path(), .{ .mode = .read_only });
     defer f.close();
+    if (comptime builtin.os.tag == .windows) {
+        // muse 55604: bytes come from the verified handle, never
+        // a second unchecked lookup. (acquire already gated and
+        // verified; this binds the read itself to the object.)
+        try @import("windows_bound.zig").checkHandle(f.inner.handle, file.path(), false);
+    }
     return f.readToEndAlloc(allocator, max_file_bytes);
 }

@@ -36,6 +36,7 @@ const okU64 = @import("w02.zig").okU64;
 const openOwnedByteBuffer = @import("w02.zig").openOwnedByteBuffer;
 const pathBytes = @import("w02.zig").pathBytes;
 const policy_bootstrap = @import("../policy_bootstrap.zig");
+const windows_bound = @import("../windows_bound.zig");
 const registerBuffer = @import("w02.zig").registerBuffer;
 const registry_mutex = &@import("w01.zig").registry_mutex;
 const sa_fs_read_file = @import("w05.zig").sa_fs_read_file;
@@ -264,7 +265,10 @@ pub export fn sa_std_fs_canonicalize(path_ptr: ?[*]const u8, path_len: u64, out_
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     // muse 55061: canonicalize leaks the real path/link target; read gate.
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const bytes = sio.cwd().realpathAlloc(std.heap.page_allocator, path) catch |err| return finishErr(err);
+    // muse 55604: bound modes return the verified final path
+    // itself; a link escape denies instead of leaking its target.
+    const bytes = (windows_bound.canonicalizeBound(std.heap.page_allocator, path) catch |err| return finishErr(err)) orelse
+        sio.cwd().realpathAlloc(std.heap.page_allocator, path) catch |err| return finishErr(err);
     const handle = registerBuffer(bytes) catch |err| {
         std.heap.page_allocator.free(bytes);
         return finishErr(err);
@@ -277,8 +281,10 @@ pub export fn sa_fs_write_file(path_ptr: ?[*]const u8, path_len: u64, buf: ?[*]c
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const bytes = constBytes(buf, len) catch |err| return finishErr(err);
+    windows_bound.checkCreateTarget(path) catch |err| return finishErr(err);
     const file = sio.cwd().createFile(path, .{ .read = true, .truncate = true }) catch |err| return finishErr(err);
     defer file.close();
+    windows_bound.checkHandle(file.inner.handle, path, true) catch |err| return finishErr(err);
     file.writeAll(bytes) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -292,6 +298,8 @@ pub export fn sa_fs_rename(from_path: ?[*]const u8, from_len: u64, to_path: ?[*]
     const to = pathBytes(to_path, to_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = from, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = to, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkParent(from, true) catch |err| return finishErr(err);
+    windows_bound.checkParent(to, true) catch |err| return finishErr(err);
     sio.cwd().rename(from, sio.cwd(), to) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -299,6 +307,7 @@ pub export fn sa_fs_rename(from_path: ?[*]const u8, from_len: u64, to_path: ?[*]
 pub export fn sa_fs_make_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkPath(path, true) catch |err| return finishErr(err);
     sio.cwd().makePath(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -306,6 +315,7 @@ pub export fn sa_fs_make_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
 pub export fn sa_fs_mkdir_p(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkPath(path, true) catch |err| return finishErr(err);
     sio.cwd().makePath(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -322,6 +332,7 @@ pub export fn sa_fs_make_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode: u
 pub export fn sa_fs_create_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkParent(path, true) catch |err| return finishErr(err);
     sio.cwd().makeDir(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -338,6 +349,7 @@ pub export fn sa_fs_create_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode:
 pub export fn sa_fs_remove_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkParent(path, true) catch |err| return finishErr(err);
     sio.cwd().deleteDir(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -345,6 +357,9 @@ pub export fn sa_fs_remove_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
 pub export fn sa_fs_remove_dir_all(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    // muse 55604: recursive delete has no bound form; bound
+    // modes refuse it exactly as Linux does.
+    windows_bound.checkRecursiveRemove() catch |err| return finishErr(err);
     sio.cwd().deleteTree(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -358,7 +373,28 @@ pub export fn sa_fs_copy_file(from_path: ?[*]const u8, from_len: u64, to_path: ?
     const to = pathBytes(to_path, to_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = from, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = to, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    sio.cwd().copyFile(from, sio.cwd(), to, .{}) catch |err| return finishErr(err);
+    if (!windows_bound.boundActive()) {
+        sio.cwd().copyFile(from, sio.cwd(), to, .{}) catch |err| return finishErr(err);
+        return finish(SA_STD_OK);
+    }
+    // muse 55604 bound copy: source verified on its handle
+    // before the destination is created or truncated, bytes
+    // stream handle to handle. Permission bits/times are not
+    // copied in bound mode (ambient copyFile keeps its own
+    // semantics in allow/audit).
+    const src = sio.cwd().openFile(from, .{ .mode = .read_only }) catch |err| return finishErr(err);
+    defer src.close();
+    windows_bound.checkHandle(src.inner.handle, from, false) catch |err| return finishErr(err);
+    windows_bound.checkCreateTarget(to) catch |err| return finishErr(err);
+    const dst = sio.cwd().createFile(to, .{ .read = true, .truncate = true }) catch |err| return finishErr(err);
+    defer dst.close();
+    windows_bound.checkHandle(dst.inner.handle, to, true) catch |err| return finishErr(err);
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const n = src.read(&buf) catch |err| return finishErr(err);
+        if (n == 0) break;
+        dst.writeAll(buf[0..n]) catch |err| return finishErr(err);
+    }
     return finish(SA_STD_OK);
 }
 
@@ -376,6 +412,7 @@ pub export fn sa_fs_set_times_ms(path_ptr: ?[*]const u8, path_len: u64, accessed
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = sio.cwd().openFile(path, .{ .mode = .read_write }) catch |err| return finishErr(err);
     defer file.close();
+    windows_bound.checkHandle(file.inner.handle, path, true) catch |err| return finishErr(err);
     const accessed_ns = std.math.mul(i128, accessed_ms, std.time.ns_per_ms) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
     const modified_ns = std.math.mul(i128, modified_ms, std.time.ns_per_ms) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
     const accessed = nanoSecondsToFileTime(accessed_ns);
@@ -389,6 +426,8 @@ pub export fn sa_fs_hard_link(from_path: ?[*]const u8, from_len: u64, to_path: ?
     const to = pathBytes(to_path, to_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = from, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = to, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkHardLinkSource(from) catch |err| return finishErr(err);
+    windows_bound.checkParent(to, true) catch |err| return finishErr(err);
     const from_w = std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, from) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(from_w);
     const to_w = std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, to) catch |err| return finishErr(err);
@@ -401,6 +440,7 @@ pub export fn sa_fs_symlink(target_path: ?[*]const u8, target_len: u64, link_pat
     const target = pathBytes(target_path, target_len) catch |err| return finishErr(err);
     const link = pathBytes(link_path, link_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = link, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkParent(link, true) catch |err| return finishErr(err);
     sio.cwd().symLink(target, link, .{}) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -457,6 +497,7 @@ pub export fn sa_std_fs_read_link(path_ptr: ?[*]const u8, path_len: u64, out_han
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkLeafLocation(path, false) catch |err| return finishErr(err);
     var stack_buf: [sio.max_path_bytes]u8 = undefined;
     const target = sio.cwd().readLink(path, stack_buf[0..]) catch |err| return finishErr(err);
     const bytes = std.heap.page_allocator.dupe(u8, target) catch |err| return finishErr(err);
@@ -530,8 +571,10 @@ pub export fn sa_fs_write_file_base64(path_ptr: ?[*]const u8, path_len: u64, enc
     const decoded = std.heap.page_allocator.alloc(u8, decoded_len) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(decoded);
     std.base64.standard.Decoder.decode(decoded, encoded) catch return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    windows_bound.checkCreateTarget(path) catch |err| return finishErr(err);
     const file = sio.cwd().createFile(path, .{ .read = true, .truncate = true }) catch |err| return finishErr(err);
     defer file.close();
+    windows_bound.checkHandle(file.inner.handle, path, true) catch |err| return finishErr(err);
     file.writeAll(decoded) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }

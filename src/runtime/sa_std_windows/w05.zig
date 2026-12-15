@@ -43,6 +43,7 @@ const registerDirEntryLocked = @import("w03.zig").registerDirEntryLocked;
 const registerFile = @import("w03.zig").registerFile;
 const registerMetadata = @import("w03.zig").registerMetadata;
 const policy_bootstrap = @import("../policy_bootstrap.zig");
+const windows_bound = @import("../windows_bound.zig");
 const sa_deno_chdir = @import("w04.zig").sa_deno_chdir;
 const sa_deno_cwd = @import("w04.zig").sa_deno_cwd;
 const sa_deno_env_delete = @import("w04.zig").sa_deno_env_delete;
@@ -354,6 +355,9 @@ pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: 
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return failU64(SA_STD_ERR_PERMISSION_DENIED);
     const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return failU64(mapError(err));
     defer file.close();
+    // muse 55604: bound check on the opened handle itself; a
+    // grant-internal reparse escape denies before any byte moves.
+    windows_bound.checkHandle(file.inner.handle, path, false) catch |err| return failU64(mapError(err));
     const cap = lenAsUsize(max_bytes) catch |err| return failU64(mapError(err));
     const bytes = file.readToEndAlloc(std.heap.page_allocator, cap) catch |err| return failU64(mapError(err));
     const handle = registerBuffer(bytes) catch |err| {
@@ -386,6 +390,10 @@ pub export fn sa_std_fs_open_read(path_ptr: ?[*]const u8, path_len: u64, out_han
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return finishErr(err);
+    windows_bound.checkHandle(file.inner.handle, path, false) catch |err| {
+        file.close();
+        return finishErr(err);
+    };
     const handle = registerFile(file) catch |err| {
         file.close();
         return finishErr(err);
@@ -399,7 +407,14 @@ pub export fn sa_std_fs_open_write(path_ptr: ?[*]const u8, path_len: u64, trunca
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    // muse 55604: pre-check so truncation cannot damage an
+    // outside target before the post-open check denies.
+    windows_bound.checkCreateTarget(path) catch |err| return finishErr(err);
     const file = sio.cwd().createFile(path, .{ .read = true, .truncate = truncate != 0 }) catch |err| return finishErr(err);
+    windows_bound.checkHandle(file.inner.handle, path, true) catch |err| {
+        file.close();
+        return finishErr(err);
+    };
     const handle = registerFile(file) catch |err| {
         file.close();
         return finishErr(err);
@@ -418,6 +433,8 @@ fn openFsFile(path: []const u8, flags: u32) !sio.File {
     const create = (flags & 4) != 0;
     const truncate = (flags & 8) != 0;
     const append = (flags & 16) != 0;
+    const wants_write = write or create or truncate or append;
+    if (create or truncate) try windows_bound.checkCreateTarget(path);
     const file = if (create)
         try sio.cwd().createFile(path, .{ .read = read, .truncate = truncate })
     else
@@ -428,6 +445,9 @@ fn openFsFile(path: []const u8, flags: u32) !sio.File {
         else
             .read_only });
     errdefer file.close();
+    // muse 55604: verify the opened handle before the truncate /
+    // append positioning below mutates anything.
+    try windows_bound.checkHandle(file.inner.handle, path, wants_write);
     if (truncate and !create) try file.inner.setLength(sio.io(), 0);
     if (append) try file.seekTo(try file.length());
     return file;
@@ -473,7 +493,12 @@ pub export fn sa_std_fs_open_create_excl(path_ptr: ?[*]const u8, path_len: u64, 
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkParent(path, true) catch |err| return finishErr(err);
     const file = sio.cwd().createFile(path, .{ .read = true, .exclusive = true }) catch |err| return finishErr(err);
+    windows_bound.checkHandle(file.inner.handle, path, true) catch |err| {
+        file.close();
+        return finishErr(err);
+    };
     const handle = registerFile(file) catch |err| {
         file.close();
         return finishErr(err);
@@ -492,6 +517,7 @@ pub export fn sa_std_fs_file_from_raw_fd(fd: i32, out_handle: ?*u64) i32 {
 pub export fn sa_std_fs_remove(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkParent(path, true) catch |err| return finishErr(err);
     sio.cwd().deleteFile(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -499,6 +525,7 @@ pub export fn sa_std_fs_remove(path_ptr: ?[*]const u8, path_len: u64) i32 {
 pub export fn sa_std_fs_exists(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkPath(path, false) catch |err| return finishErr(err);
     sio.cwd().access(path, .{}) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -510,6 +537,7 @@ pub export fn sa_std_fs_try_exists(path_ptr: ?[*]const u8, path_len: u64, out_ex
     // muse 55061: denial is PERMISSION_DENIED, never OK+exists=0
     // (that would be an existence oracle, unlike POSIX metadataSize).
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    windows_bound.checkPath(path, false) catch |err| return finishErr(err);
     sio.cwd().access(path, .{}) catch |err| switch (err) {
         error.FileNotFound => return finish(SA_STD_OK),
         else => return finishErr(err),
@@ -523,7 +551,7 @@ pub export fn sa_std_fs_len(path_ptr: ?[*]const u8, path_len: u64, out_len: ?*u6
     len_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const stat = sio.cwd().statFile(path) catch |err| return finishErr(err);
+    const stat = metadataStat(path_ptr, path_len) catch |err| return finishErr(err);
     len_ptr.* = stat.size;
     return finish(SA_STD_OK);
 }
@@ -542,6 +570,8 @@ pub fn readDirSnapshots(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64)
     const limit = try lenAsUsize(max_entries);
     var dir = try sio.cwd().openDir(path, .{ .iterate = true });
     defer dir.close();
+    // muse 55604: the iterated directory is the verified handle.
+    try windows_bound.checkHandle(dir.inner.handle, path, false);
     var list = std.array_list.Managed(DirEntrySnapshot).init(std.heap.page_allocator);
     // Names in one blob (muse 53636, mirroring dir_stat.zig):
     // snapshot.name.ptr encodes the blob offset until fixup below.
@@ -740,14 +770,42 @@ pub export fn sa_fs_dir_entry_free(handle: u64) i32 {
 
 pub fn metadataStat(path_ptr: ?[*]const u8, path_len: u64) !sio.Stat {
     const path = try pathBytes(path_ptr, path_len);
-    return sio.cwd().statFile(path) catch |err| switch (err) {
+    if (!windows_bound.boundActive()) {
+        return sio.cwd().statFile(path) catch |err| switch (err) {
+            error.IsDir => {
+                var dir = try sio.cwd().openDir(path, .{});
+                defer dir.close();
+                return dir.stat();
+            },
+            else => return err,
+        };
+    }
+    // muse 55604 bound modes: stat the verified handle itself.
+    // A missing leaf keeps ambient not-found semantics via the
+    // ancestor check inside checkPath.
+    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| switch (err) {
         error.IsDir => {
             var dir = try sio.cwd().openDir(path, .{});
             defer dir.close();
+            try windows_bound.checkHandle(dir.inner.handle, path, false);
             return dir.stat();
+        },
+        error.FileNotFound => {
+            try windows_bound.checkPath(path, false);
+            return error.FileNotFound;
+        },
+        error.AccessDenied => {
+            // No read permission on the object: verify by path
+            // (attribute-only open) and keep ambient stat
+            // semantics instead of failing metadata outright.
+            try windows_bound.checkPath(path, false);
+            return sio.cwd().statFile(path);
         },
         else => return err,
     };
+    defer file.close();
+    try windows_bound.checkHandle(file.inner.handle, path, false);
+    return file.stat();
 }
 
 pub export fn sa_fs_metadata(path_ptr: ?[*]const u8, path_len: u64) FallibleU64 {

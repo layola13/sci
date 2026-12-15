@@ -24,6 +24,7 @@ const SA_STD_ERR_NOT_FOUND = @import("w01.zig").SA_STD_ERR_NOT_FOUND;
 const SA_STD_ERR_NO_MEMORY = @import("w01.zig").SA_STD_ERR_NO_MEMORY;
 const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const policy_bootstrap = @import("../policy_bootstrap.zig");
+const windows_bound = @import("../windows_bound.zig");
 const SA_STD_ERR_TRUNCATED = @import("w01.zig").SA_STD_ERR_TRUNCATED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
@@ -587,11 +588,31 @@ pub export fn sa_deno_make_temp_dir(prefix_ptr: ?[*]const u8, prefix_len: u64) F
             allocator.free(path);
             return failU64(SA_STD_ERR_PERMISSION_DENIED);
         }
+        // muse 55604: the temp parent chain must resolve inside
+        // the write grant before anything is created there.
+        windows_bound.checkParent(path, true) catch |err| {
+            allocator.free(path);
+            return failU64(mapError(err));
+        };
         sio.cwd().makeDir(path) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;
             return failU64(mapError(err));
         };
+        if (windows_bound.boundActive()) {
+            var dir = sio.cwd().openDir(path, .{}) catch |err| {
+                sio.cwd().deleteDir(path) catch {};
+                allocator.free(path);
+                return failU64(mapError(err));
+            };
+            const verdict = windows_bound.checkHandle(dir.inner.handle, path, true);
+            dir.close();
+            verdict catch |err| {
+                sio.cwd().deleteDir(path) catch {};
+                allocator.free(path);
+                return failU64(mapError(err));
+            };
+        }
         const handle = openOwnedByteBuffer(path) catch |err| {
             sio.cwd().deleteDir(path) catch {};
             allocator.free(path);
@@ -621,9 +642,19 @@ pub export fn sa_deno_make_temp_file(
             allocator.free(path);
             return failU64(SA_STD_ERR_PERMISSION_DENIED);
         }
+        windows_bound.checkParent(path, true) catch |err| {
+            allocator.free(path);
+            return failU64(mapError(err));
+        };
         const file = sio.cwd().createFile(path, .{ .read = true, .exclusive = true }) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;
+            return failU64(mapError(err));
+        };
+        windows_bound.checkHandle(file.inner.handle, path, true) catch |err| {
+            file.close();
+            sio.cwd().deleteFile(path) catch {};
+            allocator.free(path);
             return failU64(mapError(err));
         };
         file.close();
