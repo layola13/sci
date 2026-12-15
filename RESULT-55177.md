@@ -26,8 +26,8 @@
 ## 改动（2 文件代码 + 探针/RESULT，denial 不变）
 | 文件 | 改动 |
 |---|---|
-| src/runtime/sa_policy.zig | +243/-14（含既有 derivation 测试内扩 11 条断言，总数仍 364）。新增词法归一化 normalizeFsPath + normalizedFsAllows，fsListAllows/fsEntriesSubset 改走归一化比较；显式语义变体 fsListAllowsFor/fsEntriesSubsetFor(list, path, windows)，原生包装按 builtin.os.tag 传 windows。 |
-| src/emit_js/runtime_policy.zig | +86/-9。JS 镜像同一算法，windows = process.platform==='win32'（JS 无派生/subset 面，普查确认 0 命中）。 |
+| src/runtime/sa_policy.zig | +233/-10（含既有 derivation 测试内扩 11 条断言，总数仍 364）。新增词法归一化 normalizeFsPath + normalizedFsAllows，fsListAllows/fsEntriesSubset 改走归一化比较；显式语义变体 fsListAllowsFor/fsEntriesSubsetFor(list, path, windows)，原生包装按 builtin.os.tag 传 windows。 |
+| src/emit_js/runtime_policy.zig | +82/-4。JS 镜像同一算法，windows = process.platform==='win32'（JS 无派生/subset 面，普查确认 0 命中）。 |
 
 归一化口径（只归一化比较形态，不放宽 grant）：
 - `.`/空组件丢弃，`..` 弹上一组件后比较——选「解析后比较」而非「见 .. 直接拒绝」：`sub/../file` 等合法形态不误拒，逃逸形态解析后落在 grant 外自然拒绝。POSIX/盘符/根相对锚点处 `..` 按 OS 语义钳制在根；相对路径前导 `..` 保留且须与 entry 前导 `..` 深度精确相等（entry `..` 不得放行 `../..`）。
