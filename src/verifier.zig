@@ -398,3 +398,66 @@ test "stage2 F1: fallible borrow and transfer failures cannot leak the owner" {
         }
     }
 }
+
+// Stage2 F4 (complex call cleanup): returning a borrow view through
+// an owned result hands the caller a second owner for the borrower's
+// root; releasing both frees it twice. The return disposition must
+// refuse a view whose declared return capability is not borrow,
+// while returning an owned parameter and a declared borrow return
+// stay legal.
+test "stage2 F4: borrow view cannot escape through an owned return" {
+    const std = @import("std");
+    const a = std.testing.allocator;
+    const trap = @import("common/trap.zig").Trap;
+    const verify_input = @import("verifier/free_annotated_slice.zig").verifyInput;
+    const Case = struct { source: []const u8, want_trap: bool };
+    for ([_]Case{
+        .{ .source =
+            \\@id(&tag: ptr) -> ptr:
+            \\    return tag
+            \\
+            \\@export f() -> u32:
+            \\    parcel = alloc 8
+            \\    alias = call @id(&parcel)
+            \\    !alias
+            \\    !parcel
+            \\    return 3
+        , .want_trap = true },
+        .{ .source =
+            \\@id(^item: ptr) -> ptr:
+            \\    return item
+            \\
+            \\@export f() -> u32:
+            \\    parcel = alloc 8
+            \\    alias = call @id(^parcel)
+            \\    !alias
+            \\    return 3
+        , .want_trap = false },
+        .{ .source =
+            \\@id(&tag: ptr) -> &ptr:
+            \\    return tag
+            \\
+            \\@export f() -> u32:
+            \\    parcel = alloc 8
+            \\    alias = call @id(&parcel)
+            \\    !alias
+            \\    !parcel
+            \\    return 3
+        , .want_trap = false },
+    }) |case| {
+        var flat = try @import("flattener.zig").flatten(a, case.source);
+        defer flat.deinit(a);
+        const result = try verify_input(a, flat.instructions, flat.const_decls, .{ .jobs = 1 }, true);
+        switch (result) {
+            .ok => |ok| {
+                var owned = ok;
+                defer owned.deinit(a);
+                try std.testing.expect(!case.want_trap);
+            },
+            .trap => |report| {
+                try std.testing.expect(case.want_trap);
+                try std.testing.expectEqual(trap.borrow_conflict, report.trap);
+            },
+        }
+    }
+}

@@ -672,6 +672,17 @@ pub fn consumeReturnValue(vb: *VerifyBodyCtx, item: inst.Instruction, name: []co
     }
 
     const action = returnDisposition(mask, vb.flags[id], hasActiveBorrowRefs(vb.locks, id), hasInteriorTree(vb.state, vb.interior_first_child, id));
+    // Stage2 F4: ending a view at return is only sound when the
+    // declared result really is a borrow. Through an owned (by_value
+    // or move) result the caller would receive a second owner for the
+    // borrower's root and could free it twice. Raw results stay the
+    // caller's unchecked escape hatch, as before.
+    if (action == .end_view and vb.isOrdinaryTextBody()) {
+        const result_cap = return_cap orelse .by_value;
+        if (result_cap == .by_value or result_cap == .move) {
+            return trapReport(.borrow_conflict, item, text, wrapper, name, maskOf(.borrow_view), mask, "borrowed value cannot be returned as an owned result", "return the owner, or declare the result a borrow with &");
+        }
+    }
     // Preserve the lock diagnostic ahead of the frame test. Neither
     // a raw result nor a returned borrow gets to skip the latter.
     if (action != .borrowed_owner and isFrameBound(vb.flags, vb.origins, vb.state, id)) {
