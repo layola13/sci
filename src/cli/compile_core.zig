@@ -58,6 +58,10 @@ const NativeModule = struct {
         try self.admission.requireFor(self.product.flat.instructions, &self.product.verified, options.strict_text);
         return &self.product;
     }
+
+    fn emissionView(self: *const NativeModule) @import("../verifier/text_schedule.zig").EmissionView {
+        return self.admission.emissionView(&self.product.verified);
+    }
 };
 const VerifiedNative = union(enum) { ok: NativeModule, trap: trap.TrapReport };
 fn verifyNative(allocator: std.mem.Allocator, request: NativeRequest) !VerifiedNative {
@@ -100,6 +104,16 @@ const NativeInput = union(enum) {
         return result;
     }
 
+    // The read-only view captured for this take(), for consumption at
+    // the first emission entry. Binary inputs carry no text admission
+    // (strict text over them is already refused at take()).
+    pub fn emissionView(self: *const NativeInput) ?@import("../verifier/text_schedule.zig").EmissionView {
+        return switch (self.*) {
+            .text => |*unit| unit.payload.emissionView(),
+            .binary => null,
+        };
+    }
+
     pub fn deinit(self: *NativeInput, allocator: std.mem.Allocator) void {
         switch (self.*) {
             .text => |*unit| unit.payload.product.deinit(allocator),
@@ -139,6 +153,13 @@ pub const TestCompilation = union(enum) {
             switch (self.*) {
                 inline else => |*module| module.deinit(allocator),
             }
+        }
+
+        pub fn emissionView(self: *const Input) ?@import("../verifier/text_schedule.zig").EmissionView {
+            return switch (self.*) {
+                .inspection => |*unit| unit.emissionView(),
+                .existing => null,
+            };
         }
 
         pub fn take(self: *Input, allocator: std.mem.Allocator, request: *TestCompilation, stderr: anytype) !?*const CompileOk {

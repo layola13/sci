@@ -276,6 +276,55 @@ const Handoff = union(enum) {
     }
 };
 
+/// Read-only view of one taken native result, captured at take() time
+/// and consumed at the first emission entry. It binds exactly the
+/// VerifyOk fields emission reads -- signatures, symbol names,
+/// annotations and constants -- by slice identity plus a content
+/// digest, so it stays usable after the executable route releases the
+/// flat instruction store. Capturing it does not borrow the input or
+/// re-verify the body; strictness itself is still enforced by the
+/// Admission at take(). A compatibility view refuses a strict request
+/// loudly with its original gap, never a silent downgrade.
+pub const EmissionView = struct {
+    tag: enum { strict, compatibility },
+    digest: [32]u8,
+    annotated: []const regs.AnnotatedInstruction,
+    signatures: []const sig.FunctionSig,
+    constants: []const ConstDecl,
+    symbol_names: []const []const u8,
+    missing: ?StrictRequest.Missing = null,
+
+    fn bindEmission(result: *const regs.VerifyOk) [32]u8 {
+        var h = Handoff.Hash.init(.{});
+        h.update("SA/emission-view");
+        Handoff.feed(&h, result.function_sigs);
+        Handoff.feed(&h, result.symbols.names.items);
+        Handoff.feed(&h, result.annotated);
+        Handoff.feed(&h, result.const_decls);
+        return h.finalResult();
+    }
+
+    fn sameSlice(a: anytype, b: @TypeOf(a)) bool {
+        return a.ptr == b.ptr and a.len == b.len;
+    }
+
+    pub fn requireEmission(self: EmissionView, checked: *const regs.VerifyOk, request: ?*StrictRequest) !void {
+        if (request != null and self.tag == .compatibility) {
+            if (request) |req| req.missing = self.missing;
+            return error.MissingStrictTextPermit;
+        }
+        if (!sameSlice(self.annotated, checked.annotated) or
+            !sameSlice(self.signatures, checked.function_sigs) or
+            !sameSlice(self.constants, checked.const_decls) or
+            !sameSlice(self.symbol_names, checked.symbols.names.items))
+            return error.WrongTextHandoff;
+        if (self.tag == .strict and checked.const_decls.len != 0)
+            return error.WrongTextAdmission;
+        if (!std.meta.eql(self.digest, bindEmission(checked)))
+            return error.WrongTextHandoff;
+    }
+};
+
 /// Private, borrowed only through check or the native job's take().
 /// The compatibility record identifies a batch, not a permit. In
 /// particular there is no path from its reason to a strict proof.
@@ -311,6 +360,21 @@ pub const Admission = union(enum) {
             .compatibility => return error.MissingStrictTextPermit,
         };
         try permit.require(input, checked);
+    }
+
+    /// Capture the read-only emission view of this admission's result.
+    /// Callers capture it while the owning unit is alive at take() and
+    /// consume it at the first emission entry; see EmissionView.
+    pub fn emissionView(self: Admission, result: *const regs.VerifyOk) EmissionView {
+        return .{
+            .tag = if (self == .strict) .strict else .compatibility,
+            .digest = EmissionView.bindEmission(result),
+            .annotated = result.annotated,
+            .signatures = result.function_sigs,
+            .constants = result.const_decls,
+            .symbol_names = result.symbols.names.items,
+            .missing = if (self == .compatibility) StrictRequest.describe(self.compatibility.reason) else null,
+        };
     }
 
     pub fn empty(input: []const isa.Instruction, result: *const regs.VerifyOk) !Admission {
@@ -2516,6 +2580,54 @@ test "text dispatch: strict requests require a separate permit for each module" 
         try std.testing.expectEqualStrings("result_binding", request.missing.?.reason);
         try std.testing.expectEqual(@as(?usize, 1), request.missing.?.instruction);
     }
+}
+
+test "text dispatch: emission view binds the taken result without the input" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const flattener = @import("../flattener.zig");
+    const verify = @import("free_annotated_slice.zig").verifyForEmission;
+    const modules = [_]flattener.FlattenResult{
+        try flattener.flatten(a, plainSibling),
+        try flattener.flatten(a, detachedSibling),
+    };
+    const Unit = struct { admission: Admission, checked: regs.VerifyOk };
+    var units: [modules.len]Unit = undefined;
+    for (&units, modules) |*unit, module| {
+        unit.* = switch (try verify(a, module.instructions, module.const_decls, .{})) {
+            .ok => |out| .{ .admission = out.admission, .checked = out.checked },
+            .trap => return error.TestUnexpectedResult,
+        };
+    }
+    const good = units[0];
+    const other = units[1];
+    try std.testing.expect(good.admission == .strict and other.admission == .compatibility);
+    // The view is captured at take() time and consumed at first emission.
+    // It binds only the fields emission reads (signatures, symbols,
+    // annotations, constants), so it stays usable after the executable
+    // route releases the flat instruction store.
+    const good_view = good.admission.emissionView(&good.checked);
+    try good_view.requireEmission(&good.checked, null);
+    var request = StrictRequest{};
+    try good_view.requireEmission(&good.checked, &request);
+    try std.testing.expect(request.missing == null);
+    // Another module's result, or a copy borrowing its annotations, is
+    // not this emission's result in either mode.
+    try std.testing.expectError(error.WrongTextHandoff, good_view.requireEmission(&other.checked, null));
+    try std.testing.expectError(error.WrongTextHandoff, good_view.requireEmission(&other.checked, &request));
+    var swapped = good.checked;
+    swapped.annotated = other.checked.annotated;
+    try std.testing.expectError(error.WrongTextHandoff, good_view.requireEmission(&swapped, null));
+    // A compatibility view may emit only in default mode; a strict
+    // request is refused loudly with the original gap, never downgraded.
+    const compat_view = other.admission.emissionView(&other.checked);
+    try compat_view.requireEmission(&other.checked, null);
+    try std.testing.expectError(error.WrongTextHandoff, compat_view.requireEmission(&good.checked, null));
+    var compat_request = StrictRequest{};
+    try std.testing.expectError(error.MissingStrictTextPermit, compat_view.requireEmission(&other.checked, &compat_request));
+    try std.testing.expectEqualStrings("result_binding", compat_request.missing.?.reason);
+    try std.testing.expectEqual(@as(?usize, 1), compat_request.missing.?.instruction);
 }
 
 test "text dispatch: compatibility keeps the actual gap and only the original result" {

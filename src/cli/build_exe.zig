@@ -135,7 +135,7 @@ pub fn executeBuildExe(allocator: std.mem.Allocator, source_path: []const u8, ou
                 const incr_obj_path = try std.fmt.allocPrint(allocator, "{s}.incr.o", .{out_path});
                 defer allocator.free(incr_obj_path);
                 const emit_start = if (compile_options.profile) std.Io.Clock.awake.now(sio.io()) else null;
-                buildIncrementalObject(allocator, project_root, incremental_key, owned, source_path, incr_obj_path, debug, optimization, compile_options, stderr) catch |err| {
+                buildIncrementalObject(allocator, project_root, incremental_key, owned, unit.emissionView(), source_path, incr_obj_path, debug, optimization, compile_options, stderr) catch |err| {
                     try printLlvmcEmitError(stderr, err, diagnostics_mode);
                     return 1;
                 };
@@ -301,6 +301,7 @@ pub fn executeBuildExe(allocator: std.mem.Allocator, source_path: []const u8, ou
                     }
                 }
 
+                if (unit.emissionView()) |view| try view.requireEmission(&owned.verified, compile_options.strict_text);
                 const emit_start = if (compile_options.profile) std.Io.Clock.awake.now(sio.io()) else null;
                 if (sequential_cgu) {
                     // Sequential shard emission (LINE-OPT-CGU-SHARD
@@ -387,6 +388,7 @@ pub fn executeBuildExe(allocator: std.mem.Allocator, source_path: []const u8, ou
                 if (cache_key) |key| try projectCacheStore(allocator, project_root, .build_exe, key, out_path, out_path);
             } else {
                 try ensureParentDir(artifact_path);
+                if (unit.emissionView()) |view| try view.requireEmission(&owned.verified, compile_options.strict_text);
                 const emit_start = if (compile_options.profile) std.Io.Clock.awake.now(sio.io()) else null;
                 emit_llvm_llvmc.emitLlvmcToFile(allocator, owned.verified, &owned.flat.def_dict, owned.flat.loc_table, source_path, size_bits, .{ .debug = debug, .jobs = compile_options.jobs, .opt_level = emitOptLevel(debug, optimization), .dce = compile_options.dce, .fast_math = compile_options.fast_math, .std_root = emit_std_root, .target_triple = compile_options.target_triple }, artifact_path) catch |err| {
                     try printLlvmcEmitError(stderr, err, diagnostics_mode);
@@ -491,12 +493,13 @@ pub fn executeBuildObj(allocator: std.mem.Allocator, source_path: []const u8, ou
             const size_bits = sizeBitsForTriple(compile_options.target_triple);
             if (incremental) {
                 const incremental_key = try computeProjectBuildKey(allocator, &project_context, project_root, source_path, "obj", "", .build_obj_incremental, debug, optimization, true, null, false, compile_options.offline, compile_options.dce, compile_options.default_immutable, compile_options.fast_math);
-                try buildIncrementalObject(allocator, project_root, incremental_key, owned, source_path, out_path, debug, optimization, compile_options, stderr);
+                try buildIncrementalObject(allocator, project_root, incremental_key, owned, unit.emissionView(), source_path, out_path, debug, optimization, compile_options, stderr);
                 emit_llvm_llvmc.emitLlvmcToFile(allocator, owned.verified, &owned.flat.def_dict, owned.flat.loc_table, source_path, size_bits, .{ .debug = debug, .jobs = compile_options.jobs, .opt_level = opt_level, .dce = compile_options.dce, .fast_math = compile_options.fast_math, .std_root = emit_std_root, .target_triple = compile_options.target_triple }, artifact_path) catch |err| {
                     try printLlvmcEmitError(stderr, err, diagnostics_mode);
                     return 1;
                 };
             } else {
+                if (unit.emissionView()) |view| try view.requireEmission(&owned.verified, compile_options.strict_text);
                 emit_llvm_llvmc.emitLlvmcToArtifacts(allocator, owned.verified, &owned.flat.def_dict, owned.flat.loc_table, source_path, size_bits, .{ .debug = debug, .jobs = compile_options.jobs, .opt_level = opt_level, .dce = compile_options.dce, .fast_math = compile_options.fast_math, .std_root = emit_std_root, .target_triple = compile_options.target_triple }, artifact_path, out_path, opt_level) catch |err| {
                     try printLlvmcEmitError(stderr, err, diagnostics_mode);
                     return 1;
@@ -778,6 +781,7 @@ pub fn buildIncrementalObject(
     project_root: []const u8,
     cache_key: ProjectCacheKey,
     compiled: *const CompileOk,
+    view: ?@import("../verifier/text_schedule.zig").EmissionView,
     source_path: []const u8,
     out_path: []const u8,
     debug: bool,
@@ -785,6 +789,7 @@ pub fn buildIncrementalObject(
     compile_options: CompileOptions,
     stderr: anytype,
 ) !void {
+    if (view) |emission| try emission.requireEmission(&compiled.verified, compile_options.strict_text);
     const opt_level = emitOptLevel(debug, optimization);
     const emit_std_root = try stdRootFromEnv(allocator);
     defer allocator.free(emit_std_root);
