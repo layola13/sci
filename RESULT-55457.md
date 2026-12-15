@@ -28,5 +28,30 @@
 | Windows set_times_ms | w06.zig:374 | 词法门 write + 环境 openFile + SetFileTime（Windows bound 单列，登记不实现） |
 | sa_std_ssh_sftp_stat | sa_ssh.zig:451 | 远端 SFTP，非本地 fs 面，登记不在本段 |
 
-## 验证（草稿，待实现后填）
+## 验证
 - fail-before（probe_55457.zig 61 例，probe-before.log）：rc=1，fails=32。词法放行+环境操作实改 grant 外 secret：metadata 经 dir/inner link 读逃逸，chmod/utimens/chown 叶链接+dir link+inner link 改逃逸且 outside 被改，lchown 父链逃逸，fifo chmod/utimens 放行，install-root-link metadata/chmod 放行，exact 换链 metadata/chmod 放行。grant 内正常对照、叶链接 metadata/lchown 本身、硬链接边界均 ok。
+- pass-after（probe-after.log，终版树重跑）：rc=0 PROBE PASS 61/61。逃逸拒绝且错误名为 PolicyDenied、outside mode/mtime/uid 未改，grant 内 metadata/chmod/utimens/chown/lchown 正常，叶链接 metadata 报 link 本身、lchown 改 link 本身不触 target，exact 正常、exact 换链拒绝，硬链接边界按登记放行。
+- checkpoint：探针+普查 c2187d2b（fail-before 32/61），实现 e534a974（探针 61/61）后跑回归。
+- Windows 交叉编译门：tools/policy/check-windows-stage.sh rc=0，windows closure analysis: PASS（win-check.log）。Windows 运行时未验（无 wine/Windows 主机），Windows bound 单独立项未做，Windows 元数据面仍词法门/无门 stat（普查表登记）。
+- sa-std-unit no-env：352/364（11 fail + 1 crash），失败名 12 名与 55322 基线 unit-noenv-fails.txt 逐名 diff 空（FAILSET_IDENTICAL），新增 0、消失 0。
+- SA_POLICY_ALLOW_ALL=1：rc=0、error 行 0，364/364 口径不变（unit-allowall.log）。
+
+## 范围（元数据面 bound 采集）
+allow-list 模式下元数据入口改走 bound 采集（父 fd + 叶名 / 对象身份）；allow/audit 环境操作不变；deny/ask 跟随语义改动凭身份 token 过门后环境打开校验身份再 f*，非打开类（lstat/lchown）身份 token 过门后环境执行（同读面 canonicalize/read_link 先例，检查-使用窗口登记）。
+- 入口：sa_fs_metadata、sa_fs_metadata_json（及 sa_std_fs_metadata/_json 转发）、sa_fs_set_permissions、sa_fs_set_times_ms、sa_fs_chown、sa_fs_lchown。句柄型 metadata_* 变体读采集快照，无路径面。exists/try_exists/len 原已 boundSize，未动。
+- bound 层（fs_read_scope.zig 元数据段）：metadataBound（exact grant 环境 lstat 校验钉住身份、grant 根 pinned fd statx、后代父 fd+叶 statx AT_SYMLINK_NOFOLLOW，叶链接报本身、父链不逃逸、dev/mnt 与 grant 一致）；openBoundMeta（exact 身份校验、grant 根 beneath 打开、后代父 fd+叶 openat2 beneath|no_magic|no_symlinks|no_xdev + NOFOLLOW，类型限普通文件/目录）+ chmodBound/utimensBound/chownBound f* 于校验后 fd；lchown 后代父 fd+叶 fchownat AT_SYMLINK_NOFOLLOW 单 syscall 改叶本身。parentLeaf 泛化为 parentLeafIn 复用。
+- 路由（std_fs.zig）：metadataForPath/setPermissionsForPath/setTimesForPath/chownForPath，口径同 55272/55322（allow/audit 环境、allow-list bound、deny/ask 身份校验、denial=10 不变）。chownAmbient 自 chownPath 抽出无门环境实现，避免 token 双消费；chownPath 保留词法门+环境语义。
+- 错误名：ENOENT/EACCES/EPERM/EINVAL/ENOTDIR 保留原名，解析拒绝统一 PolicyDenied=10。
+
+## 残差登记（未做，明说）
+- fchown 句柄型无门：既有登记，本段不扩张。
+- dl/TLS 入界、Windows bound、JS 弱面：按裁定分期/登记，未动。Windows metadataStat 无门、set_times 词法门+环境 SetFileTime，登记待 Windows bound 段。
+- deny/ask 非打开类（metadata lstat、lchown）：身份 token 过门后环境执行，检查-使用窗口登记（同 55272/55322 先例）。
+- 行为变化明说：allow-list 下 grant 内链接（含指向内部）父链 metadata/chmod/times/chown/lchown 拒绝；叶链接 chmod/times/chown（跟随语义）拒绝而非改 target，metadata/lchown 作用于叶本身；fifo/设备/socket 的 chmod/times/chown 拒绝（metadata 仍可读）；exact-file grant 路径被换对象 metadata/chmod 拒绝；不可读文件（mode 000）bound chmod/times/chown 采集打开回 AccessDenied（环境 chmod 本可成功，登记）；grant 根尾斜杠形式 normalizedRequest 拒绝（同 boundSize 先例）；后代 mountpoint metadata dev/mnt 不一致拒绝（no_xdev 口径）。
+- 硬链接、bind mount 之外同 mount 硬链接进 grant 与 grant 内文件不可区分：固有边界（探针 hardlink 例放行登记）；no_xdev 已拒跨 mount 后代。
+- dir entry ino 走枚举快照，无环境 statx 查询面（普查登记）；sa_std_ssh_sftp_stat 为远端面不在本段。
+
+## 提交与待代推
+- 分支 policy-bound-metadata-55457，checkpoint c2187d2b + e534a974 + 终版提交见汇报；推盒内 origin /media/vdb/ruili/51062/sci-work 并 ls-remote 回读。
+- bundle 落 /media/vdb/ruili/55457/（prerequisite f189268），md5 见汇报与段目录 BUNDLE.md5。
+- ruili 无 GitHub 合规凭证，未推 GitHub，待 muse 代推整链 …→55322→本段。
