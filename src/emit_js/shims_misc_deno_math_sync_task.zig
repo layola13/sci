@@ -226,7 +226,12 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  try {
             \\    const p = new globalThis.TextDecoder().decode(__sa_mem_bytes(path_ptr, path_len));
             \\    if (!__sa_policy_fs(p, false)) return 10;
-            \\    return __sa_node_emit(out_ptr, out_len, new globalThis.TextEncoder().encode(fs.readFileSync(p, "utf8")));
+            \\    const fd = fs.openSync(p, "r");
+            \\    try {
+            \\      const fst = fs.fstatSync(fd); const lst = fs.lstatSync(p);
+            \\      if (lst.isSymbolicLink() || fst.dev !== lst.dev || fst.ino !== lst.ino) return 10;
+            \\      return __sa_node_emit(out_ptr, out_len, new globalThis.TextEncoder().encode(fs.readFileSync(fd, "utf8")));
+            \\    } finally { fs.closeSync(fd); }
             \\  } catch (e) { return 1; }
             \\}
             \\
@@ -241,7 +246,10 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  try {
             \\    const p = new globalThis.TextDecoder().decode(__sa_mem_bytes(path_ptr, path_len));
             \\    if (!__sa_policy_fs(p, true)) return 10;
-            \\    if (__sa_num(recursive) !== 0) { fs.rmSync(p, { recursive: true }); return 0; }
+            \\    if (__sa_num(recursive) !== 0) {
+            \\      if (__sa_policy_fs_mode() === "allow-list") return 10;
+            \\      fs.rmSync(p, { recursive: true }); return 0;
+            \\    }
             \\    try { fs.unlinkSync(p); return 0; } catch (e) {}
             \\    fs.rmdirSync(p);
             \\    return 0;
@@ -259,7 +267,15 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  try {
             \\    const p = new globalThis.TextDecoder().decode(__sa_mem_bytes(path_ptr, path_len));
             \\    if (!__sa_policy_fs(p, true)) return 10;
-            \\    fs.writeFileSync(p, __sa_mem_bytes(data_ptr, data_len));
+            \\    let existed = true;
+            \\    try { fs.lstatSync(p); } catch (e) { existed = false; }
+            \\    const fd = fs.openSync(p, existed ? "r+" : "wx");
+            \\    try {
+            \\      const fst = fs.fstatSync(fd); const lst = fs.lstatSync(p);
+            \\      if (lst.isSymbolicLink() || fst.dev !== lst.dev || fst.ino !== lst.ino) return 10;
+            \\      fs.ftruncateSync(fd, 0);
+            \\      fs.writeSync(fd, __sa_mem_bytes(data_ptr, data_len));
+            \\    } finally { fs.closeSync(fd); }
             \\    return 0;
             \\  } catch (e) { return 1; }
             \\}

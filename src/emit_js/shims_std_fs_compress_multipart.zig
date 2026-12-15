@@ -145,6 +145,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  if (fs === null) return 1;
             \\  try {
             \\    const p = new globalThis.TextDecoder().decode(__sa_mem_bytes(path_ptr, path_len));
+            \\    if (!__sa_policy_fs(p, false)) return 10;
             \\    return fs.existsSync(p) ? 0 : 3;
             \\  } catch (e) { return 1; }
             \\}

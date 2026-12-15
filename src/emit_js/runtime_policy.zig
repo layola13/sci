@@ -204,6 +204,65 @@ pub const policy_runtime_js =
     \\    }
     \\    return false;
     \\  }
+    \\  function absolutizeFs(norm, windows) {
+    \\    if (norm === '') norm = '.';
+    \\    const isAbs = norm[0] === '/' || (windows && norm.length >= 2 && norm[1] === ':');
+    \\    if (isAbs) return norm;
+    \\    let cwd = '';
+    \\    try { cwd = globalThis.process.cwd(); } catch (e) {}
+    \\    const cwdNorm = normalizeFsPath(cwd, windows);
+    \\    if (cwdNorm === null) return null;
+    \\    return normalizeFsPath(cwdNorm + '/' + norm, windows);
+    \\  }
+    \\  function boundWithinGrant(entryNorm, pathNorm, windows) {
+    \\    // Bound layer (muse 55630), JS mirror of the native bound
+    \\    // collection as far as Node sync fs allows: the grant root
+    \\    // itself must exist and not be a link (install-root rule),
+    \\    // every existing component below it is lstat-walked and a
+    \\    // symlink component or a device change (no_xdev) denies,
+    \\    // an exact-file grant authorizes only itself. A missing
+    \\    // tail passes the gate so the operation reports its own
+    \\    // not-found/create semantics instead of a denial. Node has
+    \\    // no dirfd-relative open, so a check-to-use race remains
+    \\    // for name-based shims (registered residual); the deno
+    \\    // read/write shims close the leaf race with fd identity.
+    \\    let fs = null;
+    \\    try { fs = (typeof __sa_node_builtin === 'function') ? __sa_node_builtin('node:fs') : globalThis.process.getBuiltinModule('node:fs'); } catch (e) {}
+    \\    if (!fs) return false;
+    \\    const rootAbs = absolutizeFs(entryNorm, windows);
+    \\    const reqAbs = absolutizeFs(pathNorm, windows);
+    \\    if (rootAbs === null || reqAbs === null) return false;
+    \\    let rel;
+    \\    if (reqAbs === rootAbs) rel = [];
+    \\    else if (rootAbs === '/' && reqAbs[0] === '/') rel = reqAbs.slice(1).split('/');
+    \\    else if (reqAbs.startsWith(rootAbs + '/')) rel = reqAbs.slice(rootAbs.length + 1).split('/');
+    \\    else return false;
+    \\    let rootStat;
+    \\    try { rootStat = fs.lstatSync(rootAbs); } catch (e) { return false; }
+    \\    if (rootStat.isSymbolicLink()) return false;
+    \\    if (!rootStat.isDirectory()) return rel.length === 0;
+    \\    let cur = rootAbs;
+    \\    for (const comp of rel) {
+    \\      cur = (cur === '/' ? '' : cur) + '/' + comp;
+    \\      let st;
+    \\      try { st = fs.lstatSync(cur); } catch (e) { return true; }
+    \\      if (st.isSymbolicLink()) return false;
+    \\      if (rootStat.dev && st.dev !== rootStat.dev) return false;
+    \\    }
+    \\    return true;
+    \\  }
+    \\  function fsBoundAllows(list, path) {
+    \\    let windows = false;
+    \\    try { windows = !!(globalThis.process && globalThis.process.platform === 'win32'); } catch (e) {}
+    \\    const pathNorm = normalizeFsPath(path, windows);
+    \\    if (pathNorm === null) return false;
+    \\    for (let entry of list) {
+    \\      const entryNorm = normalizeFsPath(entry, windows);
+    \\      if (entryNorm !== null && normalizedFsAllows(entryNorm, pathNorm)
+    \\          && boundWithinGrant(entryNorm, pathNorm, windows)) return true;
+    \\    }
+    \\    return false;
+    \\  }
     \\  function runKey(raw, windows) {
     \\    // muse 55204 mirror of sa_policy runKeyAlloc: normal-form
     \\    // equality, bare PATH names distinct from cwd-relative
@@ -265,7 +324,7 @@ pub const policy_runtime_js =
     \\    if (cp.mode === 'ask') return 'deny_ask_unhandled';
     \\    // allow-list
     \\    if (resource.kind === 'net') return cp.allow.some((e) => netEntryMatches(e, resource.host, resource.port, resource.direction)) ? 'allow' : 'deny';
-    \\    if (resource.kind === 'fs') return fsListAllows(resource.write ? cp.write : cp.read, resource.path) ? 'allow' : 'deny';
+    \\    if (resource.kind === 'fs') return fsBoundAllows(resource.write ? cp.write : cp.read, resource.path) ? 'allow' : 'deny';
     \\    if (resource.kind === 'str' && category === 'run') return runListAllows(cp.allow, resource.value) ? 'allow' : 'deny';
     \\    if (resource.kind === 'str') return cp.allow.indexOf(resource.value) >= 0 ? 'allow' : 'deny';
     \\    return 'deny';
@@ -285,9 +344,11 @@ pub const policy_runtime_js =
     \\    audit(category, resourceKey(category, resource), 'deny', d === 'deny_ask_unhandled' ? 'ask-unhandled' : 'policy');
     \\    return false;
     \\  }
-    \\  return { check: check };
+    \\  function fsMode() { const st = init(); return st.policy === null ? 'deny' : st.policy.fs.mode; }
+    \\  return { check: check, fsMode: fsMode };
     \\})();
     \\function __sa_policy_fs(path, write) { return __sa_policy.check('fs', { kind: 'fs', path: path, write: write }); }
+    \\function __sa_policy_fs_mode() { return __sa_policy.fsMode(); }
     \\function __sa_policy_net(host, port, direction) { return __sa_policy.check('net', { kind: 'net', host: host, port: port, direction: direction === 'listen' ? 'listen' : 'connect' }); }
     \\function __sa_policy_net_url(url, direction) {
     \\  // URL-form net acquisition (http/ws/sse establishment): gate on the

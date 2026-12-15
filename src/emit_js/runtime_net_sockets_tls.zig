@@ -421,6 +421,7 @@ pub const jsnet_runtime_js_sockets_tls =
     \\    const pems = TLS.processCas.slice();
     \\    if (cfg) {
     \\      for (const f of cfg.caFiles) {
+    \\        if (!__sa_policy_fs(bToStr(f), false)) return { err: 10 };
     \\        try {
     \\          const fs = __sa_node_builtin("node:fs");
     \\          pems.push(fs.readFileSync(bToStr(f), "utf8"));

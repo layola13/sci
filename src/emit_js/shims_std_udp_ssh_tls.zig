@@ -358,6 +358,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const p = __sa_mem_bytes(path, path_len);
             \\  const s = J.bToStr(p);
             \\  if (s.length === 0 || s[0] !== "/") return -22;
+            \\  if (!__sa_policy_fs(s, false)) return 10;
             \\  try {
             \\    const fs = __sa_node_builtin("node:fs");
             \\    J.TLS.processCas.push(fs.readFileSync(s, "utf8"));
@@ -426,6 +427,7 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  const p = __sa_mem_bytes(path, path_len);
             \\  const s = J.bToStr(p);
             \\  if (s.length === 0 || s[0] !== "/") return -22;
+            \\  if (!__sa_policy_fs(s, false)) return 10;
             \\  c.caFiles.push(p.slice());
             \\  return 0;
             \\}
