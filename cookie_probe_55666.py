@@ -98,7 +98,7 @@ for mode in MODES:
     make_fixture(fixture)
     env = dict(env_base)
     env.update(policy_env(mode, fixture))
-    r = subprocess.run([str(check), mode], cwd=fixture, env=env,
+    r = subprocess.run([str(check), mode, str(fixture)], cwd=fixture, env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
     print(r.stdout, end="")
     tally(r.stdout)
@@ -149,8 +149,8 @@ function expectTrue(label, cond) {
   else { console.log("FAIL js " + MODE + " " + label); __fails++; }
 }
 const fs = require("node:fs");
-function load(p) { const slot = { v: 999n }; const rc = sa_cookie_jar_load(1, p, p.length, slot); return [rc, slot.v]; }
-function save(p) { return sa_cookie_jar_save(1, p, p.length); }
+function load(rel) { const p = ROOT + "/" + rel; const slot = { v: 999n }; const rc = sa_cookie_jar_load(1, p, p.length, slot); return [rc, slot.v]; }
+function save(rel) { const p = ROOT + "/" + rel; return sa_cookie_jar_save(1, p, p.length); }
 if (MODE === "legacy" || MODE === "deny" || MODE === "ask") {
   expect("load-grant", load("grant/cookies.txt")[0], 10);
   expect("save-grant-new", save("grant/new.txt"), 10);
@@ -208,7 +208,7 @@ for mode in MODES:
     make_fixture(fixture)
     env = dict(env_base)
     env.update(policy_env(mode, fixture))
-    script = chunk + "\nconst MODE = " + json.dumps(mode) + ";\n" + harness
+    script = chunk + "\nconst MODE = " + json.dumps(mode) + ";\nconst ROOT = " + json.dumps(str(fixture)) + ";\n" + harness
     r = subprocess.run(["node", "-e", script], cwd=fixture, env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
     print(r.stdout, end="")

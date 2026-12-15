@@ -54,7 +54,12 @@
 //! Handles are opaque u64s (0 = invalid), mirroring the JSON/TOML
 //! document surfaces. Status codes are the shared SA_STD_* set
 //! (0 ok, 1 invalid argument, 2 invalid handle, 3 not found,
-//! 5 no memory, 6 io). Time is unix seconds; jar operations take
+//! 5 no memory, 6 io, 10 permission denied). Jar persistence is
+//! host-authority gated (muse 55666, both sides with the JS
+//! shims): load acquires through the fs read bound layer and
+//! save through the fs write bound layer (scoped_file), so a
+//! legacy/deny/ask context or a grant-escaping link denies with
+//! 10 instead of touching the ambient filesystem. Time is unix seconds; jar operations take
 //! an explicit `now` so behavior is deterministic and testable --
 //! the two http hooks are the only functions that read the clock.
 //! Strings handed out through &out_ptr/&out_len are owned by the
@@ -63,6 +68,7 @@
 
 const std = @import("std");
 pub const sio = @import("sio");
+const scoped_file = @import("scoped_file.zig");
 
 pub const OK: i32 = 0;
 pub const ERR_INVALID: i32 = 1;
@@ -70,6 +76,7 @@ pub const ERR_HANDLE: i32 = 2;
 pub const ERR_NOT_FOUND: i32 = 3;
 pub const ERR_NOMEM: i32 = 5;
 pub const ERR_IO: i32 = 6;
+pub const ERR_PERMISSION_DENIED: i32 = 10;
 
 pub const SAMESITE_UNSPECIFIED: u32 = 0;
 pub const SAMESITE_LAX: u32 = 1;
@@ -1398,12 +1405,10 @@ pub export fn sa_cookie_jar_save(handle: u64, path_ptr: ?[*]const u8, path_len: 
         list.append('\n') catch return ERR_NOMEM;
     }
 
-    var file = std.Io.Dir.cwd().createFile(sio.io(), path, .{ .truncate = true }) catch return ERR_IO;
-    defer file.close(sio.io());
-    var wbuf: [8192]u8 = undefined;
-    var w = file.writerStreaming(sio.io(), &wbuf);
-    w.interface.writeAll(list.items) catch return ERR_IO;
-    w.interface.flush() catch return ERR_IO;
+    // muse 55666: write-surface bound acquisition; denial is 10,
+    // every other failure keeps the historical ERR_IO.
+    scoped_file.writeBytes(path, list.items) catch |err|
+        return if (err == error.PolicyDenied) ERR_PERMISSION_DENIED else ERR_IO;
     return OK;
 }
 
@@ -1420,11 +1425,10 @@ pub export fn sa_cookie_jar_load(handle: u64, path_ptr: ?[*]const u8, path_len: 
     const path = constSlice(path_ptr, path_len) orelse return ERR_INVALID;
     if (path.len == 0) return ERR_INVALID;
 
-    var file = std.Io.Dir.cwd().openFile(sio.io(), path, .{}) catch return ERR_IO;
-    defer file.close(sio.io());
-    var rbuf: [8192]u8 = undefined;
-    var r = file.readerStreaming(sio.io(), &rbuf);
-    const data = r.interface.allocRemaining(alloc, .limited(16 * 1024 * 1024)) catch return ERR_IO;
+    // muse 55666: read-surface bound acquisition (historical
+    // 16 MiB cap kept); denial is 10, other failures ERR_IO.
+    const data = scoped_file.readBytesCapped(alloc, path, 16 * 1024 * 1024) catch |err|
+        return if (err == error.PolicyDenied) ERR_PERMISSION_DENIED else ERR_IO;
     defer alloc.free(data);
 
     // Parse everything first: a malformed data line fails the
@@ -1860,6 +1864,11 @@ test "cookie jar: acceptance policies" {
 }
 
 test "cookie jar: netscape persistence round trip" {
+    // muse 55666: persistence is fs-gated; run under an explicit
+    // fs allow context (see test_policy.zig).
+    var test_pol = try @import("test_policy.zig").TestPolicy.installAllowNetFs();
+    test_pol.install();
+    defer test_pol.deinit();
     const path = "sa_cookie_test_netscape.txt";
     const path2 = "sa_cookie_test_netscape2.txt";
     std.Io.Dir.cwd().deleteFile(sio.io(), path) catch {};

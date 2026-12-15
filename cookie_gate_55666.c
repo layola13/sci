@@ -41,14 +41,22 @@ static void expect_true(const char *label, int cond) {
     }
 }
 
-static int32_t do_load(const char *path, uint64_t *loaded) {
+static char rootbuf[4096];
+static const char *abs_path(const char *rel) {
+    static char buf[8192];
+    snprintf(buf, sizeof(buf), "%s/%s", rootbuf, rel);
+    return buf;
+}
+static int32_t do_load(const char *rel, uint64_t *loaded) {
+    const char *path = abs_path(rel);
     uint64_t jar = sa_cookie_jar_new();
     *loaded = 999;
     int32_t rc = sa_cookie_jar_load(jar, (const uint8_t *)path, strlen(path), loaded);
     sa_cookie_jar_free(jar);
     return rc;
 }
-static int32_t do_save(const char *path) {
+static int32_t do_save(const char *rel) {
+    const char *path = abs_path(rel);
     uint64_t jar = sa_cookie_jar_new();
     uint32_t result = 0;
     const char *url = "http://example.com/";
@@ -70,8 +78,9 @@ static int file_contains(const char *path, const char *needle) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 2) return 64;
+    if (argc < 3) return 64;
     mode = argv[1];
+    snprintf(rootbuf, sizeof(rootbuf), "%s", argv[2]);
     uint64_t loaded = 0;
     int deny_all = !strcmp(mode, "legacy") || !strcmp(mode, "deny") || !strcmp(mode, "ask");
     int allow_all = !strcmp(mode, "allow") || !strcmp(mode, "audit") || !strcmp(mode, "allow-all");

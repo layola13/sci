@@ -28,6 +28,21 @@
 //! dl_open is deliberately NOT routed here: native code cannot be
 //! confined by a file grant and stays behind
 //! allowsUnconfinedHostInterop (see sa_std/dlopen.zig).
+//!
+//! writeBytes (muse 55666, cookie jar save) is the write
+//! counterpart: same routing mirrored to the write surface
+//! (muse 55322 std_fs openWriteFileForPath): allow/audit keep the
+//! ambient host grant, allow-list acquires through openBoundWrite
+//! (parent fd + leaf name, exact-file identity, truncation only
+//! after verification), deny/ask only on an identity-bound
+//! one-time token verified by openAmbientVerifiedWrite (a new
+//! object cannot be token-authorized). Windows verifies the
+//! create target before truncation and the opened handle before
+//! any byte moves (windows_bound checkCreateTarget/checkHandle,
+//! the w05/w06 pattern); the check-to-use window there is the
+//! registered Windows residual. It lives here rather than in
+//! std_fs because host-library callers (sa_cookie) cannot import
+//! std_fs without cycling through the sa_std aggregate root.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -157,6 +172,13 @@ pub fn acquire(allocator: std.mem.Allocator, path: []const u8) !ScopedFile {
 /// Acquire and read the whole file (pure-Zig bundle loaders). The
 /// bytes come from the acquired descriptor, never a second lookup.
 pub fn readBytes(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
+    return readBytesCapped(allocator, path, max_file_bytes);
+}
+
+/// readBytes with a caller cap (muse 55666: cookie jar load keeps
+/// its historical 16 MiB limit; over-cap is StreamTooLong, never
+/// a truncation).
+pub fn readBytesCapped(allocator: std.mem.Allocator, path: []const u8, cap: usize) ![]u8 {
     var file = try acquire(allocator, path);
     defer file.deinit();
     if (comptime is_linux) {
@@ -164,7 +186,7 @@ pub fn readBytes(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
         errdefer result.deinit();
         var buf: [16384]u8 = undefined;
         while (true) {
-            const remaining = max_file_bytes - result.items.len;
+            const remaining = cap - result.items.len;
             const want = if (remaining == 0) 1 else @min(buf.len, remaining);
             const rc = std.os.linux.pread(file.fd, &buf, want, @intCast(result.items.len));
             if (std.os.linux.errno(rc) == .INTR) continue;
@@ -183,5 +205,82 @@ pub fn readBytes(allocator: std.mem.Allocator, path: []const u8) ![]u8 {
         // verified; this binds the read itself to the object.)
         try @import("windows_bound.zig").checkHandle(f.inner.handle, file.path(), false);
     }
-    return f.readToEndAlloc(allocator, max_file_bytes);
+    return f.readToEndAlloc(allocator, cap);
+}
+
+fn writeAllFd(fd: i32, bytes: []const u8) !void {
+    // Linux only.
+    var off: usize = 0;
+    while (off < bytes.len) {
+        const rc = std.os.linux.write(fd, bytes.ptr + off, bytes.len - off);
+        if (std.os.linux.errno(rc) == .INTR) continue;
+        if (std.os.linux.errno(rc) != .SUCCESS or rc == 0) return error.InputOutput;
+        off += rc;
+    }
+}
+
+fn ambientWriteBytes(path: []const u8, bytes: []const u8) !void {
+    if (comptime is_linux) {
+        const z = try std.heap.page_allocator.dupeSentinel(u8, path, 0);
+        defer std.heap.page_allocator.free(z);
+        const rc = std.os.linux.open(z.ptr, .{ .ACCMODE = .WRONLY, .CREAT = true, .TRUNC = true, .CLOEXEC = true }, 0o666);
+        switch (std.os.linux.errno(rc)) {
+            .SUCCESS => {},
+            .NOENT => return error.FileNotFound,
+            .NOTDIR => return error.NotDir,
+            .ACCES, .PERM => return error.AccessDenied,
+            .ISDIR => return error.IsDir,
+            else => return error.InputOutput,
+        }
+        const fd: i32 = @intCast(rc);
+        defer _ = std.os.linux.close(fd);
+        return writeAllFd(fd, bytes);
+    }
+    // Windows bound modes: verify the create target before the
+    // truncating open can damage an outside object, then verify
+    // the opened handle before any byte moves. No-op when bound
+    // verification is inactive (allow/audit).
+    if (comptime builtin.os.tag == .windows) try @import("windows_bound.zig").checkCreateTarget(path);
+    const f = try sio.cwd().createFile(path, .{ .truncate = true });
+    defer f.close();
+    if (comptime builtin.os.tag == .windows) {
+        try @import("windows_bound.zig").checkHandle(f.inner.handle, path, true);
+    }
+    try f.writeAll(bytes);
+}
+
+/// Acquire `path` for whole-file writing (create/truncate) under
+/// the active fs policy and write `bytes` to the acquired object.
+/// The gate runs exactly once, here; callers must not pre-gate (a
+/// one-time token would be consumed twice). Denial is
+/// error.PolicyDenied.
+pub fn writeBytes(path: []const u8, bytes: []const u8) !void {
+    if (path.len == 0 or std.mem.indexOfScalar(u8, path, 0) != null)
+        return error.InvalidArgument;
+    if (comptime !is_linux) @import("policy_bootstrap.zig").policyBootstrap();
+    const a = std.heap.page_allocator;
+    const peek = sa_policy.active_context;
+    const token_path = is_linux and peek != null and peek.?.policy.fs.mode != .allow and peek.?.policy.fs.mode != .audit and peek.?.policy.fs.mode != .allow_list;
+    const expected = if (token_path) bound_scope.identityForPath(a, path) catch null else null;
+    const ctx = peek orelse return error.PolicyDenied;
+    const now_ns: i64 = @intCast(std.Io.Clock.awake.now(sio.io()).toNanoseconds());
+    if (!sa_policy.gateInContext(ctx, a, .{ .fs = .{ .path = path, .write = true } }, now_ns))
+        return error.PolicyDenied;
+    const spec = bound_scope.WriteSpec{ .accmode = .WRONLY, .creat = true, .trunc = true };
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => return ambientWriteBytes(path, bytes),
+        .allow_list => {
+            if (comptime !is_linux) return ambientWriteBytes(path, bytes);
+            const obj = try bound_scope.openBoundWrite(a, ctx, path, spec);
+            defer _ = std.os.linux.close(obj.fd);
+            return writeAllFd(obj.fd, bytes);
+        },
+        else => {
+            if (comptime !is_linux) return ambientWriteBytes(path, bytes);
+            const want = expected orelse return error.PolicyDenied;
+            const obj = try bound_scope.openAmbientVerifiedWrite(a, path, spec, want);
+            defer _ = std.os.linux.close(obj.fd);
+            return writeAllFd(obj.fd, bytes);
+        },
+    }
 }

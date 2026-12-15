@@ -235,10 +235,21 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  if (!j) return 2;
             \\  const p = __sa_mem_bytes(path, path_len);
             \\  if (p.length === 0) return 1;
+            \\  const ps = J.bToStr(p);
+            \\  if (!__sa_policy_fs(ps, false)) return 10;
             \\  let data;
             \\  try {
             \\    const fs = __sa_node_builtin("node:fs");
-            \\    data = new Uint8Array(fs.readFileSync(J.bToStr(p)));
+            \\    if (__sa_policy_fs_mode() === "allow-list") {
+            \\      const fd = fs.openSync(ps, "r");
+            \\      try {
+            \\        const fst = fs.fstatSync(fd); const lst = fs.lstatSync(ps);
+            \\        if (lst.isSymbolicLink() || fst.dev !== lst.dev || fst.ino !== lst.ino) return 10;
+            \\        data = new Uint8Array(fs.readFileSync(fd));
+            \\      } finally { fs.closeSync(fd); }
+            \\    } else {
+            \\      data = new Uint8Array(fs.readFileSync(ps));
+            \\    }
             \\  } catch (e) { return 6; }
             \\  const r = J.jarLoad(j, data);
             \\  if (r.error) { J.ckErrSet(r.error); return 1; }
@@ -299,9 +310,25 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
             \\  if (!j) return 2;
             \\  const p = __sa_mem_bytes(path, path_len);
             \\  if (p.length === 0) return 1;
+            \\  const ps = J.bToStr(p);
+            \\  if (!__sa_policy_fs(ps, true)) return 10;
             \\  try {
             \\    const fs = __sa_node_builtin("node:fs");
-            \\    fs.writeFileSync(J.bToStr(p), Buffer.from(J.jarSaveText(j)));
+            \\    const buf = Buffer.from(J.jarSaveText(j));
+            \\    if (__sa_policy_fs_mode() === "allow-list") {
+            \\      let existed = true;
+            \\      try { fs.lstatSync(ps); } catch (e) { existed = false; }
+            \\      const fd = fs.openSync(ps, existed ? fs.constants.O_WRONLY : (fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL));
+            \\      try {
+            \\        const fst = fs.fstatSync(fd); const lst = fs.lstatSync(ps);
+            \\        if (lst.isSymbolicLink() || fst.dev !== lst.dev || fst.ino !== lst.ino) return 10;
+            \\        fs.ftruncateSync(fd, 0);
+            \\        let off = 0;
+            \\        while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+            \\      } finally { fs.closeSync(fd); }
+            \\    } else {
+            \\      fs.writeFileSync(ps, buf);
+            \\    }
             \\  } catch (e) { return 6; }
             \\  return 0;
             \\}
