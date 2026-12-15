@@ -134,6 +134,7 @@ pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
         return;
     }
     ctx.fs_read_identity_key = &resolveReadIdentityKey;
+    ctx.fs_write_identity_key = &resolveWriteIdentityKey;
     if (ctx.policy.fs.mode != .allow_list) {
         if (host_fds != null) return error.HostReadersRequireScopedLinux;
         return;
@@ -143,7 +144,7 @@ pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
     scope.* = .{ .grants = .init(a), .write_dirs = .init(a), .readers = .init(a) };
     errdefer release(a, scope);
     try bindList(a, &scope.grants, ctx.policy.fs.read, false);
-    try bindList(a, &scope.write_dirs, ctx.policy.fs.write, true);
+    try bindList(a, &scope.write_dirs, ctx.policy.fs.write, false);
     if (host_fds) |list| try bindHostReaders(scope, list);
     ctx.native_metadata_scope = .{ .object = scope, .release = release };
 }
@@ -247,6 +248,7 @@ pub fn unlinkEntry(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path
     var best: ?Grant = null;
     var tail: []const u8 = "";
     for (scope.write_dirs.items) |g| {
+        if (!g.directory) continue;
         const rest = suffix(g.label, path) orelse continue;
         if (best != null and best.?.label.len >= g.label.len) continue;
         best = g;
@@ -666,4 +668,324 @@ pub fn readLinkBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_pa
         }
     }
     return error.PolicyDenied;
+}
+
+// ---------------------------------------------------------------------
+// Write-surface bound acquisition (muse 55322). Allow-list write
+// entries acquire/mutate through the pinned grant fd: parent
+// directory resolves beneath the grant (beneath|no_magic|
+// no_symlinks|no_xdev, retained per ruling), the leaf is operated
+// on by name relative to that parent fd and never followed, an
+// exact-file grant opens ambiently only to verify the opened
+// object is the pinned identity before truncation or any write,
+// and every policy failure is PolicyDenied (denial 10 at the entry
+// surface). Truncation is deferred until after identity/type
+// verification, so a swapped-in link or foreign file is never
+// truncated. Metadata/dl/TLS surfaces are later phases; Windows
+// has no equivalent yet (separate item) and JS registers the
+// residual.
+
+pub const WriteSpec = struct {
+    accmode: linux.O.ACCMODE = .WRONLY,
+    creat: bool = false,
+    trunc: bool = false,
+    append: bool = false,
+    excl: bool = false,
+    mode: u32 = 0o666,
+    extra_flags: u32 = 0,
+};
+
+pub fn identityKeyForWritePath(a: std.mem.Allocator, path: []const u8) ![]u8 {
+    return identityKey(a, true, try identityForPath(a, path));
+}
+
+fn resolveWriteIdentityKey(a: std.mem.Allocator, path: []const u8) anyerror![]u8 {
+    return identityKeyForWritePath(a, path);
+}
+
+/// Write-open errno mapping: ordinary filesystem errors keep their
+/// names (ENOENT/EEXIST/EISDIR/ENOTDIR/EACCES), resolution denials
+/// (ELOOP/EXDEV/ENXIO and anything unlisted) fail closed as
+/// PolicyDenied, mirroring the read surface's callsafe contract.
+fn writeCallsafe(rc: usize) !usize {
+    return switch (linux.errno(rc)) {
+        .SUCCESS => rc,
+        .NOENT => error.FileNotFound,
+        .EXIST => error.PathAlreadyExists,
+        .ISDIR => error.IsDir,
+        .NOTDIR => error.NotDir,
+        .ACCES, .PERM => error.AccessDenied,
+        .NOMEM => error.OutOfMemory,
+        .MFILE, .NFILE => error.ProcessFdQuotaExceeded,
+        else => error.PolicyDenied,
+    };
+}
+
+fn writeOpenFlags(spec: WriteSpec) !linux.O {
+    // O_PATH cripples the descriptor and O_TMPFILE creates an
+    // unnamed object outside the leaf-name contract: both are a
+    // policy failure, not a fallback.
+    const forbidden = @as(u32, @bitCast(linux.O{ .PATH = true })) | 0o20000000;
+    if (spec.extra_flags & forbidden != 0) return error.PolicyDenied;
+    const accmode_mask: u32 = 0x3;
+    // NONBLOCK during acquisition so a fifo/device cannot block the
+    // open before its type is verified; cleared afterwards unless
+    // the caller asked for it. NOFOLLOW always: a leaf link is
+    // never the write target. TRUNC is deferred to finishWriteFd.
+    var flags: linux.O = @bitCast((spec.extra_flags & ~accmode_mask) |
+        @as(u32, @bitCast(linux.O{ .CLOEXEC = true, .NONBLOCK = true, .NOFOLLOW = true })));
+    flags.ACCMODE = spec.accmode;
+    flags.CREAT = spec.creat;
+    flags.TRUNC = false;
+    flags.APPEND = spec.append;
+    flags.EXCL = spec.excl;
+    return flags;
+}
+
+fn openatWrite(dir: i32, name: []const u8, spec: WriteSpec, resolve: u64, a: std.mem.Allocator) !i32 {
+    const z = try a.dupeSentinel(u8, name, 0);
+    defer a.free(z);
+    const how = How{
+        .flags = @as(u32, @bitCast(try writeOpenFlags(spec))),
+        .mode = spec.mode,
+        .resolve = resolve,
+    };
+    return @intCast(try writeCallsafe(linux.syscall4(.openat2, @bitCast(@as(isize, dir)), @intFromPtr(z.ptr), @intFromPtr(&how), @sizeOf(How))));
+}
+
+fn finishWriteFd(fd: i32, spec: WriteSpec, anchor: Identity) !BoundObject {
+    errdefer _ = linux.close(fd);
+    const id = try identityOfFd(fd);
+    if (id.kind == 0o040000) return error.IsDir; // S_IFDIR
+    if (id.kind != 0o100000) return error.PolicyDenied; // not S_IFREG
+    if (id.dev_major != anchor.dev_major or id.dev_minor != anchor.dev_minor or id.mount != anchor.mount)
+        return error.PolicyDenied;
+    // Truncate only now: the object is verified to be the granted
+    // regular file, never a swapped-in link or foreign inode.
+    if (spec.trunc) _ = try writeCallsafe(linux.ftruncate(fd, 0));
+    if (spec.extra_flags & @as(u32, @bitCast(linux.O{ .NONBLOCK = true })) == 0) {
+        const fl = try callsafe(linux.fcntl(fd, linux.F.GETFL, 0));
+        var o: linux.O = @bitCast(@as(u32, @truncate(fl)));
+        o.NONBLOCK = false;
+        _ = try callsafe(linux.fcntl(fd, linux.F.SETFL, @as(u32, @bitCast(o))));
+    }
+    return .{ .fd = fd, .identity = id };
+}
+
+const ParentLeaf = struct {
+    parent: i32,
+    leaf: []const u8,
+    anchor: Identity,
+    close_parent: bool,
+    path_buf: []u8,
+
+    fn deinit(self: *const ParentLeaf, a: std.mem.Allocator) void {
+        if (self.close_parent) _ = linux.close(self.parent);
+        a.free(self.path_buf);
+    }
+};
+
+/// Resolve the parent directory of `raw_path` beneath its pinned
+/// write grant and return it with the leaf name. The leaf itself
+/// is never resolved or followed here; each operation acts on the
+/// (parent fd, leaf) pair in one syscall.
+fn parentLeaf(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) !ParentLeaf {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    errdefer a.free(path);
+    const scope = try scopeOf(ctx);
+    const match = findGrant(scope.write_dirs.items, path, true) orelse return error.PolicyDenied;
+    const anchor = match.grant;
+    if (match.tail.len == 0 or match.tail[0] == '/') return error.PolicyDenied;
+    const slash = std.mem.lastIndexOfScalar(u8, match.tail, '/');
+    const leaf = if (slash) |i| match.tail[i + 1 ..] else match.tail;
+    if (leaf.len == 0 or std.mem.eql(u8, leaf, ".")) return error.PolicyDenied;
+    const parent = if (slash) |i|
+        try metaFd(anchor.fd, match.tail[0..i], beneath | no_magic | no_symlinks | no_xdev, a)
+    else
+        anchor.fd;
+    errdefer if (slash != null) {
+        _ = linux.close(parent);
+    };
+    if (!linux.S.ISDIR((try fileInfo(parent)).mode)) return error.NotDir;
+    return .{
+        .parent = parent,
+        .leaf = leaf,
+        .anchor = anchor.identity,
+        .close_parent = slash != null,
+        .path_buf = path,
+    };
+}
+
+/// Streaming write descriptor for an allow-list write grant.
+pub fn openBoundWrite(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, spec: WriteSpec) !BoundObject {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+
+    // Exact-file grant wins over any directory grant (read-surface
+    // precedent): open the named object without following a leaf
+    // link and hand out the descriptor only if it is the pinned
+    // identity. Truncation happens in finishWriteFd, after the
+    // identity check, so a swapped object is never truncated.
+    for (scope.write_dirs.items) |g| {
+        if (g.directory or !std.mem.eql(u8, g.label, path)) continue;
+        // The pinned object must already exist; never create a
+        // replacement inode only to deny it on identity mismatch.
+        var exact_spec = spec;
+        exact_spec.creat = false;
+        exact_spec.excl = false;
+        const fd = try openatWrite(linux.AT.FDCWD, path, exact_spec, 0, a);
+        const id = identityOfFd(fd) catch |err| {
+            _ = linux.close(fd);
+            return err;
+        };
+        if (!std.meta.eql(id, g.identity)) {
+            _ = linux.close(fd);
+            return error.PolicyDenied;
+        }
+        return finishWriteFd(fd, spec, g.identity);
+    }
+
+    const match = findGrant(scope.write_dirs.items, path, true) orelse return error.PolicyDenied;
+    if (match.tail.len == 0) {
+        // The grant root itself is a directory: opening it for
+        // write answers IsDir, never a writable descriptor.
+        const fd = try openatWrite(match.grant.fd, ".", spec, beneath | no_magic | no_symlinks | no_xdev, a);
+        return finishWriteFd(fd, spec, match.grant.identity);
+    }
+    const pl = try parentLeaf(a, ctx, raw_path);
+    defer pl.deinit(a);
+    const fd = try openatWrite(pl.parent, pl.leaf, spec, beneath | no_magic | no_symlinks | no_xdev, a);
+    return finishWriteFd(fd, spec, pl.anchor);
+}
+
+/// Ambient write open verified against an expected identity, for
+/// the token-authorized path (deny/ask mode): the gate consumed a
+/// token bound to `expected`, and the descriptor is handed out
+/// (and truncated) only if the opened object is that identity.
+pub fn openAmbientVerifiedWrite(a: std.mem.Allocator, path: []const u8, spec: WriteSpec, expected: Identity) !BoundObject {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    var exact_spec = spec;
+    exact_spec.creat = false;
+    exact_spec.excl = false;
+    const fd = try openatWrite(linux.AT.FDCWD, path, exact_spec, 0, a);
+    const id = identityOfFd(fd) catch |err| {
+        _ = linux.close(fd);
+        return err;
+    };
+    if (!std.meta.eql(id, expected)) {
+        _ = linux.close(fd);
+        return error.PolicyDenied;
+    }
+    return finishWriteFd(fd, spec, expected);
+}
+
+/// mkdir under a write grant. With `parents`, missing components
+/// are created one by one beneath the pinned grant fd (existing
+/// components must resolve as real directories, never links);
+/// without it, exactly one leaf is created by mkdirat.
+pub fn mkdirBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, mode: u32, parents: bool) !void {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    if (!parents) {
+        const pl = try parentLeaf(a, ctx, raw_path);
+        defer pl.deinit(a);
+        const z = try a.dupeSentinel(u8, pl.leaf, 0);
+        defer a.free(z);
+        _ = try writeCallsafe(linux.mkdirat(pl.parent, z.ptr, @intCast(mode)));
+        return;
+    }
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+    const match = findGrant(scope.write_dirs.items, path, true) orelse return error.PolicyDenied;
+    if (match.tail.len == 0) return; // grant root exists: idempotent
+    if (match.tail[0] == '/') return error.PolicyDenied;
+    var cur = match.grant.fd;
+    var owned = false;
+    defer if (owned) {
+        _ = linux.close(cur);
+    };
+    var it = std.mem.splitScalar(u8, match.tail, '/');
+    while (it.next()) |comp| {
+        if (comp.len == 0) return error.PolicyDenied;
+        const z = try a.dupeSentinel(u8, comp, 0);
+        defer a.free(z);
+        const rc = linux.mkdirat(cur, z.ptr, @intCast(mode));
+        switch (linux.errno(rc)) {
+            .SUCCESS, .EXIST => {},
+            .NOENT => return error.FileNotFound,
+            .NOTDIR => return error.NotDir,
+            .ACCES, .PERM => return error.AccessDenied,
+            else => return error.PolicyDenied,
+        }
+        const next = try metaFd(cur, comp, beneath | no_magic | no_symlinks | no_xdev, a);
+        if (!linux.S.ISDIR((try fileInfo(next)).mode)) {
+            _ = linux.close(next);
+            return error.NotDir;
+        }
+        if (owned) _ = linux.close(cur);
+        cur = next;
+        owned = true;
+    }
+}
+
+/// rename between two (parent fd, leaf) pairs, each resolved
+/// beneath its own write grant. Leaf links are moved as links,
+/// never followed; the grant roots themselves cannot be renamed.
+pub fn renameBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_from: []const u8, raw_to: []const u8) !void {
+    const from = try parentLeaf(a, ctx, raw_from);
+    defer from.deinit(a);
+    const to = try parentLeaf(a, ctx, raw_to);
+    defer to.deinit(a);
+    const fz = try a.dupeSentinel(u8, from.leaf, 0);
+    defer a.free(fz);
+    const tz = try a.dupeSentinel(u8, to.leaf, 0);
+    defer a.free(tz);
+    const rc = linux.syscall5(.renameat2, @bitCast(@as(isize, from.parent)), @intFromPtr(fz.ptr), @bitCast(@as(isize, to.parent)), @intFromPtr(tz.ptr), 0);
+    switch (linux.errno(rc)) {
+        .SUCCESS => {},
+        .NOENT => return error.FileNotFound,
+        .NOTDIR => return error.NotDir,
+        .ISDIR => return error.IsDir,
+        .NOTEMPTY, .EXIST => return error.DirNotEmpty,
+        .ACCES, .PERM => return error.AccessDenied,
+        else => return error.PolicyDenied,
+    }
+}
+
+/// Create a symlink by (parent fd, leaf); the target is stored
+/// verbatim and never resolved or authorized (53197 caliber).
+pub fn symlinkBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, target: []const u8, raw_link: []const u8) !void {
+    const pl = try parentLeaf(a, ctx, raw_link);
+    defer pl.deinit(a);
+    const tz = try a.dupeSentinel(u8, target, 0);
+    defer a.free(tz);
+    const lz = try a.dupeSentinel(u8, pl.leaf, 0);
+    defer a.free(lz);
+    _ = try writeCallsafe(linux.symlinkat(tz.ptr, pl.parent, lz.ptr));
+}
+
+/// Hard link between two (parent fd, leaf) pairs without
+/// following the source leaf.
+pub fn hardLinkBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_from: []const u8, raw_to: []const u8) !void {
+    const from = try parentLeaf(a, ctx, raw_from);
+    defer from.deinit(a);
+    const to = try parentLeaf(a, ctx, raw_to);
+    defer to.deinit(a);
+    const fz = try a.dupeSentinel(u8, from.leaf, 0);
+    defer a.free(fz);
+    const tz = try a.dupeSentinel(u8, to.leaf, 0);
+    defer a.free(tz);
+    _ = try writeCallsafe(linux.linkat(from.parent, fz.ptr, to.parent, tz.ptr, 0));
+}
+
+/// Create a fifo by (parent fd, leaf).
+pub fn mkfifoBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, mode: u32) !void {
+    const pl = try parentLeaf(a, ctx, raw_path);
+    defer pl.deinit(a);
+    const z = try a.dupeSentinel(u8, pl.leaf, 0);
+    defer a.free(z);
+    _ = try writeCallsafe(linux.mknodat(pl.parent, z.ptr, linux.S.IFIFO | @as(u32, @intCast(mode)), 0));
 }

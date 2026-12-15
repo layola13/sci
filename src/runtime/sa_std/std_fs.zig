@@ -49,8 +49,8 @@ pub export fn sa_std_fs_open_write(path_ptr: ?[*]const u8, path_len: u64, trunca
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const file = sio.cwd().createFile(path, .{ .read = true, .truncate = truncate != 0 }) catch |err| return finishErr(err);
+    // Write-surface bound acquisition (muse 55322).
+    const file = openWriteFileForPath(path, .{ .accmode = .RDWR, .creat = true, .trunc = truncate != 0 }) catch |err| return finishErr(err);
     errdefer file.close();
     const handle = registerResource(.{ .file = file }) catch |err| return finishErr(err);
     handle_ptr.* = handle;
@@ -229,8 +229,15 @@ pub export fn sa_std_fs_open_options(path_ptr: ?[*]const u8, path_len: u64, flag
         handle_ptr.* = handle;
         return finish(SA_STD_OK);
     }
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const file = saFsOpenFile(path, flags, create_mode, custom_flags) catch |err| return finishErr(err);
+    // Write branch is write-surface bound acquisition (muse 55322).
+    const file = openWriteFileForPath(path, .{
+        .accmode = if ((flags & 1) != 0 and (flags & (2 | 16)) != 0) .RDWR else if ((flags & (2 | 16)) != 0) .WRONLY else .RDONLY,
+        .creat = (flags & 4) != 0,
+        .trunc = (flags & 8) != 0,
+        .append = (flags & 16) != 0,
+        .mode = create_mode,
+        .extra_flags = custom_flags,
+    }) catch |err| return finishErr(err);
     const handle = registerResource(.{ .file = file }) catch |err| {
         file.close();
         return finishErr(err);
@@ -243,8 +250,7 @@ pub export fn sa_std_fs_open_create_excl(path_ptr: ?[*]const u8, path_len: u64, 
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const file = saFsOpenFile(path, 1 | 2 | 4, 0o666, 128) catch |err| return finishErr(err);
+    const file = openWriteFileForPath(path, .{ .accmode = .RDWR, .creat = true, .excl = true }) catch |err| return finishErr(err);
     const handle = registerResource(.{ .file = file }) catch |err| {
         file.close();
         return finishErr(err);
@@ -514,4 +520,178 @@ pub export fn sa_std_fs_read_link(path_ptr: ?[*]const u8, path_len: u64, out_han
     };
     handle_ptr.* = handle;
     return finish(SA_STD_OK);
+}
+
+// ---------------------------------------------------------------------
+// Write-surface acquisition (muse 55322), mirroring the read
+// surface: allow/audit keep the ambient host grant; allow-list
+// acquires/mutates through the bound layer (parent fd + leaf name,
+// link escape denies with PolicyDenied = 10); deny/ask can only
+// have passed the gate on an identity-bound one-time token, so an
+// ambient write open is verified against the identity captured
+// before the gate consumed that token. Non-open mutations in
+// deny/ask execute ambiently after the identity-token gate (the
+// object must already exist for a token to match, so creation of
+// a new object cannot be token-authorized; the check-use window
+// is registered, as with canonicalize/read_link on the read side).
+
+pub const WriteSpec = bound_scope.WriteSpec;
+
+fn ambientWriteFile(path: []const u8, spec: WriteSpec) !sio.File {
+    if (comptime @import("builtin").os.tag == .linux) {
+        const linux = std.os.linux;
+        const a = std.heap.page_allocator;
+        const z = try a.dupeSentinel(u8, path, 0);
+        defer a.free(z);
+        var flags: linux.O = @bitCast(spec.extra_flags & ~@as(u32, 0x3));
+        flags.ACCMODE = spec.accmode;
+        flags.CREAT = spec.creat;
+        flags.TRUNC = spec.trunc;
+        flags.APPEND = spec.append;
+        flags.EXCL = spec.excl;
+        flags.CLOEXEC = true;
+        const rc = linux.open(z.ptr, flags, @intCast(spec.mode));
+        switch (linux.errno(rc)) {
+            .SUCCESS => return fileFromFd(@intCast(rc)),
+            .NOENT => return error.FileNotFound,
+            .EXIST => return error.PathAlreadyExists,
+            .ISDIR => return error.IsDir,
+            .NOTDIR => return error.NotDir,
+            .ACCES, .PERM => return error.AccessDenied,
+            else => return error.InputOutput,
+        }
+    }
+    // Non-Linux host grant (Windows bound is a separate item):
+    // preserve the previous createFile/openFile behaviour.
+    if (spec.creat) {
+        return sio.cwd().createFile(path, .{
+            .read = spec.accmode != .WRONLY,
+            .truncate = spec.trunc,
+            .exclusive = spec.excl,
+        });
+    }
+    return sio.cwd().openFile(path, .{
+        .mode = if (spec.accmode == .WRONLY) .write_only else .read_write,
+    });
+}
+
+pub fn openWriteFileForPath(path: []const u8, spec: WriteSpec) !sio.File {
+    const a = std.heap.page_allocator;
+    const linux = comptime @import("builtin").os.tag == .linux;
+    const peek = @import("../sa_policy.zig").active_context;
+    const token_path = linux and peek != null and peek.?.policy.fs.mode != .allow and peek.?.policy.fs.mode != .audit and peek.?.policy.fs.mode != .allow_list;
+    const expected = if (token_path) bound_scope.identityForPath(a, path) catch null else null;
+    const ctx = try fsPathContext(path, true);
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => return ambientWriteFile(path, spec),
+        .allow_list => {
+            if (comptime !linux) return ambientWriteFile(path, spec);
+            const obj = try bound_scope.openBoundWrite(a, ctx, path, spec);
+            return fileFromFd(obj.fd);
+        },
+        else => {
+            if (comptime !linux) return ambientWriteFile(path, spec);
+            const want = expected orelse return error.PolicyDenied;
+            const obj = try bound_scope.openAmbientVerifiedWrite(a, path, spec, want);
+            return fileFromFd(obj.fd);
+        },
+    }
+}
+
+/// Whole-file write (create/truncate) through write acquisition.
+pub fn writeWholeFile(path: []const u8, bytes: []const u8) !void {
+    const file = try openWriteFileForPath(path, .{ .accmode = .RDWR, .creat = true, .trunc = true });
+    defer file.close();
+    try file.writeAll(bytes);
+}
+
+pub const MkdirKind = enum { make_path, make_path_mode, mkdir_p, create_dir, create_dir_mode };
+
+pub fn mkdirForPath(path: []const u8, mode: u32, kind: MkdirKind) !void {
+    const ctx = try fsPathContext(path, true);
+    const parents = kind == .make_path or kind == .make_path_mode or kind == .mkdir_p;
+    if (ctx.policy.fs.mode == .allow_list and comptime @import("builtin").os.tag == .linux) {
+        return bound_scope.mkdirBound(std.heap.page_allocator, ctx, path, mode, parents);
+    }
+    switch (kind) {
+        .make_path => try sio.cwd().makePath(path),
+        .make_path_mode => try @import("../sa_std.zig").mkdirPathWithMode(path, @intCast(mode)),
+        .mkdir_p => try @import("../sa_std.zig").mkdirP(path),
+        .create_dir => try sio.cwd().makeDir(path),
+        .create_dir_mode => try @import("../sa_std.zig").lxMkdirat(std.posix.AT.FDCWD, path, @intCast(mode)),
+    }
+}
+
+pub fn renameForPath(from: []const u8, to: []const u8) !void {
+    const ctx = try fsPathContext(from, true);
+    _ = try fsPathContext(to, true);
+    if (ctx.policy.fs.mode == .allow_list and comptime @import("builtin").os.tag == .linux) {
+        return bound_scope.renameBound(std.heap.page_allocator, ctx, from, to);
+    }
+    try sio.cwd().rename(from, sio.cwd(), to);
+}
+
+pub fn symlinkForPath(target: []const u8, link: []const u8) !void {
+    const ctx = try fsPathContext(link, true);
+    if (ctx.policy.fs.mode == .allow_list and comptime @import("builtin").os.tag == .linux) {
+        return bound_scope.symlinkBound(std.heap.page_allocator, ctx, target, link);
+    }
+    try sio.cwd().symLink(target, link, .{});
+}
+
+pub fn hardLinkForPath(from: []const u8, to: []const u8) !void {
+    const ctx = try fsPathContext(from, true);
+    _ = try fsPathContext(to, true);
+    if (ctx.policy.fs.mode == .allow_list and comptime @import("builtin").os.tag == .linux) {
+        return bound_scope.hardLinkBound(std.heap.page_allocator, ctx, from, to);
+    }
+    try @import("../sa_std.zig").lxLink(from, to);
+}
+
+pub fn mkfifoForPath(path: []const u8, mode: u32) !void {
+    const ctx = try fsPathContext(path, true);
+    if (ctx.policy.fs.mode == .allow_list and comptime @import("builtin").os.tag == .linux) {
+        return bound_scope.mkfifoBound(std.heap.page_allocator, ctx, path, mode);
+    }
+    if (comptime @import("builtin").os.tag == .linux) {
+        const linux = std.os.linux;
+        const a = std.heap.page_allocator;
+        const z = try a.dupeSentinel(u8, path, 0);
+        defer a.free(z);
+        const rc = linux.mknodat(linux.AT.FDCWD, z.ptr, linux.S.IFIFO | mode, 0);
+        switch (linux.errno(rc)) {
+            .SUCCESS => return,
+            .EXIST => return error.PathAlreadyExists,
+            .NOENT => return error.FileNotFound,
+            .ACCES, .PERM => return error.AccessDenied,
+            else => return error.InputOutput,
+        }
+    }
+    return error.Unsupported;
+}
+
+/// Copy through bound acquisition on both ends: the source is
+/// read-acquired first (a link-escape source denies before the
+/// destination is created or truncated), the destination is
+/// write-acquired, bytes stream descriptor to descriptor, and
+/// the source permission bits are applied to the destination.
+pub fn copyFileForPath(from: []const u8, to: []const u8) !void {
+    const src = try openReadFileForPath(from, 0);
+    defer src.close();
+    const dst = try openWriteFileForPath(to, .{ .accmode = .RDWR, .creat = true, .trunc = true });
+    defer dst.close();
+    var buf: [8192]u8 = undefined;
+    while (true) {
+        const n = try src.read(&buf);
+        if (n == 0) break;
+        try dst.writeAll(buf[0..n]);
+    }
+    if (comptime @import("builtin").os.tag == .linux) {
+        const linux = std.os.linux;
+        var st: linux.Statx = undefined;
+        const rc = linux.statx(src.inner.handle, "", linux.AT.EMPTY_PATH, .{ .MODE = true }, &st);
+        if (linux.errno(rc) == .SUCCESS and st.mask.MODE) {
+            _ = linux.fchmod(dst.inner.handle, @intCast(st.mode & 0o7777));
+        }
+    }
 }

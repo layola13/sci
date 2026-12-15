@@ -84,13 +84,9 @@ pub export fn sa_deno_make_temp_dir(prefix_ptr: ?[*]const u8, prefix_len: u64) F
     var attempts: u32 = 0;
     while (attempts < 100) : (attempts += 1) {
         const path = tempPathAlloc(allocator, prefix, "") catch |err| return fail(u64, mapError(err));
-        // muse 55061: write gate on the generated candidate path,
-        // before creation; denial creates nothing.
-        if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) {
-            allocator.free(path);
-            return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
-        }
-        sio.cwd().makeDir(path) catch |err| {
+        // muse 55061 write gate; muse 55322 bound parent-fd + leaf
+        // creation in allow-list mode, denial creates nothing.
+        @import("std_fs.zig").mkdirForPath(path, 0o777, .create_dir) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;
             return fail(u64, mapError(err));
@@ -115,11 +111,7 @@ pub export fn sa_deno_make_temp_file(
     var attempts: u32 = 0;
     while (attempts < 100) : (attempts += 1) {
         const path = tempPathAlloc(allocator, prefix, suffix) catch |err| return fail(u64, mapError(err));
-        if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) {
-            allocator.free(path);
-            return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
-        }
-        const file = sio.cwd().createFile(path, .{ .read = true, .exclusive = true }) catch |err| {
+        const file = @import("std_fs.zig").openWriteFileForPath(path, .{ .accmode = .RDWR, .creat = true, .excl = true }) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;
             return fail(u64, mapError(err));

@@ -704,12 +704,16 @@ pub const PolicyContext = struct {
     /// resolver; it returns the identity key for the object the
     /// path currently names, or an error when there is no such
     /// object (then no read token can match: fail closed, and a
-    /// legacy path-keyed read token no longer matches). Write
-    /// tokens keep the path key until the write-surface phase.
+    /// legacy path-keyed read token no longer matches).
     /// Platforms without a bound layer (Windows, JS) leave this
     /// null and keep the path key; that residual is registered
     /// with the Windows bound-object item.
     fs_read_identity_key: ?*const fn (std.mem.Allocator, []const u8) anyerror![]u8 = null,
+    /// muse 55322: same identity binding for fs WRITE tokens. The
+    /// host bound layer installs this resolver on Linux; a legacy
+    /// path-keyed write token no longer matches there. Platforms
+    /// without a bound layer leave this null (registered residual).
+    fs_write_identity_key: ?*const fn (std.mem.Allocator, []const u8) anyerror![]u8 = null,
     policy: Policy,
     tokens: std.array_list.Managed(Token),
 
@@ -851,8 +855,9 @@ pub fn gate(allocator: std.mem.Allocator, resource: Resource, now_ns: i64) bool 
 /// no token can match this call.
 fn tokenKey(context: *const PolicyContext, allocator: std.mem.Allocator, resource: Resource) ?[]u8 {
     switch (resource) {
-        .fs => |fsr| if (!fsr.write) {
-            if (context.fs_read_identity_key) |resolve|
+        .fs => |fsr| {
+            const resolver = if (fsr.write) context.fs_write_identity_key else context.fs_read_identity_key;
+            if (resolver) |resolve|
                 return resolve(allocator, fsr.path) catch null;
         },
         else => {},
