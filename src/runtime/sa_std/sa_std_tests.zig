@@ -377,6 +377,24 @@ test "policy gate intercepts fs.zig and std_fs.zig surfaces (restore-52865)" {
     try std.testing.expectEqual(denied, sa_std.sa_deno_make_temp_dir(prefix.ptr, prefix.len).status);
     const suffix = ".tmp";
     try std.testing.expectEqual(denied, sa_std.sa_deno_make_temp_file(prefix.ptr, prefix.len, suffix.ptr, suffix.len).status);
+
+    // muse 55142: process run gate caliber (POSIX reference for the new
+    // Windows choke-point gate in w04.spawnProcessCwd). Deny-all must
+    // reject run/spawn/exec_capture with PERMISSION_DENIED and no handle.
+    const prog = "/bin/true";
+    const pargv = [_]sa_std.SaProcessArgv{.{ .data = prog.ptr, .len = prog.len }};
+    var phandle: u64 = 999;
+    try std.testing.expectEqual(denied, sa_std.sa_std_process_run(&pargv, 1, &phandle));
+    try std.testing.expectEqual(@as(u64, 0), phandle);
+    phandle = 999;
+    try std.testing.expectEqual(denied, sa_std.sa_std_process_spawn(&pargv, 1, &phandle));
+    try std.testing.expectEqual(@as(u64, 0), phandle);
+    var pcode: u32 = 999;
+    var pout: u64 = 999;
+    var perr: u64 = 999;
+    try std.testing.expectEqual(denied, sa_std.sa_std_process_exec_capture(&pargv, 1, &pcode, &pout, &perr));
+    try std.testing.expectEqual(@as(u64, 0), pout);
+    try std.testing.expectEqual(@as(u64, 0), perr);
 }
 
 test "num checked arithmetic returns exact results incl. boundaries" {

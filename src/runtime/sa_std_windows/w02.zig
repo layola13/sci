@@ -19,6 +19,7 @@ const SA_STD_ERR_INVALID_HANDLE = @import("w01.zig").SA_STD_ERR_INVALID_HANDLE;
 const SA_STD_ERR_IO = @import("w01.zig").SA_STD_ERR_IO;
 const SA_STD_ERR_NOT_FOUND = @import("w01.zig").SA_STD_ERR_NOT_FOUND;
 const SA_STD_ERR_NO_MEMORY = @import("w01.zig").SA_STD_ERR_NO_MEMORY;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_TRUNCATED = @import("w01.zig").SA_STD_ERR_TRUNCATED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
 const SA_STD_STDERR = @import("w01.zig").SA_STD_STDERR;
@@ -158,6 +159,7 @@ pub fn mapError(err: anyerror) i32 {
         error.InvalidArgument => SA_STD_ERR_INVALID_ARGUMENT,
         error.InvalidHandle => SA_STD_ERR_INVALID_HANDLE,
         error.FileNotFound => SA_STD_ERR_NOT_FOUND,
+        error.PolicyDenied => SA_STD_ERR_PERMISSION_DENIED,
         error.AccessDenied, error.PermissionDenied => SA_STD_ERR_ACCESS,
         error.OutOfMemory => SA_STD_ERR_NO_MEMORY,
         error.NameTooLong, error.BadPathName, error.InvalidUtf8, error.InvalidWtf8 => SA_STD_ERR_INVALID_ARGUMENT,

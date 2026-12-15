@@ -139,6 +139,16 @@ pub fn jsonObjectValue(node: JsonNode, key: []const u8) !std.json.Value {
 pub fn spawnProcessCwd(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, mode: ProcessMode, cwd: ?[]const u8, arg0_override: ?[]const u8) !u64 {
     const argv = try argvFromEntries(std.heap.page_allocator, argv_ptr, argv_len);
     defer std.heap.page_allocator.free(argv);
+    // muse 55142: single run gate for every Windows spawn/run/exec export
+    // (w09/w10 all funnel here, incl. stream/ext/exec_capture variants and
+    // spawnProcessNoArgs). Mirrors POSIX spawn.zig spawnProcessConfiguredCwd:
+    // authorize the requested program argv[0] before the compat rewrite
+    // (which reads COMSPEC/SystemRoot and may substitute cmd/powershell)
+    // and before any child exists. Denial is error.PolicyDenied, mapped to
+    // SA_STD_ERR_PERMISSION_DENIED (10) in w02.mapError, same as POSIX.
+    // Env/cwd inheritance is unchanged (child inherits parent env, cwd is
+    // applied by Child.spawn): POSIX gates neither, registered residual.
+    if (!policy_bootstrap.policyAllows(.{ .run = argv[0] })) return error.PolicyDenied;
     var compat = try allocCompatArgv(std.heap.page_allocator, argv, arg0_override);
     defer compat.deinit(std.heap.page_allocator);
 
