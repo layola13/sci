@@ -28,7 +28,7 @@ allow-list 模式下读面入口改走 bound 采集；allow/audit 环境打开�
 ## 回归（终版树）
 - Windows 交叉编译门：tools/policy/check-windows-stage.sh rc=0，windows closure analysis: PASS（win-check.log）。Windows 运行时未验（无 wine/Windows 主机），Windows bound 单独立项未做。
 - sa-std-unit no-env：352 pass / 12 fail（364 total），失败名 12 名与 55204 基线 unit-noenv-fails.txt 逐名 diff 空（FAILSET_IDENTICAL），新增 0、消失 0（unit-noenv.log / unit-noenv-fails.txt）。
-- SA_POLICY_ALLOW_ALL=1：rc=0、error 行 0，364/364 口径不变（unit-allowall.log）。
+- SA_POLICY_ALLOW_ALL=1：rc=0、error 行 0，364/364 口径不变（unit-allowall.log；终版树三跑两绿，一跑 sa_ssh_test ssh server 例 flaky 363/364，复跑 rc=0，unit-allowall2.log）。
 - 探针终版树重跑见 probe-after.log（23/23）。
 
 ## 残差登记（未做，明说）
