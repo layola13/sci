@@ -568,12 +568,15 @@ pub export fn sa_fs_rename(from_path: ?[*]const u8, from_len: u64, to_path: ?[*]
 
 pub export fn sa_fs_make_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    // muse 54911: dir creation mutates the path; gate write like mkdir_p.
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().makePath(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_make_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     mkdirPathWithMode(path, @as(std.posix.mode_t, @intCast(mode))) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -587,12 +590,14 @@ pub export fn sa_fs_mkdir_p(path_ptr: ?[*]const u8, path_len: u64) i32 {
 
 pub export fn sa_fs_create_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().makeDir(path) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
 
 pub export fn sa_fs_create_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     lxMkdirat(std.posix.AT.FDCWD, path, @as(std.posix.mode_t, @intCast(mode))) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }

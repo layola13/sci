@@ -338,6 +338,26 @@ test "policy gate intercepts fs.zig and std_fs.zig surfaces (restore-52865)" {
     try std.testing.expectEqual(denied, sa_std.sa_fs_set_permissions(src.ptr, src.len, 0o600));
     try std.testing.expectEqual(denied, sa_std.sa_fs_set_times_ms(src.ptr, src.len, 0, 0));
     try std.testing.expectEqual(denied, sa_std.sa_fs_symlink(src.ptr, src.len, lnk.ptr, lnk.len));
+
+    // muse 54911: four dir entries had no policy gate (mkdir_p did);
+    // chown/lchown were already gated inside chownPath. Deny-all
+    // must reject all six before touching FS. symlink target stays
+    // stored-only and fchown (handle type) stays ungated: both
+    // registered for muse ruling, not implemented here.
+    const d1 = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/d1", .{&tmp.sub_path});
+    defer allocator.free(d1);
+    const d2 = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/d2", .{&tmp.sub_path});
+    defer allocator.free(d2);
+    const d3 = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/d3", .{&tmp.sub_path});
+    defer allocator.free(d3);
+    const d4 = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}/d4", .{&tmp.sub_path});
+    defer allocator.free(d4);
+    try std.testing.expectEqual(denied, sa_std.sa_fs_make_dir(d1.ptr, d1.len));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_make_dir_mode(d2.ptr, d2.len, 0o755));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_create_dir(d3.ptr, d3.len));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_create_dir_mode(d4.ptr, d4.len, 0o755));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_chown(src.ptr, src.len, 0, 0, 1, 1));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_lchown(src.ptr, src.len, 0, 0, 1, 1));
 }
 
 test "num checked arithmetic returns exact results incl. boundaries" {
