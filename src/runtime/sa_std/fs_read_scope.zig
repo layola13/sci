@@ -4,7 +4,14 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sa_policy = @import("../sa_policy.zig");
 const linux = std.os.linux;
-const Grant = struct { label: []const u8, fd: i32, directory: bool };
+/// `label` is the lexical normal form of the policy entry (muse
+/// 55204 alignment with the sa_policy fs matcher), owned by the
+/// scope allocator. The empty label is the relative-cwd grant
+/// (entry "."). Request paths are normalized the same way before
+/// suffix matching, so "./", "//" and in-grant ".." forms bind to
+/// the same pinned object the matcher authorized; the openat2
+/// beneath/no_symlinks resolution below remains the authority.
+const Grant = struct { label: []u8, fd: i32, directory: bool };
 const Grants = std.array_list.Managed(Grant);
 const Reader = struct { fd: i32, identity: Identity };
 const Scope = struct { grants: Grants, write_dirs: Grants, readers: std.array_list.Managed(Reader) };
@@ -63,8 +70,14 @@ fn fileInfo(fd: i32) !linux.Statx {
 fn release(a: std.mem.Allocator, object: *anyopaque) void {
     const scope: *Scope = @ptrCast(@alignCast(object));
     if (comptime builtin.os.tag == .linux) {
-        for (scope.grants.items) |g| _ = linux.close(g.fd);
-        for (scope.write_dirs.items) |g| _ = linux.close(g.fd);
+        for (scope.grants.items) |g| {
+            _ = linux.close(g.fd);
+            a.free(g.label);
+        }
+        for (scope.write_dirs.items) |g| {
+            _ = linux.close(g.fd);
+            a.free(g.label);
+        }
         for (scope.readers.items) |r| _ = linux.close(r.fd);
     }
     scope.grants.deinit();
@@ -80,9 +93,24 @@ fn saneLabel(label: []const u8) bool {
     return true;
 }
 
-fn rootKey(label: []const u8) []const u8 {
-    if (std.mem.eql(u8, label, "/")) return label;
-    return std.mem.trimEnd(u8, label, "/");
+/// Normal form of a grant label or request path, or null to fail
+/// closed. A normalized form still carrying leading ".." (relative
+/// escape) is rejected by saneLabel, as before alignment.
+fn normalizedLabel(a: std.mem.Allocator, raw: []const u8) !?[]u8 {
+    const norm = (try sa_policy.normalizePathAlloc(a, raw, false)) orelse return null;
+    if (norm.len > 0 and !saneLabel(norm)) {
+        a.free(norm);
+        return null;
+    }
+    return norm;
+}
+
+/// Request-path normal form. A trailing slash keeps its old
+/// fail-closed meaning (the OS would answer ENOTDIR for a file);
+/// alignment covers dot/empty/dotdot components, not that.
+fn normalizedRequest(a: std.mem.Allocator, path: []const u8) !?[]u8 {
+    if (path.len > 1 and path[path.len - 1] == '/') return null;
+    return normalizedLabel(a, path);
 }
 
 /// Trusted bootstrap only, before publication. Labels borrow from the
@@ -113,30 +141,47 @@ pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
 
 fn bindList(a: std.mem.Allocator, grants: *Grants, labels: []const []const u8, directories_only: bool) !void {
     for (labels) |raw| {
-        const label = rootKey(raw);
-        if (!saneLabel(label)) continue;
+        const label = (try normalizedLabel(a, raw)) orelse continue;
         // Unavailable roots grant nothing. Never bind a later request to a
         // previously nonexistent or newly substituted root automatically.
-        const fd = metaFd(linux.AT.FDCWD, label, no_magic | no_symlinks, a) catch |err| switch (err) {
-            error.OutOfMemory, error.ProcessFdQuotaExceeded => return err,
-            else => continue,
+        // The empty label (entry ".") pins the cwd itself.
+        const open_path = if (label.len == 0) "." else label;
+        const fd = metaFd(linux.AT.FDCWD, open_path, no_magic | no_symlinks, a) catch |err| switch (err) {
+            error.OutOfMemory, error.ProcessFdQuotaExceeded => {
+                a.free(label);
+                return err;
+            },
+            else => {
+                a.free(label);
+                continue;
+            },
         };
-        errdefer _ = linux.close(fd);
         const info = fileInfo(fd) catch {
             _ = linux.close(fd);
+            a.free(label);
             continue;
         };
         const directory = linux.S.ISDIR(info.mode);
         if (directories_only and !directory) {
             _ = linux.close(fd);
+            a.free(label);
             continue;
         }
-        try grants.append(.{ .label = label, .fd = fd, .directory = directory });
+        grants.append(.{ .label = label, .fd = fd, .directory = directory }) catch |err| {
+            _ = linux.close(fd);
+            a.free(label);
+            return err;
+        };
     }
 }
 
 fn suffix(label: []const u8, path: []const u8) ?[]const u8 {
     if (std.mem.eql(u8, label, path)) return "";
+    if (label.len == 0) {
+        // Relative-cwd grant: any non-escaping relative path.
+        if (path.len != 0 and path[0] == '/') return null;
+        return path;
+    }
     if (std.mem.eql(u8, label, "/")) {
         if (path.len != 0 and path[0] == '/') return path[1..];
         return null;
@@ -149,9 +194,10 @@ fn suffix(label: []const u8, path: []const u8) ?[]const u8 {
 /// On Linux the checked object itself is stat'ed. A matching label alone is
 /// never enough, and a token with no matching installed object is not a path
 /// capability. The nearest explicitly granted root wins.
-pub fn boundSize(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8) !u64 {
+pub fn boundSize(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) !u64 {
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
-    if (!saneLabel(path)) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
     const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
     const scope: *const Scope = @ptrCast(@alignCast(installed.object));
     var best: ?Grant = null;
@@ -178,9 +224,10 @@ pub fn boundSize(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []co
 /// Remove one named entry in an authorized directory, never the grant itself.
 /// Authorization is on the directory/child-name pair, not the target inode.
 /// unlinkat does not follow the leaf and the parent never comes from cwd.
-pub fn unlinkEntry(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, empty_directory: bool) !void {
+pub fn unlinkEntry(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, empty_directory: bool) !void {
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
-    if (!saneLabel(path)) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
     const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
     const scope: *const Scope = @ptrCast(@alignCast(installed.object));
     var best: ?Grant = null;
@@ -282,9 +329,10 @@ fn readFdBytes(a: std.mem.Allocator, fd: i32, cap: usize) ![]u8 {
     return result.toOwnedSlice();
 }
 
-pub fn readBoundBytes(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, cap: usize) ![]u8 {
+pub fn readBoundBytes(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, cap: usize) ![]u8 {
     if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
-    if (!saneLabel(path)) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
     const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
     const scope: *const Scope = @ptrCast(@alignCast(installed.object));
 

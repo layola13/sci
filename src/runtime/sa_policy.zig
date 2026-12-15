@@ -219,7 +219,7 @@ pub fn decide(policy: *const Policy, resource: Resource) Decision {
                 break :blk if (fsListAllows(list, fsr.path)) .allow else .deny;
             },
             .env => |key| if (stringListHas(cp.allow, key)) .allow else .deny,
-            .run => |program| if (stringListHas(cp.allow, program)) .allow else .deny,
+            .run => |program| if (runListAllows(cp.allow, program)) .allow else .deny,
             .time, .random => .deny,
         },
     };
@@ -449,6 +449,71 @@ pub fn fsListAllows(list: []const []const u8, path: []const u8) bool {
     return fsListAllowsFor(list, path, builtin.os.tag == .windows);
 }
 
+/// Public normal-form access for the bound-object acquisition layer
+/// (fs_read_scope label alignment, muse 55204): the same lexical
+/// normal form the fs matcher compares, so a label and a request
+/// path that the matcher treats as one object also bind and suffix
+/// as one object. Null means invalid (empty, NUL, device namespace,
+/// UNC share escape); the caller must fail closed. Owned by
+/// `allocator`.
+pub fn normalizePathAlloc(allocator: std.mem.Allocator, raw: []const u8, windows: bool) !?[]u8 {
+    return normalizeFsPath(allocator, raw, windows);
+}
+
+// ---------------------------------------------------------------------
+// Run program-path normalization (muse 55204)
+//
+// A run grant names one program, so matching is normal-form
+// EQUALITY, never prefix: "/bin/./sh", "/bin//sh" and
+// "/usr/../bin/sh" are the granted "/bin/sh"; "/bin/bash" is not.
+// Windows semantics fold separators and ASCII case exactly as the
+// fs matcher does. Two forms stay distinct on purpose:
+//   * a bare name ("sh", PATH-searched by the OS) never equals a
+//     cwd-relative path ("./sh", "x/../sh"): different objects.
+//   * no ".exe" (or PATHEXT) completion: "foo" does not match a
+//     "foo.exe" grant. Which file an extensionless Windows spawn
+//     actually runs is acquisition semantics, registered for a
+//     ruling instead of guessed in the matcher.
+// An empty or NUL-bearing entry/program matches nothing (previously
+// an empty entry matched an empty program by exact equality).
+
+fn runKeyAlloc(allocator: std.mem.Allocator, raw: []const u8, windows: bool) !?[]u8 {
+    const norm = (try normalizeFsPath(allocator, raw, windows)) orelse return null;
+    const bare = blk: {
+        if (std.mem.eql(u8, raw, ".") or std.mem.eql(u8, raw, "..")) break :blk false;
+        if (windows and raw.len >= 2 and std.ascii.isAlphabetic(raw[0]) and raw[1] == ':') break :blk false;
+        for (raw) |c| if (fsPathIsSep(c, windows)) break :blk false;
+        break :blk true;
+    };
+    const key = try allocator.alloc(u8, norm.len + 1);
+    key[0] = if (bare) 1 else 2;
+    @memcpy(key[1..], norm);
+    return key;
+}
+
+fn runListAllowsAlloc(allocator: std.mem.Allocator, list: []const []const u8, program: []const u8, windows: bool) !bool {
+    const prog_key = (try runKeyAlloc(allocator, program, windows)) orelse return false;
+    for (list) |entry| {
+        const entry_key = (try runKeyAlloc(allocator, entry, windows)) orelse continue;
+        if (std.mem.eql(u8, entry_key, prog_key)) return true;
+    }
+    return false;
+}
+
+pub fn runListAllowsFor(list: []const []const u8, program: []const u8, windows: bool) bool {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    return runListAllowsAlloc(fba.allocator(), list, program, windows) catch {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        return runListAllowsAlloc(arena.allocator(), list, program, windows) catch false;
+    };
+}
+
+pub fn runListAllows(list: []const []const u8, program: []const u8) bool {
+    return runListAllowsFor(list, program, builtin.os.tag == .windows);
+}
+
 pub fn parseIpv4(text: []const u8) ?u32 {
     var parts = std.mem.splitScalar(u8, text, '.');
     var value: u32 = 0;
@@ -554,11 +619,44 @@ pub fn fsEntriesSubset(child: []const []const u8, parent: []const []const u8) bo
     return fsEntriesSubsetFor(child, parent, builtin.os.tag == .windows);
 }
 
+fn runEntriesSubsetAlloc(allocator: std.mem.Allocator, child: []const []const u8, parent: []const []const u8, windows: bool) !bool {
+    // Derivation narrows on the same normal-form equality decide()
+    // uses: a child "/bin/./sh" derives from a "/bin/sh" parent, a
+    // child "./sh" never derives from a bare "sh" parent.
+    for (child) |entry| {
+        const entry_key = (try runKeyAlloc(allocator, entry, windows)) orelse return false;
+        var covered = false;
+        for (parent) |parent_entry| {
+            const parent_key = (try runKeyAlloc(allocator, parent_entry, windows)) orelse continue;
+            if (std.mem.eql(u8, entry_key, parent_key)) covered = true;
+        }
+        if (!covered) return false;
+    }
+    return true;
+}
+
+pub fn runEntriesSubsetFor(child: []const []const u8, parent: []const []const u8, windows: bool) bool {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    return runEntriesSubsetAlloc(fba.allocator(), child, parent, windows) catch {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        return runEntriesSubsetAlloc(arena.allocator(), child, parent, windows) catch false;
+    };
+}
+
+pub fn runEntriesSubset(child: []const []const u8, parent: []const []const u8) bool {
+    return runEntriesSubsetFor(child, parent, builtin.os.tag == .windows);
+}
+
 pub fn categoryNarrowsTo(child: *const CategoryPolicy, parent: *const CategoryPolicy, category: Category) bool {
     if (!modeNarrowsTo(child.mode, parent.mode)) return false;
     if (child.mode == .allow_list and parent.mode == .allow_list) {
         if (category == .fs) {
             return fsEntriesSubset(child.read, parent.read) and fsEntriesSubset(child.write, parent.write);
+        }
+        if (category == .run) {
+            return runEntriesSubset(child.allow, parent.allow);
         }
         return listSubset(child.allow, parent.allow);
     }
@@ -1132,6 +1230,16 @@ test "policy: context derivation may only narrow" {
     try std.testing.expect(!fsListAllowsFor(&.{"C:\\data"}, "C:data\\file", true));
     try std.testing.expect(!fsEntriesSubsetFor(&.{"/srv/data/../secret"}, &.{"/srv/data"}, false));
     try std.testing.expect(fsEntriesSubsetFor(&.{"/srv/./data/inbox"}, &.{"/srv/data"}, false));
+    // muse 55204: run grants match on normal-form equality.
+    try std.testing.expect(runListAllowsFor(&.{"/bin/sh"}, "/bin/./sh", false));
+    try std.testing.expect(runListAllowsFor(&.{"/bin/sh"}, "/usr/../bin/sh", false));
+    try std.testing.expect(!runListAllowsFor(&.{"/bin/sh"}, "/bin/SH", false));
+    try std.testing.expect(!runListAllowsFor(&.{"sh"}, "./sh", false));
+    try std.testing.expect(!runListAllowsFor(&.{"./sh"}, "sh", false));
+    try std.testing.expect(runListAllowsFor(&.{"C:\\Tools\\Foo.exe"}, "c:/tools/foo.exe", true));
+    try std.testing.expect(!runListAllowsFor(&.{"C:\\tools\\foo.exe"}, "C:\\tools\\foo", true));
+    try std.testing.expect(runEntriesSubsetFor(&.{"/bin/./sh"}, &.{"/bin/sh"}, false));
+    try std.testing.expect(!runEntriesSubsetFor(&.{"./sh"}, &.{"sh"}, false));
     var widening = try parsePolicyJson(allocator, "{\"permissions\":{\"net\":{\"mode\":\"allow\"}}}");
     defer widening.deinit(allocator);
     try std.testing.expectError(error.PolicyWidening, parent.deriveChild(allocator, 3, widening));

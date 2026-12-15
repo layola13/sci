@@ -204,6 +204,25 @@ pub const policy_runtime_js =
     \\    }
     \\    return false;
     \\  }
+    \\  function runKey(raw, windows) {
+    \\    // muse 55204 mirror of sa_policy runKeyAlloc: normal-form
+    \\    // equality, bare PATH names distinct from cwd-relative
+    \\    // paths, no .exe completion.
+    \\    const norm = normalizeFsPath(raw, windows);
+    \\    if (norm === null) return null;
+    \\    let bare = raw !== '.' && raw !== '..';
+    \\    if (windows && raw.length >= 2 && /[A-Za-z]/.test(raw[0]) && raw[1] === ':') bare = false;
+    \\    for (let i = 0; i < raw.length; i++) if (fsIsSep(raw[i], windows)) bare = false;
+    \\    return (bare ? '\x01' : '\x02') + norm;
+    \\  }
+    \\  function runListAllows(list, program) {
+    \\    let windows = false;
+    \\    try { windows = !!(globalThis.process && globalThis.process.platform === 'win32'); } catch (e) {}
+    \\    const progKey = runKey(program, windows);
+    \\    if (progKey === null) return false;
+    \\    for (let entry of list) if (runKey(entry, windows) === progKey) return true;
+    \\    return false;
+    \\  }
     \\  function parseIpv4(t) {
     \\    const parts = t.split('.');
     \\    if (parts.length !== 4) return null;
@@ -247,6 +266,7 @@ pub const policy_runtime_js =
     \\    // allow-list
     \\    if (resource.kind === 'net') return cp.allow.some((e) => netEntryMatches(e, resource.host, resource.port, resource.direction)) ? 'allow' : 'deny';
     \\    if (resource.kind === 'fs') return fsListAllows(resource.write ? cp.write : cp.read, resource.path) ? 'allow' : 'deny';
+    \\    if (resource.kind === 'str' && category === 'run') return runListAllows(cp.allow, resource.value) ? 'allow' : 'deny';
     \\    if (resource.kind === 'str') return cp.allow.indexOf(resource.value) >= 0 ? 'allow' : 'deny';
     \\    return 'deny';
     \\  }
