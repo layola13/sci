@@ -549,7 +549,29 @@ pub fn armTryWithReadExits(
     }
 
     for (0..vb.state.len) |idx| {
-        if (idx == src_idx or exitRegisterSettled(vb, idx, .early)) continue;
+        if (idx == src_idx) continue;
+        // Stage2 F1: the failure successor of `?` exits here, so any
+        // still-live local owner leaks on that path -- a caller-owned
+        // root borrowed across a fallible call and released only after
+        // the `?`, or a transferred owned parameter the callee has not
+        // released yet. The generic settled scan below cannot see
+        // these: its function-wide consumption fallback treats a
+        // release anywhere in the function (e.g. after the `?`) as
+        // settled here. A plain active/locked register with no flags,
+        // origin, lock or interior parent is an owner, not a loan:
+        // incoming borrows carry the borrow_view bit and stay exempt.
+        if (vb.isOrdinaryTextBody()) {
+            const mask = vb.state[idx];
+            if (vb.flags[idx] == 0 and vb.origins[idx] == null and vb.locks[idx] == 0 and
+                vb.interior_parent[idx] == null and vb.interior_root[idx] == null and vb.interior_first_child[idx] == null and
+                (mask & (maskOf(.active) | maskOf(.locked_read) | maskOf(.locked_mut))) != 0 and
+                (mask & maskOf(.borrow_view)) == 0)
+            {
+                const owner_name: ?[]const u8 = if (vb.current_scope) |*scope| scope.nameOf(&vb.metadata.symbols, @intCast(idx)) else null;
+                return trapReport(.early_return_leak, item, vb.current_function_text, vb.current_is_ffi_wrapper, owner_name, null, mask, "local ownership remains at a fallible early return", "release owned values borrowed or transferred across the call before applying ?");
+            }
+        }
+        if (exitRegisterSettled(vb, idx, .early)) continue;
         const src_name = vb.current_scope.?.nameOf(&vb.metadata.symbols, src_id) orelse vb.metadata.symbols.lookupName(vb.current_scope.?.globalId(src_id)) orelse "";
         return trapReport(.early_return_leak, item, vb.current_function_text, vb.current_is_ffi_wrapper, src_name, maskOf(.fallible), src_mask, "early return would leak live registers", null);
     }

@@ -305,3 +305,96 @@ test "stage2 F3: double take of one owning field is rejected" {
         }
     }
 }
+
+// Stage2 F1 (fallible borrow): a borrow does not end the caller's
+// duty, and a transferred owned parameter is the callee's duty. If a
+// `?` early exit can fire while either is still live here, the failure
+// path leaks it even when the success path releases it after the `?`.
+// The early-exit scan must consult the ownership ledger, not only the
+// register masks that a borrow/move call argument leaves settled.
+test "stage2 F1: fallible borrow and transfer failures cannot leak the owner" {
+    const std = @import("std");
+    const a = std.testing.allocator;
+    const trap = @import("common/trap.zig").Trap;
+    const verify_input = @import("verifier/free_annotated_slice.zig").verifyInput;
+    const Case = struct { source: []const u8, want_trap: bool };
+    for ([_]Case{
+        // Borrowed root released only after `?`: failure path leaks it.
+        .{ .source =
+            \\@try_read(&tag: ptr) -> u64!:
+            \\    fee = load tag+0 as u64
+            \\    return fee
+            \\
+            \\@export f(weight: u64) -> u64!:
+            \\    parcel = alloc 8
+            \\    store parcel+0, weight as u64
+            \\    quoted = call @try_read(&parcel)
+            \\    amount = ?quoted
+            \\    !parcel
+            \\    return amount
+        , .want_trap = true },
+        // Borrowed root released before `?`: both paths settled.
+        .{ .source =
+            \\@try_read(&tag: ptr) -> u64!:
+            \\    fee = load tag+0 as u64
+            \\    return fee
+            \\
+            \\@export f(weight: u64) -> u64!:
+            \\    parcel = alloc 8
+            \\    store parcel+0, weight as u64
+            \\    quoted = call @try_read(&parcel)
+            \\    !parcel
+            \\    amount = ?quoted
+            \\    return amount
+        , .want_trap = false },
+        // Transferred owner retained on the callee's failure path.
+        .{ .source =
+            \\@inner(v: u64) -> u64!:
+            \\    return v
+            \\
+            \\@try_consume(^item: ptr, v: u64) -> u64!:
+            \\    r = call @inner(v)
+            \\    amount = ?r
+            \\    !item
+            \\    return amount
+            \\
+            \\@export f(v: u64) -> u64!:
+            \\    parcel = alloc 8
+            \\    result = call @try_consume(^parcel, v)
+            \\    amount = ?result
+            \\    return amount
+        , .want_trap = true },
+        // Transferred owner released before `?`: both paths settled.
+        .{ .source =
+            \\@inner(v: u64) -> u64!:
+            \\    return v
+            \\
+            \\@try_consume(^item: ptr, v: u64) -> u64!:
+            \\    r = call @inner(v)
+            \\    !item
+            \\    amount = ?r
+            \\    return amount
+            \\
+            \\@export f(v: u64) -> u64!:
+            \\    parcel = alloc 8
+            \\    result = call @try_consume(^parcel, v)
+            \\    amount = ?result
+            \\    return amount
+        , .want_trap = false },
+    }) |case| {
+        var flat = try @import("flattener.zig").flatten(a, case.source);
+        defer flat.deinit(a);
+        const result = try verify_input(a, flat.instructions, flat.const_decls, .{ .jobs = 1 }, true);
+        switch (result) {
+            .ok => |ok| {
+                var owned = ok;
+                defer owned.deinit(a);
+                try std.testing.expect(!case.want_trap);
+            },
+            .trap => |report| {
+                try std.testing.expect(case.want_trap);
+                try std.testing.expectEqual(trap.early_return_leak, report.trap);
+            },
+        }
+    }
+}
