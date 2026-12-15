@@ -11,6 +11,7 @@
 //! step; nothing here is reachable from program code yet.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const Category = enum { net, fs, env, run, time, random };
 
@@ -248,13 +249,204 @@ pub fn stringListHas(list: []const []const u8, value: []const u8) bool {
     return false;
 }
 
-pub fn fsListAllows(list: []const []const u8, path: []const u8) bool {
+// ---------------------------------------------------------------------
+// Fs path normalization (muse 55177)
+//
+// Allow-list entries and requested paths are compared in a lexical
+// normal form only; the grant itself is never widened and no I/O is
+// performed (symlink resolution stays with the acquisition layer,
+// e.g. the Linux openat2 bound-object scope). Normal form:
+//   * "." and empty components drop, ".." pops the previous
+//     component, so a request that lexically escapes the granted
+//     prefix no longer matches it (previously "/srv/data/../secret"
+//     matched the "/srv/data" grant by raw prefix).
+//   * ".." at a POSIX/drive/root-relative anchor clamps at the root,
+//     matching OS resolution; leading ".." of a relative path is
+//     kept and must match the entry's leading ".." count exactly.
+//   * Windows semantics (windows=true, the native Windows build and
+//     win32 JS): backslash is a separator, ASCII case folds (drive
+//     letter included), drive-absolute / drive-relative /
+//     root-relative / UNC anchors stay distinct, "\\?\C:\..." and
+//     "\\?\UNC\..." verbatim forms map to their plain anchors, the
+//     "\\.\" device namespace matches nothing, and ".." that would
+//     pop the UNC share is invalid (fail closed). POSIX semantics:
+//     backslash is a filename character and case is significant, so
+//     folding never widens a POSIX grant.
+//   * An empty entry or path, or one containing NUL, matches
+//     nothing (previously an empty entry matched every absolute
+//     path by empty prefix).
+// Allocation is scratch only (stack buffer, heap fallback); failure
+// denies, never allows.
+
+fn fsPathIsSep(c: u8, windows: bool) bool {
+    return c == '/' or (windows and c == '\\');
+}
+
+fn fsPathLower(c: u8) u8 {
+    return std.ascii.toLower(c);
+}
+
+const FsAnchor = enum { relative, absolute, drive_absolute, drive_relative, root_relative, unc };
+
+/// Lexical normal form of `raw`, or null when the form is invalid
+/// (empty, NUL, device namespace, UNC without share, ".." popping
+/// the UNC share). Returned slice is owned by `allocator`.
+fn normalizeFsPath(allocator: std.mem.Allocator, raw_in: []const u8, windows: bool) !?[]u8 {
+    if (raw_in.len == 0) return null;
+    if (std.mem.indexOfScalar(u8, raw_in, 0) != null) return null;
+    var raw = raw_in;
+    var force_unc = false;
+    if (windows and raw.len >= 4 and fsPathIsSep(raw[0], true) and fsPathIsSep(raw[1], true) and raw[2] == '?' and fsPathIsSep(raw[3], true)) {
+        const rest = raw[4..];
+        if (rest.len >= 4 and std.ascii.eqlIgnoreCase(rest[0..3], "UNC") and fsPathIsSep(rest[3], true)) {
+            force_unc = true;
+            raw = rest[4..];
+        } else if (rest.len >= 2 and std.ascii.isAlphabetic(rest[0]) and rest[1] == ':') {
+            raw = rest;
+        } else return null;
+    }
+
+    var anchor_kind: FsAnchor = .relative;
+    var anchor: []const u8 = "";
+    var rest: []const u8 = raw;
+    if (windows and (force_unc or (raw.len >= 2 and fsPathIsSep(raw[0], true) and fsPathIsSep(raw[1], true)))) {
+        // UNC: first two components are server and share, the anchor.
+        var comps = std.array_list.Managed([]const u8).init(allocator);
+        var it = std.mem.tokenizeAny(u8, raw, "/\\");
+        while (it.next()) |comp| try comps.append(comp);
+        if (comps.items.len < 2) return null;
+        const server = comps.items[0];
+        const share = comps.items[1];
+        if (std.mem.eql(u8, server, ".") or std.mem.eql(u8, server, "?")) return null;
+        anchor_kind = .unc;
+        anchor = try std.fmt.allocPrint(allocator, "//{s}/{s}/", .{ server, share });
+        return try finishNormalizeFsPath(allocator, anchor_kind, anchor, comps.items[2..], windows);
+    }
+    if (windows and raw.len >= 2 and std.ascii.isAlphabetic(raw[0]) and raw[1] == ':') {
+        if (raw.len > 2 and fsPathIsSep(raw[2], true)) {
+            anchor_kind = .drive_absolute;
+            anchor = try std.fmt.allocPrint(allocator, "{c}:/", .{fsPathLower(raw[0])});
+            rest = raw[2..];
+        } else {
+            anchor_kind = .drive_relative;
+            anchor = try std.fmt.allocPrint(allocator, "{c}:", .{fsPathLower(raw[0])});
+            rest = raw[2..];
+        }
+    } else if (raw.len > 0 and fsPathIsSep(raw[0], windows)) {
+        anchor_kind = if (windows) .root_relative else .absolute;
+        anchor = "/";
+        rest = raw;
+    }
+    var comps = std.array_list.Managed([]const u8).init(allocator);
+    if (windows) {
+        var it = std.mem.tokenizeAny(u8, rest, "/\\");
+        while (it.next()) |comp| try comps.append(comp);
+    } else {
+        var it = std.mem.tokenizeScalar(u8, rest, '/');
+        while (it.next()) |comp| try comps.append(comp);
+    }
+    return try finishNormalizeFsPath(allocator, anchor_kind, anchor, comps.items, windows);
+}
+
+fn finishNormalizeFsPath(allocator: std.mem.Allocator, anchor_kind: FsAnchor, anchor: []const u8, comps: []const []const u8, windows: bool) !?[]u8 {
+    var stack = std.array_list.Managed([]const u8).init(allocator);
+    for (comps) |comp| {
+        if (std.mem.eql(u8, comp, ".")) continue;
+        if (std.mem.eql(u8, comp, "..")) {
+            if (stack.items.len > 0 and !std.mem.eql(u8, stack.items[stack.items.len - 1], "..")) {
+                _ = stack.pop();
+            } else switch (anchor_kind) {
+                .absolute, .drive_absolute, .root_relative => {}, // clamp at root
+                .unc => return null, // never pop the share: fail closed
+                .relative, .drive_relative => try stack.append(comp),
+            }
+            continue;
+        }
+        try stack.append(comp);
+    }
+    var total: usize = anchor.len;
+    for (stack.items, 0..) |comp, i| total += comp.len + @intFromBool(i > 0);
+    const out = try allocator.alloc(u8, total);
+    var pos: usize = 0;
+    @memcpy(out[pos..][0..anchor.len], anchor);
+    pos += anchor.len;
+    for (stack.items, 0..) |comp, i| {
+        if (i > 0) {
+            out[pos] = '/';
+            pos += 1;
+        }
+        @memcpy(out[pos..][0..comp.len], comp);
+        pos += comp.len;
+    }
+    if (windows) {
+        for (out) |*c| c.* = fsPathLower(c.*);
+    }
+    return out;
+}
+
+fn leadingDotDots(norm: []const u8) usize {
+    var rest = norm;
+    // Skip a drive-relative anchor ("c:../x").
+    if (rest.len >= 2 and rest[1] == ':') rest = rest[2..];
+    var count: usize = 0;
+    while (true) {
+        if (std.mem.eql(u8, rest, "..")) return count + 1;
+        if (std.mem.startsWith(u8, rest, "../")) {
+            count += 1;
+            rest = rest[3..];
+        } else return count;
+    }
+}
+
+/// Prefix match on normal forms. `entry` grants itself and anything
+/// strictly underneath it, component-wise.
+fn normalizedFsAllows(entry: []const u8, path: []const u8) bool {
+    if (entry.len == 0) {
+        // "." (the relative cwd) grants relative paths that do not
+        // escape it; it never grants absolute or ".." paths.
+        if (path.len == 0) return true;
+        if (path[0] == '/') return false;
+        if (path.len >= 2 and path[1] == ':') return false;
+        return leadingDotDots(path) == 0;
+    }
+    if (std.mem.eql(u8, entry, path)) return true;
+    if (!std.mem.startsWith(u8, path, entry)) return false;
+    // A leading-".." entry grants only the same ".." depth: ".."
+    // itself must not grant "../.." (the grandparent).
+    const entry_dots = leadingDotDots(entry);
+    if (entry_dots > 0 and leadingDotDots(path) != entry_dots) return false;
+    if (entry[entry.len - 1] == '/') return true; // root anchors: "/", "c:/", "//srv/share/"
+    if (entry.len == 2 and entry[1] == ':') {
+        // Drive-relative cwd ("c:") grants "c:file" but neither the
+        // drive-absolute "c:/file" nor an escaping "c:../file".
+        return path.len > 2 and path[2] != '/' and leadingDotDots(path) == 0;
+    }
+    return path.len > entry.len and path[entry.len] == '/';
+}
+
+fn fsListAllowsAlloc(allocator: std.mem.Allocator, list: []const []const u8, path: []const u8, windows: bool) !bool {
+    const path_norm = (try normalizeFsPath(allocator, path, windows)) orelse return false;
     for (list) |entry| {
-        const prefix = std.mem.trimEnd(u8, entry, "/");
-        if (std.mem.eql(u8, path, prefix)) return true;
-        if (std.mem.startsWith(u8, path, prefix) and path.len > prefix.len and path[prefix.len] == '/') return true;
+        const entry_norm = (try normalizeFsPath(allocator, entry, windows)) orelse continue;
+        if (normalizedFsAllows(entry_norm, path_norm)) return true;
     }
     return false;
+}
+
+/// `windows` selects Windows path semantics; the native wrapper
+/// below passes the build target, tests/probes pass it explicitly.
+pub fn fsListAllowsFor(list: []const []const u8, path: []const u8, windows: bool) bool {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    return fsListAllowsAlloc(fba.allocator(), list, path, windows) catch {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        return fsListAllowsAlloc(arena.allocator(), list, path, windows) catch false;
+    };
+}
+
+pub fn fsListAllows(list: []const []const u8, path: []const u8) bool {
+    return fsListAllowsFor(list, path, builtin.os.tag == .windows);
 }
 
 pub fn parseIpv4(text: []const u8) ?u32 {
@@ -331,19 +523,35 @@ pub fn listSubset(child: []const []const u8, parent: []const []const u8) bool {
     return true;
 }
 
-pub fn fsEntriesSubset(child: []const []const u8, parent: []const []const u8) bool {
-    // A child fs prefix narrows a parent prefix when it equals it or
-    // lives strictly underneath it.
+fn fsEntriesSubsetAlloc(allocator: std.mem.Allocator, child: []const []const u8, parent: []const []const u8, windows: bool) !bool {
+    // A child fs prefix narrows a parent prefix when its normal form
+    // equals the parent's or lives strictly underneath it. Comparing
+    // normal forms is load-bearing: a child entry "/srv/data/../secret"
+    // must not derive from a "/srv/data" parent (muse 55177).
     for (child) |entry| {
+        const entry_norm = (try normalizeFsPath(allocator, entry, windows)) orelse return false;
         var covered = false;
         for (parent) |parent_entry| {
-            const prefix = std.mem.trimEnd(u8, parent_entry, "/");
-            if (std.mem.eql(u8, entry, prefix)) covered = true;
-            if (std.mem.startsWith(u8, entry, prefix) and entry.len > prefix.len and entry[prefix.len] == '/') covered = true;
+            const parent_norm = (try normalizeFsPath(allocator, parent_entry, windows)) orelse continue;
+            if (normalizedFsAllows(parent_norm, entry_norm)) covered = true;
         }
         if (!covered) return false;
     }
     return true;
+}
+
+pub fn fsEntriesSubsetFor(child: []const []const u8, parent: []const []const u8, windows: bool) bool {
+    var buf: [8192]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&buf);
+    return fsEntriesSubsetAlloc(fba.allocator(), child, parent, windows) catch {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        return fsEntriesSubsetAlloc(arena.allocator(), child, parent, windows) catch false;
+    };
+}
+
+pub fn fsEntriesSubset(child: []const []const u8, parent: []const []const u8) bool {
+    return fsEntriesSubsetFor(child, parent, builtin.os.tag == .windows);
 }
 
 pub fn categoryNarrowsTo(child: *const CategoryPolicy, parent: *const CategoryPolicy, category: Category) bool {
@@ -909,6 +1117,21 @@ test "policy: context derivation may only narrow" {
     try std.testing.expectEqual(Decision.allow, decide(&child.policy, .{ .fs = .{ .path = "/data/inbox/x", .write = false } }));
     try std.testing.expectEqual(Decision.deny, decide(&child.policy, .{ .fs = .{ .path = "/data/other", .write = false } }));
 
+    // muse 55177: lexical path normalization. ".." must not escape a
+    // grant, in requests or in derived child entries; Windows forms
+    // (backslash/drive/UNC/case) match only under Windows semantics,
+    // POSIX case and backslash stay significant.
+    try std.testing.expect(!fsListAllowsFor(&.{"/srv/data"}, "/srv/data/../secret", false));
+    try std.testing.expect(fsListAllowsFor(&.{"/srv/data"}, "/srv//./data/sub/../file", false));
+    try std.testing.expect(!fsListAllowsFor(&.{"/srv/data"}, "/SRV/DATA/file", false));
+    try std.testing.expect(!fsListAllowsFor(&.{"/srv/data"}, "/srv/data\\file", false));
+    try std.testing.expect(!fsListAllowsFor(&.{""}, "/etc/passwd", false));
+    try std.testing.expect(fsListAllowsFor(&.{"C:\\data"}, "c:/DATA/File", true));
+    try std.testing.expect(!fsListAllowsFor(&.{"C:/data"}, "C:/data/../secret", true));
+    try std.testing.expect(fsListAllowsFor(&.{"\\\\server\\share\\data"}, "//SERVER/share/data/file", true));
+    try std.testing.expect(!fsListAllowsFor(&.{"C:\\data"}, "C:data\\file", true));
+    try std.testing.expect(!fsEntriesSubsetFor(&.{"/srv/data/../secret"}, &.{"/srv/data"}, false));
+    try std.testing.expect(fsEntriesSubsetFor(&.{"/srv/./data/inbox"}, &.{"/srv/data"}, false));
     var widening = try parsePolicyJson(allocator, "{\"permissions\":{\"net\":{\"mode\":\"allow\"}}}");
     defer widening.deinit(allocator);
     try std.testing.expectError(error.PolicyWidening, parent.deriveChild(allocator, 3, widening));

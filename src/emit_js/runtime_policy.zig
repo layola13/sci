@@ -117,12 +117,90 @@ pub const policy_runtime_js =
     \\    const line = '{"ts_ns":' + ts + ',"context":1,"category":' + JSON.stringify(category) + ',"resource":' + JSON.stringify(resource) + ',"decision":' + JSON.stringify(decision) + ',"source":' + JSON.stringify(source) + '}' + String.fromCharCode(10);
     \\    try { fs.appendFileSync(state.auditPath, line); } catch (e) {}
     \\  }
+    \\  function fsIsSep(c, windows) { return c === '/' || (windows && c === '\\'); }
+    \\  function normalizeFsPath(rawIn, windows) {
+    \\    // Lexical normal form only (muse 55177), mirror of sa_policy.zig:
+    \\    // dot segments resolve, Windows separators/drive/UNC/case fold
+    \\    // only under Windows semantics, invalid forms return null.
+    \\    if (typeof rawIn !== 'string' || rawIn.length === 0 || rawIn.indexOf('\0') >= 0) return null;
+    \\    let raw = rawIn;
+    \\    let forceUnc = false;
+    \\    if (windows && raw.length >= 4 && fsIsSep(raw[0], true) && fsIsSep(raw[1], true) && raw[2] === '?' && fsIsSep(raw[3], true)) {
+    \\      const rest = raw.slice(4);
+    \\      if (rest.length >= 4 && rest.slice(0, 3).toLowerCase() === 'unc' && fsIsSep(rest[3], true)) { forceUnc = true; raw = rest.slice(4); }
+    \\      else if (rest.length >= 2 && /[A-Za-z]/.test(rest[0]) && rest[1] === ':') raw = rest;
+    \\      else return null;
+    \\    }
+    \\    const splitComps = (text) => text.split(windows ? /[\\/]+/ : /\/+/).filter((c) => c.length > 0);
+    \\    let anchorKind = 'relative';
+    \\    let anchor = '';
+    \\    let comps;
+    \\    if (windows && (forceUnc || (raw.length >= 2 && fsIsSep(raw[0], true) && fsIsSep(raw[1], true)))) {
+    \\      comps = splitComps(raw);
+    \\      if (comps.length < 2 || comps[0] === '.' || comps[0] === '?') return null;
+    \\      anchorKind = 'unc';
+    \\      anchor = '//' + comps[0] + '/' + comps[1] + '/';
+    \\      comps = comps.slice(2);
+    \\    } else if (windows && raw.length >= 2 && /[A-Za-z]/.test(raw[0]) && raw[1] === ':') {
+    \\      if (raw.length > 2 && fsIsSep(raw[2], true)) { anchorKind = 'drive_absolute'; anchor = raw[0].toLowerCase() + ':/'; }
+    \\      else { anchorKind = 'drive_relative'; anchor = raw[0].toLowerCase() + ':'; }
+    \\      comps = splitComps(raw.slice(2));
+    \\    } else if (raw.length > 0 && fsIsSep(raw[0], windows)) {
+    \\      anchorKind = windows ? 'root_relative' : 'absolute';
+    \\      anchor = '/';
+    \\      comps = splitComps(raw);
+    \\    } else {
+    \\      comps = splitComps(raw);
+    \\    }
+    \\    const stack = [];
+    \\    for (const comp of comps) {
+    \\      if (comp === '.') continue;
+    \\      if (comp === '..') {
+    \\        if (stack.length > 0 && stack[stack.length - 1] !== '..') stack.pop();
+    \\        else if (anchorKind === 'absolute' || anchorKind === 'drive_absolute' || anchorKind === 'root_relative') {}
+    \\        else if (anchorKind === 'unc') return null;
+    \\        else stack.push(comp);
+    \\        continue;
+    \\      }
+    \\      stack.push(comp);
+    \\    }
+    \\    let out = anchor + stack.join('/');
+    \\    if (windows) out = out.replace(/[A-Z]/g, (c) => c.toLowerCase());
+    \\    return out;
+    \\  }
+    \\  function leadingDotDots(norm) {
+    \\    let rest = norm;
+    \\    if (rest.length >= 2 && rest[1] === ':') rest = rest.slice(2);
+    \\    let count = 0;
+    \\    while (true) {
+    \\      if (rest === '..') return count + 1;
+    \\      if (rest.startsWith('../')) { count += 1; rest = rest.slice(3); }
+    \\      else return count;
+    \\    }
+    \\  }
+    \\  function normalizedFsAllows(entry, path) {
+    \\    if (entry.length === 0) {
+    \\      if (path.length === 0) return true;
+    \\      if (path[0] === '/') return false;
+    \\      if (path.length >= 2 && path[1] === ':') return false;
+    \\      return leadingDotDots(path) === 0;
+    \\    }
+    \\    if (entry === path) return true;
+    \\    if (!path.startsWith(entry)) return false;
+    \\    const entryDots = leadingDotDots(entry);
+    \\    if (entryDots > 0 && leadingDotDots(path) !== entryDots) return false;
+    \\    if (entry.endsWith('/')) return true;
+    \\    if (entry.length === 2 && entry[1] === ':') return path.length > 2 && path[2] !== '/' && leadingDotDots(path) === 0;
+    \\    return path.length > entry.length && path[entry.length] === '/';
+    \\  }
     \\  function fsListAllows(list, path) {
+    \\    let windows = false;
+    \\    try { windows = !!(globalThis.process && globalThis.process.platform === 'win32'); } catch (e) {}
+    \\    const pathNorm = normalizeFsPath(path, windows);
+    \\    if (pathNorm === null) return false;
     \\    for (let entry of list) {
-    \\      let prefix = entry;
-    \\      while (prefix.endsWith('/')) prefix = prefix.slice(0, -1);
-    \\      if (path === prefix) return true;
-    \\      if (path.length > prefix.length && path.startsWith(prefix) && path.charAt(prefix.length) === '/') return true;
+    \\      const entryNorm = normalizeFsPath(entry, windows);
+    \\      if (entryNorm !== null && normalizedFsAllows(entryNorm, pathNorm)) return true;
     \\    }
     \\    return false;
     \\  }
