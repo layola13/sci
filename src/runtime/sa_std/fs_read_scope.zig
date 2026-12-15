@@ -686,7 +686,7 @@ pub fn readLinkBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_pa
 // residual.
 
 pub const WriteSpec = struct {
-    accmode: linux.O.ACCMODE = .WRONLY,
+    accmode: std.posix.ACCMODE = .WRONLY,
     creat: bool = false,
     trunc: bool = false,
     append: bool = false,
@@ -725,7 +725,7 @@ fn writeOpenFlags(spec: WriteSpec) !linux.O {
     // O_PATH cripples the descriptor and O_TMPFILE creates an
     // unnamed object outside the leaf-name contract: both are a
     // policy failure, not a fallback.
-    const forbidden = @as(u32, @bitCast(linux.O{ .PATH = true })) | 0o20000000;
+    const forbidden = @as(u32, @bitCast(linux.O{ .PATH = true, .TMPFILE = true }));
     if (spec.extra_flags & forbidden != 0) return error.PolicyDenied;
     const accmode_mask: u32 = 0x3;
     // NONBLOCK during acquisition so a fifo/device cannot block the
@@ -745,9 +745,11 @@ fn writeOpenFlags(spec: WriteSpec) !linux.O {
 fn openatWrite(dir: i32, name: []const u8, spec: WriteSpec, resolve: u64, a: std.mem.Allocator) !i32 {
     const z = try a.dupeSentinel(u8, name, 0);
     defer a.free(z);
+    const flags = try writeOpenFlags(spec);
     const how = How{
-        .flags = @as(u32, @bitCast(try writeOpenFlags(spec))),
-        .mode = spec.mode,
+        .flags = @as(u32, @bitCast(flags)),
+        // openat2 rejects a nonzero mode without O_CREAT/O_TMPFILE.
+        .mode = if (flags.CREAT) spec.mode else 0,
         .resolve = resolve,
     };
     return @intCast(try writeCallsafe(linux.syscall4(.openat2, @bitCast(@as(isize, dir)), @intFromPtr(z.ptr), @intFromPtr(&how), @sizeOf(How))));
