@@ -698,6 +698,18 @@ pub const PolicyContext = struct {
         object: *anyopaque,
         release: *const fn (std.mem.Allocator, *anyopaque) void,
     } = null,
+    /// muse 55272 bound-object ruling: one-time fs READ tokens bind
+    /// to object identity (dev/mnt/inode/type), not to a path. The
+    /// host bound layer (fs_read_scope on Linux) installs this
+    /// resolver; it returns the identity key for the object the
+    /// path currently names, or an error when there is no such
+    /// object (then no read token can match: fail closed, and a
+    /// legacy path-keyed read token no longer matches). Write
+    /// tokens keep the path key until the write-surface phase.
+    /// Platforms without a bound layer (Windows, JS) leave this
+    /// null and keep the path key; that residual is registered
+    /// with the Windows bound-object item.
+    fs_read_identity_key: ?*const fn (std.mem.Allocator, []const u8) anyerror![]u8 = null,
     policy: Policy,
     tokens: std.array_list.Managed(Token),
 
@@ -762,7 +774,7 @@ pub const PolicyContext = struct {
     pub fn decideWithTokens(self: *PolicyContext, allocator: std.mem.Allocator, resource: Resource, now_ns: i64) Decision {
         const base = decide(&self.policy, resource);
         if (base == .allow or base == .allow_audit) return base;
-        const key = resourceKey(allocator, resource) catch return base;
+        const key = tokenKey(self, allocator, resource) orelse return base;
         defer allocator.free(key);
         if (self.consumeToken(allocator, resource.category(), key, now_ns)) return .allow;
         return base;
@@ -833,6 +845,21 @@ pub fn gate(allocator: std.mem.Allocator, resource: Resource, now_ns: i64) bool 
     return gateInContext(active_context orelse return false, allocator, resource, now_ns);
 }
 
+/// The key a one-time token must carry to authorize `resource`.
+/// Fs reads with an installed identity resolver bind to the object
+/// (muse 55272); everything else keeps the resource key. Null means
+/// no token can match this call.
+fn tokenKey(context: *const PolicyContext, allocator: std.mem.Allocator, resource: Resource) ?[]u8 {
+    switch (resource) {
+        .fs => |fsr| if (!fsr.write) {
+            if (context.fs_read_identity_key) |resolve|
+                return resolve(allocator, fsr.path) catch null;
+        },
+        else => {},
+    }
+    return resourceKey(allocator, resource) catch null;
+}
+
 /// Keep one authority snapshot for an operation's decision and object lookup.
 pub fn gateInContext(context: *PolicyContext, allocator: std.mem.Allocator, resource: Resource, now_ns: i64) bool {
     const base = decide(&context.policy, resource);
@@ -843,7 +870,7 @@ pub fn gateInContext(context: *PolicyContext, allocator: std.mem.Allocator, reso
             return true;
         },
         .deny, .deny_ask_unhandled => {
-            const key = resourceKey(allocator, resource) catch null;
+            const key = tokenKey(context, allocator, resource);
             defer if (key) |owned| allocator.free(owned);
             if (key) |key_text| {
                 if (context.consumeToken(allocator, resource.category(), key_text, now_ns)) {

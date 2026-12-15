@@ -11,16 +11,24 @@ const linux = std.os.linux;
 /// suffix matching, so "./", "//" and in-grant ".." forms bind to
 /// the same pinned object the matcher authorized; the openat2
 /// beneath/no_symlinks resolution below remains the authority.
-const Grant = struct { label: []u8, fd: i32, directory: bool };
+const Grant = struct { label: []u8, fd: i32, directory: bool, identity: Identity };
 const Grants = std.array_list.Managed(Grant);
 const Reader = struct { fd: i32, identity: Identity };
 const Scope = struct { grants: Grants, write_dirs: Grants, readers: std.array_list.Managed(Reader) };
-const Identity = struct {
+/// Object identity (muse 55272 ruling): device, mount, inode and
+/// type (S_IFMT bits). Tokens and post-open verification bind to
+/// this, never to a path string.
+pub const Identity = struct {
     dev_major: u32,
     dev_minor: u32,
     mount: u64,
     inode: u64,
+    kind: u32,
 };
+
+/// A descriptor acquired from the bound layer plus the identity
+/// verified on the opened object itself.
+pub const BoundObject = struct { fd: i32, identity: Identity };
 const How = extern struct { flags: u64, mode: u64 = 0, resolve: u64 };
 // Linux UAPI openat2.h. Root acquisition may cross trusted mount boundaries;
 // descendant lookup may not cross a mount, follow links or escape its dirfd.
@@ -125,6 +133,7 @@ pub fn install(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext) !void {
         if (host_fds != null) return error.HostReadersRequireScopedLinux;
         return;
     }
+    ctx.fs_read_identity_key = &resolveReadIdentityKey;
     if (ctx.policy.fs.mode != .allow_list) {
         if (host_fds != null) return error.HostReadersRequireScopedLinux;
         return;
@@ -167,7 +176,12 @@ fn bindList(a: std.mem.Allocator, grants: *Grants, labels: []const []const u8, d
             a.free(label);
             continue;
         }
-        grants.append(.{ .label = label, .fd = fd, .directory = directory }) catch |err| {
+        const identity = identityOfFd(fd) catch {
+            _ = linux.close(fd);
+            a.free(label);
+            continue;
+        };
+        grants.append(.{ .label = label, .fd = fd, .directory = directory, .identity = identity }) catch |err| {
             _ = linux.close(fd);
             a.free(label);
             return err;
@@ -265,12 +279,59 @@ pub fn unlinkEntry(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path
     }
 }
 
-fn regularIdentity(fd: i32) !Identity {
+fn identityOfFd(fd: i32) !Identity {
     var st: linux.Statx = undefined;
     _ = try callsafe(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .TYPE = true, .INO = true, .MNT_ID = true }, &st));
-    if (!st.mask.TYPE or !st.mask.INO or !st.mask.MNT_ID or !linux.S.ISREG(st.mode))
-        return error.PolicyDenied;
-    return .{ .dev_major = st.dev_major, .dev_minor = st.dev_minor, .mount = st.mnt_id, .inode = st.ino };
+    if (!st.mask.TYPE or !st.mask.INO or !st.mask.MNT_ID) return error.PolicyDenied;
+    return .{
+        .dev_major = st.dev_major,
+        .dev_minor = st.dev_minor,
+        .mount = st.mnt_id,
+        .inode = st.ino,
+        .kind = st.mode & 0o170000, // S_IFMT
+    };
+}
+
+fn regularIdentity(fd: i32) !Identity {
+    const id = try identityOfFd(fd);
+    if (id.kind != 0o100000) return error.PolicyDenied; // S_IFREG
+    return id;
+}
+
+/// Identity of the object `path` currently names, following links
+/// (the object a read open would acquire). Host/token use only:
+/// guest authorization never rests on this ambient lookup alone;
+/// acquisition re-verifies identity on the opened descriptor.
+pub fn identityForPath(a: std.mem.Allocator, path: []const u8) !Identity {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const z = try a.dupeSentinel(u8, path, 0);
+    defer a.free(z);
+    var st: linux.Statx = undefined;
+    _ = try callsafe(linux.statx(linux.AT.FDCWD, z.ptr, 0, .{ .TYPE = true, .INO = true, .MNT_ID = true }, &st));
+    if (!st.mask.TYPE or !st.mask.INO or !st.mask.MNT_ID) return error.PolicyDenied;
+    return .{
+        .dev_major = st.dev_major,
+        .dev_minor = st.dev_minor,
+        .mount = st.mnt_id,
+        .inode = st.ino,
+        .kind = st.mode & 0o170000,
+    };
+}
+
+/// Canonical token key for an object identity. The host mints fs
+/// read tokens with exactly this string (see identityKeyForPath).
+pub fn identityKey(a: std.mem.Allocator, write: bool, id: Identity) ![]u8 {
+    return std.fmt.allocPrint(a, "{s}:obj:dev={d}:{d},mnt={d},ino={d},type={o}", .{
+        if (write) "write" else "read", id.dev_major, id.dev_minor, id.mount, id.inode, id.kind,
+    });
+}
+
+pub fn identityKeyForPath(a: std.mem.Allocator, path: []const u8) ![]u8 {
+    return identityKey(a, false, try identityForPath(a, path));
+}
+
+fn resolveReadIdentityKey(a: std.mem.Allocator, path: []const u8) anyerror![]u8 {
+    return identityKeyForPath(a, path);
 }
 
 /// The trusted launcher passes ordinary readable files explicitly. An integer
@@ -372,4 +433,237 @@ pub fn readBoundBytes(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_p
     defer _ = linux.close(fd);
     _ = try regularIdentity(fd);
     return readFdBytes(a, fd, cap);
+}
+
+// ---------------------------------------------------------------------
+// Read-surface bound acquisition (muse 55272). Allow-list read
+// entries acquire descriptors here instead of opening the ambient
+// path: directory descendants resolve beneath the pinned grant fd
+// (beneath|no_magic|no_symlinks|no_xdev, retained per ruling), an
+// exact-file grant opens ambiently only to verify the opened object
+// is the pinned identity before the descriptor is handed out, and
+// every failure is PolicyDenied (denial 10 at the entry surface).
+// Write/metadata/dl/TLS surfaces are later phases; Windows has no
+// equivalent yet (separate item) and JS registers the residual.
+
+const GrantMatch = struct { grant: Grant, tail: []const u8 };
+
+fn findGrant(grants: []const Grant, path: []const u8, directory_only: bool) ?GrantMatch {
+    var best: ?GrantMatch = null;
+    for (grants) |g| {
+        if (directory_only and !g.directory) continue;
+        const rest = suffix(g.label, path) orelse continue;
+        if (rest.len > 0 and !g.directory) continue;
+        if (best != null and best.?.grant.label.len >= g.label.len) continue;
+        best = .{ .grant = g, .tail = rest };
+    }
+    return best;
+}
+
+fn scopeOf(ctx: *sa_policy.PolicyContext) !*const Scope {
+    const installed = ctx.native_metadata_scope orelse return error.PolicyDenied;
+    return @ptrCast(@alignCast(installed.object));
+}
+
+/// Extra open flags a read acquisition may carry. Mutating or
+/// descriptor-crippling bits are a policy failure, not a fallback.
+fn readOpenFlags(extra: u32) !linux.O {
+    const forbidden = @as(u32, @bitCast(linux.O{ .CREAT = true, .TRUNC = true, .APPEND = true, .PATH = true }));
+    if (extra & forbidden != 0) return error.PolicyDenied;
+    const accmode_mask: u32 = 0x3;
+    // NONBLOCK during acquisition so a fifo/device cannot block the
+    // open before its type is verified; cleared afterwards unless
+    // the caller asked for it.
+    var flags: linux.O = @bitCast((extra & ~accmode_mask) | @as(u32, @bitCast(linux.O{ .CLOEXEC = true, .NONBLOCK = true })));
+    flags.ACCMODE = .RDONLY;
+    return flags;
+}
+
+fn finishBoundFd(fd: i32, extra: u32, anchor: Identity, want_dir: bool) !BoundObject {
+    errdefer _ = linux.close(fd);
+    const id = try identityOfFd(fd);
+    const is_dir = id.kind == 0o040000; // S_IFDIR
+    const is_reg = id.kind == 0o100000; // S_IFREG
+    if (want_dir) {
+        if (!is_dir) return error.PolicyDenied;
+    } else if (!is_reg and !is_dir) {
+        // Fifos, devices and sockets are not readable grant objects.
+        return error.PolicyDenied;
+    }
+    // Post-open identity check: the object must live on the grant's
+    // device/mount (no_xdev already enforces this in-kernel; this
+    // is the recorded verification the ruling asks for).
+    if (id.dev_major != anchor.dev_major or id.dev_minor != anchor.dev_minor or id.mount != anchor.mount)
+        return error.PolicyDenied;
+    if (extra & @as(u32, @bitCast(linux.O{ .NONBLOCK = true })) == 0) {
+        const fl = try callsafe(linux.fcntl(fd, linux.F.GETFL, 0));
+        var o: linux.O = @bitCast(@as(u32, @truncate(fl)));
+        o.NONBLOCK = false;
+        _ = try callsafe(linux.fcntl(fd, linux.F.SETFL, @as(u32, @bitCast(o))));
+    }
+    return .{ .fd = fd, .identity = id };
+}
+
+fn openBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8, extra: u32, want_dir: bool) !BoundObject {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+    const flags = try readOpenFlags(extra);
+
+    // Exact-file grant: the label alone never authorizes; open the
+    // named object without following a leaf link and hand out the
+    // descriptor only if it is the pinned identity. A swapped-in
+    // symlink or a different file is denied before any read.
+    if (!want_dir) {
+        for (scope.grants.items) |g| {
+            if (g.directory or !std.mem.eql(u8, g.label, path)) continue;
+            var exact_flags = flags;
+            exact_flags.NOFOLLOW = true;
+            const fd = try openatFd(linux.AT.FDCWD, path, exact_flags, 0, a);
+            const id = identityOfFd(fd) catch |err| {
+                _ = linux.close(fd);
+                return err;
+            };
+            if (!std.meta.eql(id, g.identity)) {
+                _ = linux.close(fd);
+                return error.PolicyDenied;
+            }
+            return finishBoundFd(fd, extra, g.identity, false);
+        }
+    }
+
+    const match = findGrant(scope.grants.items, path, true) orelse return error.PolicyDenied;
+    const anchor = match.grant;
+    // The grant root itself resolves as "." beneath its own pinned
+    // fd; descendants resolve by suffix. Neither reopens the label.
+    const name = if (match.tail.len == 0) "." else match.tail;
+    if (name[0] == '/') return error.PolicyDenied;
+    var dir_flags = flags;
+    if (want_dir) dir_flags.DIRECTORY = true;
+    const fd = try openatFd(anchor.fd, name, dir_flags, beneath | no_magic | no_symlinks | no_xdev, a);
+    return finishBoundFd(fd, extra, anchor.identity, want_dir);
+}
+
+/// Streaming read descriptor for an allow-list read grant.
+pub fn openBoundRead(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8, extra_flags: u32) !BoundObject {
+    return openBound(a, ctx, path, extra_flags, false);
+}
+
+/// Directory descriptor for read_dir under an allow-list grant.
+pub fn openBoundDir(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, path: []const u8) !BoundObject {
+    return openBound(a, ctx, path, 0, true);
+}
+
+/// Ambient open verified against an expected identity, for the
+/// token-authorized path (deny/ask mode): the gate consumed a
+/// token bound to `expected`, and the descriptor is handed out
+/// only if the opened object is that same identity.
+pub fn openAmbientVerified(a: std.mem.Allocator, path: []const u8, extra: u32, expected: Identity, want_dir: bool) !BoundObject {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    var flags = try readOpenFlags(extra);
+    flags.NOFOLLOW = true;
+    if (want_dir) flags.DIRECTORY = true;
+    const fd = try openatFd(linux.AT.FDCWD, path, flags, 0, a);
+    const id = identityOfFd(fd) catch |err| {
+        _ = linux.close(fd);
+        return err;
+    };
+    if (!std.meta.eql(id, expected)) {
+        _ = linux.close(fd);
+        return error.PolicyDenied;
+    }
+    return finishBoundFd(fd, extra, expected, want_dir);
+}
+
+/// Canonical path of the bound object itself, via its pinned
+/// descriptor; a link component anywhere in the request denies
+/// instead of leaking the target path.
+pub fn canonicalizeBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) ![]u8 {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+    var fd: i32 = undefined;
+    var anchor: Identity = undefined;
+    var exact: ?Identity = null;
+    if (findGrant(scope.grants.items, path, false)) |match| {
+        anchor = match.grant.identity;
+        if (match.tail.len == 0) {
+            exact = match.grant.identity;
+            fd = @intCast(try callsafe(linux.fcntl(match.grant.fd, linux.F.DUPFD_CLOEXEC, 3)));
+        } else {
+            if (match.tail[0] == '/') return error.PolicyDenied;
+            fd = try metaFd(match.grant.fd, match.tail, beneath | no_magic | no_symlinks | no_xdev, a);
+        }
+    } else return error.PolicyDenied;
+    defer _ = linux.close(fd);
+    const id = try identityOfFd(fd);
+    if (exact) |want| {
+        if (!std.meta.eql(id, want)) return error.PolicyDenied;
+    } else if (id.dev_major != anchor.dev_major or id.dev_minor != anchor.dev_minor or id.mount != anchor.mount) {
+        return error.PolicyDenied;
+    }
+    const proc = try std.fmt.allocPrintSentinel(a, "/proc/self/fd/{d}", .{fd}, 0);
+    defer a.free(proc);
+    var buf: [4096]u8 = undefined;
+    const n = linux.readlink(proc.ptr, &buf, buf.len);
+    if (linux.errno(n) != .SUCCESS or n == buf.len) return error.PolicyDenied;
+    const result = buf[0..n];
+    if (std.mem.endsWith(u8, result, " (deleted)")) return error.PolicyDenied;
+    return a.dupe(u8, result);
+}
+
+/// Read a link's stored target without following it: the parent
+/// chain resolves beneath the pinned grant fd, the leaf is read
+/// with readlinkat and never followed.
+pub fn readLinkBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) ![]u8 {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const path = (try normalizedRequest(a, raw_path)) orelse return error.PolicyDenied;
+    defer a.free(path);
+    const scope = try scopeOf(ctx);
+    const match = findGrant(scope.grants.items, path, false) orelse return error.PolicyDenied;
+    // The grant root itself was bound only if it is not a link.
+    if (match.tail.len == 0) return error.InvalidArgument;
+    if (!match.grant.directory) return error.PolicyDenied;
+    if (match.tail[0] == '/') return error.PolicyDenied;
+    const slash = std.mem.lastIndexOfScalar(u8, match.tail, '/');
+    const leaf = if (slash) |i| match.tail[i + 1 ..] else match.tail;
+    const parent = if (slash) |i|
+        try metaFd(match.grant.fd, match.tail[0..i], beneath | no_magic | no_symlinks | no_xdev, a)
+    else
+        match.grant.fd;
+    defer if (slash != null) {
+        _ = linux.close(parent);
+    };
+    const z = try a.dupeSentinel(u8, leaf, 0);
+    defer a.free(z);
+    var cap: usize = 4096;
+    while (cap <= 65536) : (cap *= 2) {
+        const buf = try a.alloc(u8, cap);
+        const n = linux.readlinkat(parent, z.ptr, buf.ptr, buf.len);
+        switch (linux.errno(n)) {
+            .SUCCESS => {
+                if (n < buf.len) return a.realloc(buf, n) catch buf[0..n];
+                a.free(buf);
+            },
+            .INVAL => {
+                a.free(buf);
+                return error.InvalidArgument;
+            },
+            .NOENT => {
+                a.free(buf);
+                return error.FileNotFound;
+            },
+            .NOTDIR => {
+                a.free(buf);
+                return error.NotDir;
+            },
+            else => {
+                a.free(buf);
+                return error.PolicyDenied;
+            },
+        }
+    }
+    return error.PolicyDenied;
 }

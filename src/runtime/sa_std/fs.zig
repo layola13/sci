@@ -100,8 +100,13 @@ pub export fn sa_fs_file_open(path_ptr: ?[*]const u8, path_len: u64, flags: u32)
     // a read-only open (flags == 1) is a read. Same central gate as
     // sa_std_fs_open_read / sa_std_fs_open_write.
     const wants_write = (flags & (2 | 4 | 8 | 16)) != 0;
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = wants_write } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const file = saFsOpenFile(path, flags, 0o666, 0) catch |err| return finishErr(err);
+    // Read-only open is read-surface bound acquisition (muse 55272).
+    const file = if (!wants_write)
+        @import("std_fs.zig").openReadFileForPath(path, 0) catch |err| return finishErr(err)
+    else blk: {
+        if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+        break :blk saFsOpenFile(path, flags, 0o666, 0) catch |err| return finishErr(err);
+    };
     const handle = registerResource(.{ .file = file }) catch |err| return finishErr(err);
     return @as(i32, @intCast(handle));
 }
@@ -304,6 +309,10 @@ pub export fn sa_fs_write_file_base64(path_ptr: ?[*]const u8, path_len: u64, enc
 pub export fn sa_fs_read_dir_json(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
     // muse 55061: listing names/kinds is a read (both sides gated).
+    // muse 55272: on Linux the directory descriptor itself is
+    // bound-acquired; a link component denies instead of listing
+    // the target directory.
+    if (comptime builtin.os.tag == .linux) return readDirJsonLinux(path, max_entries);
     if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     var dir = sio.cwd().openDir(path, .{ .iterate = true }) catch |err| return fail(u64, mapError(err));
     defer dir.close();
@@ -351,11 +360,60 @@ pub export fn sa_fs_dir_buffer_free(handle: u64) i32 {
     return sa_fs_read_buffer_free(handle);
 }
 
+fn readDirJsonLinux(path: []const u8, max_entries: u64) Fallible(u64) {
+    const limit = lenAsUsize(max_entries) catch |err| return fail(u64, mapError(err));
+    const fd = @import("std_fs.zig").openDirFdForRead(path) catch |err| return fail(u64, mapError(err));
+    defer _ = std.os.linux.close(fd);
+    var out = std.array_list.Managed(u8).init(std.heap.smp_allocator);
+    errdefer out.deinit();
+    const writer = listWriter(&out);
+    writer.writeAll("{\"entries\":[") catch |err| return fail(u64, mapError(err));
+    var buf: [32768]u8 = undefined;
+    var count: usize = 0;
+    var first = true;
+    while (count < limit) {
+        const rc = std.os.linux.getdents64(fd, &buf, buf.len);
+        if (std.os.linux.errno(rc) != .SUCCESS) return fail(u64, SA_STD_ERR_IO);
+        if (rc == 0) break;
+        var index: usize = 0;
+        while (index < rc and count < limit) {
+            const entry = @as(*align(1) std.os.linux.dirent64, @ptrCast(&buf[index]));
+            index += entry.reclen;
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(&entry.name)), 0);
+            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+            if (!first) writer.writeAll(",") catch |err| return fail(u64, mapError(err));
+            first = false;
+            writer.writeAll("{\"name\":") catch |err| return fail(u64, mapError(err));
+            stringifyToList(writer.list, name) catch |err| return fail(u64, mapError(err));
+            writer.writeAll(",") catch |err| return fail(u64, mapError(err));
+            writeJsonBoolField(writer, "isDirectory", entry.type == std.posix.DT.DIR) catch |err| return fail(u64, mapError(err));
+            writer.writeAll(",") catch |err| return fail(u64, mapError(err));
+            writeJsonBoolField(writer, "isFile", entry.type == std.posix.DT.REG) catch |err| return fail(u64, mapError(err));
+            writer.writeAll("}") catch |err| return fail(u64, mapError(err));
+            count += 1;
+        }
+    }
+    writer.writeAll("]}") catch |err| return fail(u64, mapError(err));
+    const bytes = out.toOwnedSlice() catch |err| return fail(u64, mapError(err));
+    const handle = registerResource(.{ .buffer = .{ .allocator = std.heap.smp_allocator, .bytes = bytes } }) catch |err| {
+        std.heap.smp_allocator.free(bytes);
+        return fail(u64, mapError(err));
+    };
+    return ok(u64, handle);
+}
+
 pub export fn sa_fs_read_dir_entries(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     const limit = lenAsUsize(max_entries) catch |err| return fail(u64, mapError(err));
-    var entries = readDirEntriesLinux(path, limit) catch |err| return fail(u64, mapError(err));
+    // muse 55272: enumerate the bound-acquired directory fd.
+    var entries = if (comptime builtin.os.tag == .linux) blk: {
+        const fd = @import("std_fs.zig").openDirFdForRead(path) catch |err| return fail(u64, mapError(err));
+        defer _ = std.os.linux.close(fd);
+        break :blk @import("dir_stat.zig").readDirEntriesLinuxFd(fd, path, limit) catch |err| return fail(u64, mapError(err));
+    } else blk: {
+        if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
+        break :blk readDirEntriesLinux(path, limit) catch |err| return fail(u64, mapError(err));
+    };
     const handle = registerResource(.{ .dir_entries = entries }) catch |err| {
         entries.deinit();
         return fail(u64, mapError(err));

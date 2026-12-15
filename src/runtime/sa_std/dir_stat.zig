@@ -351,6 +351,28 @@ pub fn dirEntryKindFromIo(kind: std.Io.File.Kind) u32 {
 
 pub fn readDirEntriesLinux(path: []const u8, max_entries: usize) !DirEntriesHandle {
     if (comptime is_wasm) return error.Unsupported;
+    if (comptime is_linux) {
+        const flags: std.posix.O = .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true };
+        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, flags, 0);
+        defer lxClose(fd);
+        return readDirEntriesLinuxFd(fd, path, max_entries);
+    }
+    return readDirEntriesAmbient(path, max_entries);
+}
+
+/// Enumerate an already-acquired directory descriptor (muse 55272:
+/// the bound layer hands out the fd, names never reopen the path).
+/// `path` is only recorded for the lazy ino query.
+pub fn readDirEntriesLinuxFd(fd: std.posix.fd_t, path: []const u8, max_entries: usize) !DirEntriesHandle {
+    if (comptime is_wasm) return error.Unsupported;
+    return readDirEntriesImpl(fd, path, max_entries);
+}
+
+fn readDirEntriesAmbient(path: []const u8, max_entries: usize) !DirEntriesHandle {
+    return readDirEntriesImpl(null, path, max_entries);
+}
+
+fn readDirEntriesImpl(dir_fd: ?std.posix.fd_t, path: []const u8, max_entries: usize) !DirEntriesHandle {
 
     var out = std.array_list.Managed(DirEntrySnapshot).init(std.heap.smp_allocator);
     // Names accumulate in one blob (muse 53636): during enumeration
@@ -364,9 +386,7 @@ pub fn readDirEntriesLinux(path: []const u8, max_entries: usize) !DirEntriesHand
     }
 
     if (comptime is_linux) {
-        const flags: std.posix.O = .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true };
-        const fd = try std.posix.openat(std.posix.AT.FDCWD, path, flags, 0);
-        defer lxClose(fd);
+        const fd = dir_fd orelse return error.Unsupported;
 
         var buf: [32768]u8 = undefined;
         while (out.items.len < max_entries) {

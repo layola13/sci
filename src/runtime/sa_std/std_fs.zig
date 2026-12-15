@@ -38,8 +38,7 @@ pub export fn sa_std_fs_open_read(path_ptr: ?[*]const u8, path_len: u64, out_han
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return finishErr(err);
+    const file = openReadFileForPath(path, 0) catch |err| return finishErr(err);
     errdefer file.close();
     const handle = registerResource(.{ .file = file }) catch |err| return finishErr(err);
     handle_ptr.* = handle;
@@ -91,6 +90,67 @@ fn fsPathContext(path: []const u8, write: bool) !*@import("../sa_policy.zig").Po
     if (!p.gateInContext(ctx, std.heap.page_allocator, .{ .fs = .{ .path = path, .write = write } }, now))
         return error.PolicyDenied;
     return ctx;
+}
+
+const bound_scope = @import("fs_read_scope.zig");
+
+fn fileFromFd(fd: i32) sio.File {
+    return .{ .inner = .{ .handle = @as(std.posix.fd_t, @intCast(fd)), .flags = .{ .nonblocking = false } } };
+}
+
+/// Read-surface acquisition (muse 55272): allow/audit keep the
+/// ambient host grant; allow-list acquires through the bound layer
+/// (link escape denies with PolicyDenied = 10); deny/ask can only
+/// have passed the gate on an identity-bound one-time token, so the
+/// ambient open is verified against the identity captured before
+/// the gate consumed that token.
+pub fn openReadFileForPath(path: []const u8, extra_flags: u32) !sio.File {
+    const a = std.heap.page_allocator;
+    const linux = comptime @import("builtin").os.tag == .linux;
+    const expected = if (linux) bound_scope.identityForPath(a, path) catch null else null;
+    const ctx = try fsPathContext(path, false);
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => {
+            if (extra_flags != 0) return saFsOpenFile(path, 1, 0o666, extra_flags);
+            return sio.cwd().openFile(path, .{ .mode = .read_only });
+        },
+        .allow_list => {
+            const obj = try bound_scope.openBoundRead(a, ctx, path, extra_flags);
+            return fileFromFd(obj.fd);
+        },
+        else => {
+            if (comptime !linux) return sio.cwd().openFile(path, .{ .mode = .read_only });
+            const want = expected orelse return error.PolicyDenied;
+            const obj = try bound_scope.openAmbientVerified(a, path, extra_flags, want, false);
+            return fileFromFd(obj.fd);
+        },
+    }
+}
+
+/// Directory descriptor for read_dir, same routing as above.
+pub fn openDirFdForRead(path: []const u8) !i32 {
+    if (comptime @import("builtin").os.tag != .linux) return error.Unsupported;
+    const a = std.heap.page_allocator;
+    const expected = bound_scope.identityForPath(a, path) catch null;
+    const ctx = try fsPathContext(path, false);
+    switch (ctx.policy.fs.mode) {
+        .allow, .audit => {
+            const z = try a.dupeSentinel(u8, path, 0);
+            defer a.free(z);
+            const rc = std.os.linux.open(z.ptr, .{ .ACCMODE = .RDONLY, .DIRECTORY = true, .CLOEXEC = true }, 0);
+            switch (std.os.linux.errno(rc)) {
+                .SUCCESS => return @intCast(rc),
+                .NOTDIR => return error.NotDir,
+                .ACCES, .PERM => return error.AccessDenied,
+                else => return error.FileNotFound,
+            }
+        },
+        .allow_list => return (try bound_scope.openBoundDir(a, ctx, path)).fd,
+        else => {
+            const want = expected orelse return error.PolicyDenied;
+            return (try bound_scope.openAmbientVerified(a, path, 0, want, true)).fd;
+        },
+    }
 }
 
 pub fn readWholeFile(path: []const u8, cap: usize) ![]u8 {
@@ -153,7 +213,17 @@ pub export fn sa_std_fs_open_options(path_ptr: ?[*]const u8, path_len: u64, flag
     // a read-only open (flags == 1) is a read. Same central gate as
     // sa_std_fs_open_read / sa_std_fs_open_write.
     const wants_write = (flags & (2 | 4 | 8 | 16)) != 0;
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = wants_write } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
+    if (!wants_write) {
+        // Read-only open is read-surface acquisition (muse 55272).
+        const file = openReadFileForPath(path, custom_flags) catch |err| return finishErr(err);
+        const handle = registerResource(.{ .file = file }) catch |err| {
+            file.close();
+            return finishErr(err);
+        };
+        handle_ptr.* = handle;
+        return finish(SA_STD_OK);
+    }
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const file = saFsOpenFile(path, flags, create_mode, custom_flags) catch |err| return finishErr(err);
     const handle = registerResource(.{ .file = file }) catch |err| {
         file.close();
@@ -402,8 +472,13 @@ pub export fn sa_std_fs_canonicalize(path_ptr: ?[*]const u8, path_len: u64, out_
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     // muse 55061: canonicalize leaks the real path/link target; read gate.
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    const bytes = sio.cwd().realpathAlloc(std.heap.page_allocator, path) catch |err| return finishErr(err);
+    // muse 55272: allow-list canonicalizes the bound object, so a
+    // link component denies instead of leaking the target path.
+    const ctx = fsPathContext(path, false) catch |err| return finishErr(err);
+    const bytes = switch (ctx.policy.fs.mode) {
+        .allow_list => bound_scope.canonicalizeBound(std.heap.page_allocator, ctx, path) catch |err| return finishErr(err),
+        else => sio.cwd().realpathAlloc(std.heap.page_allocator, path) catch |err| return finishErr(err),
+    };
     const handle = registerResource(.{ .buffer = .{ .allocator = std.heap.page_allocator, .bytes = bytes } }) catch |err| {
         std.heap.page_allocator.free(bytes);
         return finishErr(err);
@@ -416,10 +491,17 @@ pub export fn sa_std_fs_read_link(path_ptr: ?[*]const u8, path_len: u64, out_han
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
-    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
-    var stack_buf: [sio.max_path_bytes]u8 = undefined;
-    const target = sio.cwd().readLink(path, stack_buf[0..]) catch |err| return finishErr(err);
-    const bytes = std.heap.page_allocator.dupe(u8, target) catch |err| return finishErr(err);
+    // muse 55272: allow-list reads the leaf link under the pinned
+    // parent; the parent chain cannot escape through a link.
+    const ctx = fsPathContext(path, false) catch |err| return finishErr(err);
+    const bytes = switch (ctx.policy.fs.mode) {
+        .allow_list => bound_scope.readLinkBound(std.heap.page_allocator, ctx, path) catch |err| return finishErr(err),
+        else => blk: {
+            var stack_buf: [sio.max_path_bytes]u8 = undefined;
+            const target = sio.cwd().readLink(path, stack_buf[0..]) catch |err| return finishErr(err);
+            break :blk std.heap.page_allocator.dupe(u8, target) catch |err| return finishErr(err);
+        },
+    };
     const handle = registerResource(.{ .buffer = .{ .allocator = std.heap.page_allocator, .bytes = bytes } }) catch |err| {
         std.heap.page_allocator.free(bytes);
         return finishErr(err);
