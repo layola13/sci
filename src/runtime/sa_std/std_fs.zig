@@ -107,7 +107,11 @@ fn fileFromFd(fd: i32) sio.File {
 pub fn openReadFileForPath(path: []const u8, extra_flags: u32) !sio.File {
     const a = std.heap.page_allocator;
     const linux = comptime @import("builtin").os.tag == .linux;
-    const expected = if (linux) bound_scope.identityForPath(a, path) catch null else null;
+    // Identity pre-capture only where a token could authorize the
+    // call (deny/ask); allow/audit/allow-list never consult it.
+    const peek = @import("../sa_policy.zig").active_context;
+    const token_path = linux and peek != null and peek.?.policy.fs.mode != .allow and peek.?.policy.fs.mode != .audit and peek.?.policy.fs.mode != .allow_list;
+    const expected = if (token_path) bound_scope.identityForPath(a, path) catch null else null;
     const ctx = try fsPathContext(path, false);
     switch (ctx.policy.fs.mode) {
         .allow, .audit => {
@@ -131,7 +135,9 @@ pub fn openReadFileForPath(path: []const u8, extra_flags: u32) !sio.File {
 pub fn openDirFdForRead(path: []const u8) !i32 {
     if (comptime @import("builtin").os.tag != .linux) return error.Unsupported;
     const a = std.heap.page_allocator;
-    const expected = bound_scope.identityForPath(a, path) catch null;
+    const peek = @import("../sa_policy.zig").active_context;
+    const token_path = peek != null and peek.?.policy.fs.mode != .allow and peek.?.policy.fs.mode != .audit and peek.?.policy.fs.mode != .allow_list;
+    const expected = if (token_path) bound_scope.identityForPath(a, path) catch null else null;
     const ctx = try fsPathContext(path, false);
     switch (ctx.policy.fs.mode) {
         .allow, .audit => {

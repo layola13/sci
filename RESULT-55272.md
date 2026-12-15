@@ -24,3 +24,24 @@ allow-list 模式下读面入口改走 bound 采集；allow/audit 环境打开�
 - pass-after（probe-after.log）：rc=0 PROBE PASS 23/23。逃逸拒绝且错误名为 PolicyDenied、grant 内正常读/read_dir/canonicalize/read_link 叶目标仍成功、硬链接边界按登记放行。
 - checkpoint：探针 d75bc533（fail-before），实现 112e768e（unproven）后跑探针与回归。
 - 回归（sa-std-unit no-env 失败名集比对、allow-all、Windows 交叉编译）进行中，结果补记于终版。
+
+## 回归（终版树）
+- Windows 交叉编译门：tools/policy/check-windows-stage.sh rc=0，windows closure analysis: PASS（win-check.log）。Windows 运行时未验（无 wine/Windows 主机），Windows bound 单独立项未做。
+- sa-std-unit no-env：352 pass / 12 fail（364 total），失败名 12 名与 55204 基线 unit-noenv-fails.txt 逐名 diff 空（FAILSET_IDENTICAL），新增 0、消失 0（unit-noenv.log / unit-noenv-fails.txt）。
+- SA_POLICY_ALLOW_ALL=1：rc=0、error 行 0，364/364 口径不变（unit-allowall.log）。
+- 探针终版树重跑见 probe-after.log（23/23）。
+
+## 残差登记（未做，明说）
+- 写面 bound（create/write/truncate/mkdir/rename/copy 两端/unlink 全家、open_options 写支、open_create_excl）：下一分期。copy 源读随写面期。
+- 元数据面 bound（sa_fs_metadata、sa_fs_metadata_json、stat 变体、chmod/chown/times）：元数据分期。boundSize/exists/len 原已 bound。read_dir 条目 lazy ino 查询仍以 dir_path/name 环境 statx（元数据面残差）。
+- dl/TLS 入界（dl_open、TLS cert/key 读取）：按裁定入界，待其分期段。
+- Windows bound：单独立项；Windows 读 token 仍路径键、读面仍词法门，链接逃逸面为已知残差。JS：只登记残差，不做弱检查，JS 读 token/词法门不变。
+- fs_watch（inotify add_watch 路径式）、deno /proc 宿主信息读、cookie/http 宿主内部文件读：读相邻面登记，待 muse 归期。
+- token 口径变化：Linux fs 读 token 必须以身份键铸造，路径键不再匹配；token 不拓宽 allow-list bound 面（与 readBoundBytes 先例一致），deny/ask 下 token 授权的环境打开经身份校验。canonicalize/read_link 在 deny/ask token 下仍环境执行（身份已在门上校验，竞态窗口登记）。
+- 行为变化明说：allow-list 下 grant 内链接（含指向内部）读拒绝、fifo/设备/socket 读打开拒绝、exact-file grant 路径被换对象拒绝、open_options 只读支 custom_flags 含 CREAT/TRUNC/APPEND/O_PATH 拒绝（原可经只读支建文件）、read_dir_json Linux 改 getdents d_type 判 kind（DT_UNKNOWN 时 isDirectory/isFile 均为 false，与 read_dir_entries 既有口径一致）。
+- 硬链接、bind mount 之外同 mount 硬链接进 grant 与 grant 内文件不可区分：固有边界（探针 hardlink 例放行登记）；no_xdev 已拒跨 mount 后代。
+
+## 提交与待代推
+- 分支 policy-bound-read-55272，checkpoint d75bc533（探针 fail-before）+ 112e768e（实现 unproven）+ 2399f718（RESULT 中间态）+ 终版提交见汇报；推盒内 origin /media/vdb/ruili/51062/sci-work 并 ls-remote 回读。
+- bundle 落 /media/vdb/ruili/55272/（prerequisite c673cbd8），md5 见汇报与段目录 BUNDLE.md5。
+- ruili 无 GitHub 合规凭证，未推 GitHub，待 muse 代推整链 …→55204→本段。
