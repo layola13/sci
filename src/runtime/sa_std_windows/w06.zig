@@ -47,6 +47,8 @@ const writeHandle = @import("w02.zig").writeHandle;
 const wsaError = @import("w01.zig").wsaError;
 
 pub export fn sa_fs_metadata_json(path_ptr: ?[*]const u8, path_len: u64) FallibleU64 {
+    const path = pathBytes(path_ptr, path_len) catch |err| return failU64(mapError(err));
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return failU64(SA_STD_ERR_PERMISSION_DENIED);
     const stat = metadataStat(path_ptr, path_len) catch |err| return failU64(mapError(err));
     const bytes = metadataJsonAlloc(stat) catch |err| return failU64(mapError(err));
     const handle = registerBuffer(bytes) catch |err| {
@@ -260,6 +262,8 @@ pub export fn sa_std_fs_canonicalize(path_ptr: ?[*]const u8, path_len: u64, out_
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    // muse 55061: canonicalize leaks the real path/link target; read gate.
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const bytes = sio.cwd().realpathAlloc(std.heap.page_allocator, path) catch |err| return finishErr(err);
     const handle = registerBuffer(bytes) catch |err| {
         std.heap.page_allocator.free(bytes);
@@ -307,9 +311,11 @@ pub export fn sa_fs_mkdir_p(path_ptr: ?[*]const u8, path_len: u64) i32 {
 }
 
 pub export fn sa_fs_make_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
-    _ = path_ptr;
-    _ = path_len;
     _ = mode;
+    // muse 55061: gate before UNSUPPORTED, like chown/mkfifo and POSIX
+    // (legacy PERMISSION_DENIED, allow-all UNSUPPORTED).
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     return finish(SA_STD_ERR_UNSUPPORTED);
 }
 
@@ -321,9 +327,11 @@ pub export fn sa_fs_create_dir(path_ptr: ?[*]const u8, path_len: u64) i32 {
 }
 
 pub export fn sa_fs_create_dir_mode(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
-    _ = path_ptr;
-    _ = path_len;
     _ = mode;
+    // muse 55061: gate before UNSUPPORTED, like chown/mkfifo and POSIX
+    // (legacy PERMISSION_DENIED, allow-all UNSUPPORTED).
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     return finish(SA_STD_ERR_UNSUPPORTED);
 }
 
@@ -355,9 +363,11 @@ pub export fn sa_fs_copy_file(from_path: ?[*]const u8, from_len: u64, to_path: ?
 }
 
 pub export fn sa_fs_set_permissions(path_ptr: ?[*]const u8, path_len: u64, mode: u32) i32 {
-    _ = path_ptr;
-    _ = path_len;
     _ = mode;
+    // muse 55061: gate before UNSUPPORTED, like chown/mkfifo and POSIX
+    // (legacy PERMISSION_DENIED, allow-all UNSUPPORTED).
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     return finish(SA_STD_ERR_UNSUPPORTED);
 }
 
@@ -406,15 +416,17 @@ pub export fn sa_fs_chown(path_ptr: ?[*]const u8, path_len: u64, uid: u32, gid: 
 }
 
 pub export fn sa_fs_lchown(path_ptr: ?[*]const u8, path_len: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32) i32 {
-    _ = path_ptr;
-    _ = path_len;
     _ = uid;
     _ = gid;
     _ = has_uid;
     _ = has_gid;
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     return finish(SA_STD_ERR_UNSUPPORTED);
 }
 
+// muse 55061: fchown stays ungated by registration (handle capability
+// model, as POSIX 54911); no path to gate, UNSUPPORTED in every env.
 pub export fn sa_fs_fchown(handle: u64, uid: u32, gid: u32, has_uid: u32, has_gid: u32) i32 {
     _ = handle;
     _ = uid;
@@ -427,6 +439,9 @@ pub export fn sa_fs_fchown(handle: u64, uid: u32, gid: u32, has_uid: u32, has_gi
 pub export fn sa_fs_chroot(path_ptr: ?[*]const u8, path_len: u64) i32 {
     _ = path_ptr;
     _ = path_len;
+    // muse 55061: gate before UNSUPPORTED; unconfined gate mirrors the
+    // POSIX chroot entry (fs.zig), not an fs path write gate.
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     return finish(SA_STD_ERR_UNSUPPORTED);
 }
 
@@ -441,6 +456,7 @@ pub export fn sa_std_fs_read_link(path_ptr: ?[*]const u8, path_len: u64, out_han
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     var stack_buf: [sio.max_path_bytes]u8 = undefined;
     const target = sio.cwd().readLink(path, stack_buf[0..]) catch |err| return finishErr(err);
     const bytes = std.heap.page_allocator.dupe(u8, target) catch |err| return finishErr(err);

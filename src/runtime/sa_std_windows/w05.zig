@@ -349,6 +349,9 @@ pub export fn sa_test_debug_i64(name: ?[*]const u8, name_len: u64, value: i64) v
 
 pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64) FallibleU64 {
     const path = pathBytes(path_ptr, path_len) catch |err| return failU64(mapError(err));
+    // muse 55061: whole-file read gates like POSIX readWholeFile;
+    // read_to_string/wrappers/base64 delegate here and inherit it.
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return failU64(SA_STD_ERR_PERMISSION_DENIED);
     const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return failU64(mapError(err));
     defer file.close();
     const cap = lenAsUsize(max_bytes) catch |err| return failU64(mapError(err));
@@ -495,6 +498,7 @@ pub export fn sa_std_fs_remove(path_ptr: ?[*]const u8, path_len: u64) i32 {
 
 pub export fn sa_std_fs_exists(path_ptr: ?[*]const u8, path_len: u64) i32 {
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().access(path, .{}) catch |err| return finishErr(err);
     return finish(SA_STD_OK);
 }
@@ -503,6 +507,9 @@ pub export fn sa_std_fs_try_exists(path_ptr: ?[*]const u8, path_len: u64, out_ex
     const exists_ptr = out_exists orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     exists_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    // muse 55061: denial is PERMISSION_DENIED, never OK+exists=0
+    // (that would be an existence oracle, unlike POSIX metadataSize).
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     sio.cwd().access(path, .{}) catch |err| switch (err) {
         error.FileNotFound => return finish(SA_STD_OK),
         else => return finishErr(err),
@@ -515,6 +522,7 @@ pub export fn sa_std_fs_len(path_ptr: ?[*]const u8, path_len: u64, out_len: ?*u6
     const len_ptr = out_len orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     len_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const stat = sio.cwd().statFile(path) catch |err| return finishErr(err);
     len_ptr.* = stat.size;
     return finish(SA_STD_OK);
@@ -568,6 +576,10 @@ pub fn readDirSnapshots(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64)
 }
 
 pub export fn sa_fs_read_dir_json(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) FallibleU64 {
+    // muse 55061: listing names/kinds is a read; gate at the export
+    // (mapError would turn a delegate-layer denial into ACCESS=4).
+    const path = pathBytes(path_ptr, path_len) catch |err| return failU64(mapError(err));
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return failU64(SA_STD_ERR_PERMISSION_DENIED);
     var snapshots = readDirSnapshots(path_ptr, path_len, max_entries) catch |err| return failU64(mapError(err));
     defer snapshots.close();
     var out = std.array_list.Managed(u8).init(std.heap.page_allocator);
@@ -615,6 +627,8 @@ pub export fn sa_fs_dir_buffer_free(handle: u64) i32 {
 }
 
 pub export fn sa_fs_read_dir_entries(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) FallibleU64 {
+    const path = pathBytes(path_ptr, path_len) catch |err| return failU64(mapError(err));
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return failU64(SA_STD_ERR_PERMISSION_DENIED);
     var snapshots = readDirSnapshots(path_ptr, path_len, max_entries) catch |err| return failU64(mapError(err));
     while (!dir_mutex.tryLock()) { std.Thread.yield() catch {}; }
     const handle = registerDirEntriesLocked(snapshots) catch |err| {
@@ -737,6 +751,8 @@ pub fn metadataStat(path_ptr: ?[*]const u8, path_len: u64) !sio.Stat {
 }
 
 pub export fn sa_fs_metadata(path_ptr: ?[*]const u8, path_len: u64) FallibleU64 {
+    const path = pathBytes(path_ptr, path_len) catch |err| return failU64(mapError(err));
+    if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = false } })) return failU64(SA_STD_ERR_PERMISSION_DENIED);
     const stat = metadataStat(path_ptr, path_len) catch |err| return failU64(mapError(err));
     const handle = registerMetadata(stat) catch |err| return failU64(mapError(err));
     return okU64(handle);

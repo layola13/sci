@@ -8,6 +8,7 @@ const SA_STD_ERR_INVALID_ARGUMENT = @import("w01.zig").SA_STD_ERR_INVALID_ARGUME
 const SA_STD_ERR_INVALID_HANDLE = @import("w01.zig").SA_STD_ERR_INVALID_HANDLE;
 const SA_STD_ERR_NOT_FOUND = @import("w01.zig").SA_STD_ERR_NOT_FOUND;
 const SA_STD_ERR_NO_MEMORY = @import("w01.zig").SA_STD_ERR_NO_MEMORY;
+const SA_STD_ERR_PERMISSION_DENIED = @import("w01.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_ERR_TRUNCATED = @import("w01.zig").SA_STD_ERR_TRUNCATED;
 const SA_STD_ERR_UNSUPPORTED = @import("w01.zig").SA_STD_ERR_UNSUPPORTED;
 const SA_STD_OK = @import("w01.zig").SA_STD_OK;
@@ -42,6 +43,7 @@ const dynamic_library_handle_tag = @import("w01.zig").dynamic_library_handle_tag
 const dynamic_library_mutex = &@import("w02.zig").dynamic_library_mutex;
 const dynamic_library_slots = &@import("w02.zig").dynamic_library_slots;
 const finish = @import("w02.zig").finish;
+const policy_bootstrap = @import("../policy_bootstrap.zig");
 const finishErr = @import("w02.zig").finishErr;
 const free_slots = &@import("w01.zig").free_slots;
 const json_handle_tag = @import("w01.zig").json_handle_tag;
@@ -649,6 +651,9 @@ pub export fn sa_io_buffer_free(buffer: u64) i32 {
 pub export fn sa_dl_open(path_ptr: ?[*]const u8, path_len: u64, out_handle: ?*u64) i32 {
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
+    // muse 55061: loading a DLL runs its initializer; unconfined gate
+    // like POSIX dlopen.zig, before the path is even parsed.
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
     const path_w = std.unicode.utf8ToUtf16LeAllocZ(std.heap.page_allocator, path) catch |err| return finishErr(err);
     defer std.heap.page_allocator.free(path_w);

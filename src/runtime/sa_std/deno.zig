@@ -3,6 +3,7 @@ const std = @import("std");
 const Fallible = @import("../sa_std.zig").Fallible;
 const SA_STD_ERR_INVALID_ARGUMENT = @import("../sa_std.zig").SA_STD_ERR_INVALID_ARGUMENT;
 const SA_STD_ERR_IO = @import("../sa_std.zig").SA_STD_ERR_IO;
+const SA_STD_ERR_PERMISSION_DENIED = @import("../sa_std.zig").SA_STD_ERR_PERMISSION_DENIED;
 const SA_STD_OK = @import("../sa_std.zig").SA_STD_OK;
 const TimeDate = @import("../sa_std.zig").TimeDate;
 const appendIsoUtc = @import("../sa_std.zig").appendIsoUtc;
@@ -22,6 +23,7 @@ const jsonRpcParamsStringLiteralAlloc = @import("../sa_std.zig").jsonRpcParamsSt
 const libc = @import("../sa_std.zig").libc;
 const mapError = @import("../sa_std.zig").mapError;
 const ok = @import("../sa_std.zig").ok;
+const policyAllows = @import("../sa_std.zig").policyAllows;
 const openOwnedBuffer = @import("../sa_std.zig").openOwnedBuffer;
 const openOwnedByteBuffer = @import("../sa_std.zig").openOwnedByteBuffer;
 const sio = @import("../sa_std.zig").sio;
@@ -82,6 +84,12 @@ pub export fn sa_deno_make_temp_dir(prefix_ptr: ?[*]const u8, prefix_len: u64) F
     var attempts: u32 = 0;
     while (attempts < 100) : (attempts += 1) {
         const path = tempPathAlloc(allocator, prefix, "") catch |err| return fail(u64, mapError(err));
+        // muse 55061: write gate on the generated candidate path,
+        // before creation; denial creates nothing.
+        if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) {
+            allocator.free(path);
+            return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
+        }
         sio.cwd().makeDir(path) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;
@@ -107,6 +115,10 @@ pub export fn sa_deno_make_temp_file(
     var attempts: u32 = 0;
     while (attempts < 100) : (attempts += 1) {
         const path = tempPathAlloc(allocator, prefix, suffix) catch |err| return fail(u64, mapError(err));
+        if (!policyAllows(.{ .fs = .{ .path = path, .write = true } })) {
+            allocator.free(path);
+            return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
+        }
         const file = sio.cwd().createFile(path, .{ .read = true, .exclusive = true }) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;

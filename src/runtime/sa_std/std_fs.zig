@@ -401,6 +401,8 @@ pub export fn sa_std_fs_canonicalize(path_ptr: ?[*]const u8, path_len: u64, out_
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    // muse 55061: canonicalize leaks the real path/link target; read gate.
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     const bytes = sio.cwd().realpathAlloc(std.heap.page_allocator, path) catch |err| return finishErr(err);
     const handle = registerResource(.{ .buffer = .{ .allocator = std.heap.page_allocator, .bytes = bytes } }) catch |err| {
         std.heap.page_allocator.free(bytes);
@@ -414,6 +416,7 @@ pub export fn sa_std_fs_read_link(path_ptr: ?[*]const u8, path_len: u64, out_han
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;
     const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return finish(SA_STD_ERR_PERMISSION_DENIED);
     var stack_buf: [sio.max_path_bytes]u8 = undefined;
     const target = sio.cwd().readLink(path, stack_buf[0..]) catch |err| return finishErr(err);
     const bytes = std.heap.page_allocator.dupe(u8, target) catch |err| return finishErr(err);

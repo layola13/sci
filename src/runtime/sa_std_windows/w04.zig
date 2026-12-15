@@ -571,6 +571,12 @@ pub export fn sa_deno_make_temp_dir(prefix_ptr: ?[*]const u8, prefix_len: u64) F
     var attempts: u32 = 0;
     while (attempts < 100) : (attempts += 1) {
         const path = tempPathAlloc(allocator, prefix, "") catch |err| return failU64(mapError(err));
+        // muse 55061: write gate on the generated candidate path,
+        // before creation; denial creates nothing.
+        if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) {
+            allocator.free(path);
+            return failU64(SA_STD_ERR_PERMISSION_DENIED);
+        }
         sio.cwd().makeDir(path) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;
@@ -601,6 +607,10 @@ pub export fn sa_deno_make_temp_file(
     var attempts: u32 = 0;
     while (attempts < 100) : (attempts += 1) {
         const path = tempPathAlloc(allocator, prefix, suffix) catch |err| return failU64(mapError(err));
+        if (!policy_bootstrap.policyAllows(.{ .fs = .{ .path = path, .write = true } })) {
+            allocator.free(path);
+            return failU64(SA_STD_ERR_PERMISSION_DENIED);
+        }
         const file = sio.cwd().createFile(path, .{ .read = true, .exclusive = true }) catch |err| {
             allocator.free(path);
             if (err == error.PathAlreadyExists) continue;

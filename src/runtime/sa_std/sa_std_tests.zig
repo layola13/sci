@@ -358,6 +358,25 @@ test "policy gate intercepts fs.zig and std_fs.zig surfaces (restore-52865)" {
     try std.testing.expectEqual(denied, sa_std.sa_fs_create_dir_mode(d4.ptr, d4.len, 0o755));
     try std.testing.expectEqual(denied, sa_std.sa_fs_chown(src.ptr, src.len, 0, 0, 1, 1));
     try std.testing.expectEqual(denied, sa_std.sa_fs_lchown(src.ptr, src.len, 0, 0, 1, 1));
+
+    // muse 55061: read_dir/metadata/metadata_json/canonicalize/
+    // read_link had no gate on either side; make_temp_* created in
+    // the system temp dir ungated. Deny-all must reject all of them
+    // (make_temp gates the generated candidate path before creating).
+    const dirpath = try std.fmt.allocPrint(allocator, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer allocator.free(dirpath);
+    try std.testing.expectEqual(denied, sa_std.sa_fs_read_dir_json(dirpath.ptr, dirpath.len, 100).status);
+    try std.testing.expectEqual(denied, sa_std.sa_fs_read_dir_entries(dirpath.ptr, dirpath.len, 100).status);
+    try std.testing.expectEqual(denied, sa_std.sa_std_fs_read_dir_json(dirpath.ptr, dirpath.len, 100, &handle));
+    try std.testing.expectEqual(denied, sa_std.sa_fs_metadata(src.ptr, src.len).status);
+    try std.testing.expectEqual(denied, sa_std.sa_fs_metadata_json(src.ptr, src.len).status);
+    try std.testing.expectEqual(denied, sa_std.sa_std_fs_metadata(src.ptr, src.len, &handle));
+    try std.testing.expectEqual(denied, sa_std.sa_std_fs_canonicalize(src.ptr, src.len, &handle));
+    try std.testing.expectEqual(denied, sa_std.sa_std_fs_read_link(src.ptr, src.len, &handle));
+    const prefix = "sa-55061-";
+    try std.testing.expectEqual(denied, sa_std.sa_deno_make_temp_dir(prefix.ptr, prefix.len).status);
+    const suffix = ".tmp";
+    try std.testing.expectEqual(denied, sa_std.sa_deno_make_temp_file(prefix.ptr, prefix.len, suffix.ptr, suffix.len).status);
 }
 
 test "num checked arithmetic returns exact results incl. boundaries" {

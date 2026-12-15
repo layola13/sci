@@ -303,6 +303,8 @@ pub export fn sa_fs_write_file_base64(path_ptr: ?[*]const u8, path_len: u64, enc
 
 pub export fn sa_fs_read_dir_json(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
+    // muse 55061: listing names/kinds is a read (both sides gated).
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     var dir = sio.cwd().openDir(path, .{ .iterate = true }) catch |err| return fail(u64, mapError(err));
     defer dir.close();
 
@@ -351,6 +353,7 @@ pub export fn sa_fs_dir_buffer_free(handle: u64) i32 {
 
 pub export fn sa_fs_read_dir_entries(path_ptr: ?[*]const u8, path_len: u64, max_entries: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     const limit = lenAsUsize(max_entries) catch |err| return fail(u64, mapError(err));
     var entries = readDirEntriesLinux(path, limit) catch |err| return fail(u64, mapError(err));
     const handle = registerResource(.{ .dir_entries = entries }) catch |err| {
@@ -469,6 +472,7 @@ pub export fn sa_fs_dir_entry_free(handle: u64) i32 {
 
 pub export fn sa_fs_metadata(path_ptr: ?[*]const u8, path_len: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
+    if (!policyAllows(.{ .fs = .{ .path = path, .write = false } })) return fail(u64, SA_STD_ERR_PERMISSION_DENIED);
     const stx = lxStatxNoFollow(path) catch |err| return fail(u64, mapError(err));
     const stat = statFromRaw(stx);
     const handle = registerResource(.{ .metadata = .{ .allocator = std.heap.page_allocator, .stat = stat, .raw = stx } }) catch |err| return fail(u64, mapError(err));
