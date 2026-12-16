@@ -167,13 +167,12 @@ test "contradictory requires detected" {
     try testing.expectError(error.PreconditionUnproven, reg.require(cmp(v("x"), .ge, k(0))));
 }
 
-test "ne fact discharges only exact match and dies on invalidate" {
+test "ne is outside strict subset: issuance and discharge rejected" {
+    // contract-strict-56892: ne was exact-match only; now loud E2103.
     var reg = cf.Registry.init(testing.allocator, .i32);
     defer reg.deinit();
     const stamp = cf.checkerStamp();
-    _ = try reg.issue(stamp, cmp(v("x"), .ne, k(0)), "L1:10");
-    try testing.expect(try reg.discharge(cmp(v("x"), .ne, k(0))));
-    try testing.expect(!try reg.discharge(cmp(v("x"), .gt, k(0))));
-    try reg.invalidateSubject(stamp, "x", "L1:30");
-    try testing.expect(!try reg.discharge(cmp(v("x"), .ne, k(0))));
+    try testing.expectError(error.OutsideSubset, reg.issue(stamp, cmp(v("x"), .ne, k(0)), "L1:10"));
+    try testing.expectError(error.OutsideSubset, reg.discharge(cmp(v("x"), .ne, k(0))));
+    try testing.expectError(error.OutsideSubset, reg.require(cmp(v("x"), .ne, k(0))));
 }

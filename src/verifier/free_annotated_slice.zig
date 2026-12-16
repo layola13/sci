@@ -539,7 +539,7 @@ fn checkContract(
         };
     }
     if (registry.isContradictory()) {
-        return contractTrap(error.PostconditionUnproven, raw_text, "contract facts are contradictory");
+        return contractTrap(error.PreconditionUnproven, raw_text, "contract facts are contradictory");
     }
     for (options.contract_requires) |req| {
         registry.require(req) catch |err| {
@@ -557,6 +557,7 @@ fn contractTrap(err: contract_facts.Error, raw_text: []const u8, message: []cons
         error.WidthMismatch => 2102,
         error.FactInvalidated => 2108,
         error.ConstantBound => 2111,
+        error.OutsideSubset => 2103,
         else => 2101,
     };
     return report;

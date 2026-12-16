@@ -22,7 +22,19 @@
 // cryptographic one: code that imports this file directly can mint a
 // stamp, so the registry must only be driven by checker code paths.
 //
+// Strict subset boundary (contract-strict-56892, muse 56884/56892).
+// Inside: single width (i32/i64 per registry), conjunctive atomic
+// difference comparisons lt/le/gt/ge/eq, well-formed terms (var xor
+// const, non-empty subject name), at least one subject per comparison,
+// at most max_subjects (63) distinct subjects per registry (graph node
+// budget: 64 nodes incl. ZERO). Outside -> error.OutsideSubset, loud
+// rejection, never silent acceptance/dropping: ne comparisons,
+// const-const comparisons, malformed var+const terms, empty subject
+// names, subject overflow. Contradictory facts are precondition-
+// unsatisfiable (PSA-E2100), not postcondition-unproven.
+//
 // Diagnostic classes (CB135 provisional PSA-E21xx) map to errors:
+//  OutsideSubset         -> PSA-E2103 contract-non-conjunctive
 //  FactInvalidated       -> PSA-E2108 contract-fact-invalidated
 //  WidthMismatch         -> PSA-E2102 contract-width-mismatch
 //  ConstantBound         -> PSA-E2111 contract-constant-bound
@@ -80,6 +92,26 @@ pub const Comparison = struct {
     rhs: Term,
 };
 
+/// Distinct-subject budget per registry (graph nodes: ZERO + subjects).
+pub const max_subjects = 63;
+
+fn checkStrictTerm(term: Term) Error!void {
+    if (term.var_name) |name| {
+        if (name.len == 0) return error.OutsideSubset;
+        if (term.const_value != 0) return error.OutsideSubset; // var+const
+    }
+}
+
+/// Strict-subset shape check (stateless part): op in lt/le/gt/ge/eq,
+/// well-formed terms, at least one subject. Subject-count capacity is
+/// enforced by Registry.issue. Outside -> error.OutsideSubset (E2103).
+pub fn checkStrictSubset(cmp: Comparison) Error!void {
+    if (cmp.op == .ne) return error.OutsideSubset;
+    try checkStrictTerm(cmp.lhs);
+    try checkStrictTerm(cmp.rhs);
+    if (!cmp.lhs.isVar() and !cmp.rhs.isVar()) return error.OutsideSubset;
+}
+
 const stamp_magic: u64 = 0x5341_4641_4354_0001; // "SAFACT" v1
 
 pub const CheckerStamp = struct {
@@ -110,6 +142,7 @@ pub const Fact = struct {
 };
 
 pub const Error = error{
+    OutsideSubset,
     BadStamp,
     WidthMismatch,
     ConstantBound,
@@ -128,6 +161,7 @@ pub const Registry = struct {
     width: Width,
     facts: std.ArrayList(Fact) = .empty,
     generations: std.StringHashMap(u32),
+    subjects: std.StringHashMap(void),
     next_id: FactId = 1,
 
     pub fn init(allocator: std.mem.Allocator, width: Width) Registry {
@@ -135,12 +169,14 @@ pub const Registry = struct {
             .allocator = allocator,
             .width = width,
             .generations = std.StringHashMap(u32).init(allocator),
+            .subjects = std.StringHashMap(void).init(allocator),
         };
     }
 
     pub fn deinit(self: *Registry) void {
         self.facts.deinit(self.allocator);
         self.generations.deinit();
+        self.subjects.deinit();
     }
 
     fn checkStamp(stamp: CheckerStamp) Error!void {
@@ -165,8 +201,23 @@ pub const Registry = struct {
     pub fn issueWidth(self: *Registry, stamp: CheckerStamp, width: Width, cmp: Comparison, site: []const u8) Error!FactId {
         try checkStamp(stamp);
         if (width != self.width) return error.WidthMismatch;
+        try checkStrictSubset(cmp);
         try self.checkTerm(cmp.lhs);
         try self.checkTerm(cmp.rhs);
+        // Subject capacity: reject whole comparison, register nothing,
+        // when its new subjects would exceed the graph node budget.
+        var new_subjects: usize = 0;
+        if (cmp.lhs.var_name) |n| {
+            if (!self.subjects.contains(n)) new_subjects += 1;
+        }
+        if (cmp.rhs.var_name) |n| {
+            const dup = cmp.lhs.var_name != null and std.mem.eql(u8, cmp.lhs.var_name.?, n);
+            if (!dup and !self.subjects.contains(n)) new_subjects += 1;
+        }
+        if (self.subjects.count() + new_subjects > max_subjects)
+            return error.OutsideSubset;
+        if (cmp.lhs.var_name) |n| try self.subjects.put(n, {});
+        if (cmp.rhs.var_name) |n| try self.subjects.put(n, {});
         const id = self.next_id;
         self.next_id += 1;
         try self.facts.append(self.allocator, .{
@@ -437,15 +488,9 @@ pub const Registry = struct {
     /// Can live (issued, not invalidated, generation-current) facts prove
     /// `cmp`? Invalidated facts never contribute.
     pub fn discharge(self: *Registry, cmp: Comparison) Error!bool {
+        try checkStrictSubset(cmp);
         try self.checkTerm(cmp.lhs);
         try self.checkTerm(cmp.rhs);
-        if (cmp.op == .ne) {
-            for (self.facts.items) |*fact| {
-                if (!self.isLive(fact)) continue;
-                if (sameComparison(fact.cmp, cmp)) return true;
-            }
-            return false;
-        }
         var g = self.buildGraph();
         // Register query variables (unknown vars simply have no edges).
         if (cmp.lhs.var_name) |n| _ = g.nodeOf(n);
@@ -469,6 +514,7 @@ pub const Registry = struct {
     /// invalidated fact (E2108) and contradictory requires (E2100) from a
     /// merely unproven postcondition (E2101).
     pub fn require(self: *Registry, cmp: Comparison) Error!void {
+        try checkStrictSubset(cmp);
         if (self.isContradictory()) return error.PreconditionUnproven;
         if (try self.discharge(cmp)) return;
         // Would an invalidated fact have proved it? Then the caller is
