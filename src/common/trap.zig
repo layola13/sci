@@ -66,6 +66,7 @@ pub const Trap = enum(u8) {
     undefined_macro,
     transfer_into_borrow,
     transfer_into_immutable,
+    contract_unproven,
 };
 
 pub const TrapReport = struct {
@@ -180,6 +181,7 @@ pub fn trapName(trap: Trap) []const u8 {
         .undefined_macro => "UndefinedMacro",
         .transfer_into_borrow => "TransferIntoBorrow",
         .transfer_into_immutable => "TransferIntoImmutable",
+        .contract_unproven => "ContractUnproven",
     };
 }
 
@@ -247,6 +249,7 @@ pub fn trapCode(trap: Trap) u32 {
         .undefined_macro => 1060,
         .transfer_into_borrow => 1061,
         .transfer_into_immutable => 1062,
+        .contract_unproven => 2101,
         .fn_size_limit_exceeded => 1063,
     };
 }

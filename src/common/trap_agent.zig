@@ -76,6 +76,7 @@ pub fn allTraps() []const Trap {
         .undefined_macro,
         .transfer_into_borrow,
         .transfer_into_immutable,
+        .contract_unproven,
     };
 }
 
@@ -144,6 +145,7 @@ pub fn trapStableCode(t: Trap) []const u8 {
         .gpu_subset_violation => "SA-VER-002",
         .transfer_into_borrow => "SA-REF-100",
         .transfer_into_immutable => "SA-REF-101",
+        .contract_unproven => "SA-VER-003",
     };
 }
 
@@ -212,6 +214,7 @@ pub fn explainTrap(t: Trap) TrapExplanation {
         .gpu_subset_violation => .{ .stable_code = "SA-VER-002", .summary = "An @gpu function body uses an instruction outside the device-safe subset (host call, indirect call, raw cast, native escape, or panic).", .fix_hint = "Keep @gpu bodies to arithmetic, frame-local memory, branches, and calls to other @gpu functions; move host work into a normal function." },
         .transfer_into_borrow => .{ .stable_code = "SA-REF-100", .summary = "An ownership `transfer` targeted a borrowed or interior-pointer container.", .fix_hint = "Transfer into a live owned root container, not a borrow view or interior pointer." },
         .transfer_into_immutable => .{ .stable_code = "SA-REF-101", .summary = "An ownership `transfer` targeted an immutable container.", .fix_hint = "Transfer into a mutable owned container." },
+        .contract_unproven => .{ .stable_code = "SA-VER-003", .summary = "Contract requires could not be discharged from checker-issued facts (provisional PSA-E21xx).", .fix_hint = "Establish the required fact before the contract check or weaken the requires clause." },
     };
 }
 

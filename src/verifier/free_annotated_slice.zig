@@ -42,6 +42,7 @@ const metadataTrapKind = @import("collect_metadata.zig").metadataTrapKind;
 const metadataTrapMessage = @import("collect_metadata.zig").metadataTrapMessage;
 const trapReportFromText = @import("sax_trap_report.zig").trapReportFromText;
 const verifyBody = @import("verify_body.zig").verifyBody;
+const contract_facts = @import("contract_facts.zig");
 
 pub fn freeAnnotatedSlice(allocator: std.mem.Allocator, annotated: []AnnotatedInstruction) void {
     for (annotated) |item| {
@@ -519,6 +520,48 @@ pub fn checkGpuSubset(
     return null;
 }
 
+/// Contract registry check on the checker main path (muse 56348).
+/// Returns a trap report when facts cannot be issued, are contradictory,
+/// or a requires entry does not discharge; null when the contract holds
+/// or no contract was supplied.
+fn checkContract(
+    allocator: std.mem.Allocator,
+    options: VerifyOptions,
+    raw_text: []const u8,
+) !?trap.TrapReport {
+    if (options.contract_facts.len == 0 and options.contract_requires.len == 0) return null;
+    var registry = contract_facts.Registry.init(allocator, options.contract_width);
+    defer registry.deinit();
+    const stamp = contract_facts.checkerStamp();
+    for (options.contract_facts) |fact| {
+        _ = registry.issue(stamp, fact, "contract") catch |err| {
+            return contractTrap(err, raw_text, "contract fact rejected at issuance");
+        };
+    }
+    if (registry.isContradictory()) {
+        return contractTrap(error.PostconditionUnproven, raw_text, "contract facts are contradictory");
+    }
+    for (options.contract_requires) |req| {
+        registry.require(req) catch |err| {
+            return contractTrap(err, raw_text, "contract requires not discharged");
+        };
+    }
+    return null;
+}
+
+fn contractTrap(err: contract_facts.Error, raw_text: []const u8, message: []const u8) trap.TrapReport {
+    var report = trapReportFromText(.contract_unproven, 1, 1, raw_text, message, "provisional PSA-E21xx; see contract_facts.zig");
+    report.trap_code = switch (err) {
+        error.PostconditionUnproven => 2101,
+        error.PreconditionUnproven => 2100,
+        error.WidthMismatch => 2102,
+        error.FactInvalidated => 2108,
+        error.ConstantBound => 2111,
+        else => 2101,
+    };
+    return report;
+}
+
 pub fn verifyWithOptions(
     allocator: std.mem.Allocator,
     instructions: []const inst.Instruction,
@@ -528,6 +571,9 @@ pub fn verifyWithOptions(
     if (options.stage_reporter) |reporter| reporter.report("start", 0, instructions.len);
 
     if (instructions.len == 0) {
+        if (try checkContract(allocator, options, "")) |report| {
+            return .{ .trap = report };
+        }
         const symbols = symbol.SymbolTable.init(allocator);
         if (options.stage_reporter) |reporter| reporter.report("empty", 0, 0);
         return .{ .ok = .{
@@ -592,6 +638,10 @@ pub fn verifyWithOptions(
     switch (body_result) {
         .trap => |report| return .{ .trap = report },
         .ok => |body| {
+            if (try checkContract(allocator, options, instructions[0].raw_text)) |report| {
+                freeAnnotatedSlice(allocator, body.annotated);
+                return .{ .trap = report };
+            }
             const owned_body = body;
             var finalized = false;
             defer if (!finalized) freeAnnotatedSlice(allocator, owned_body.annotated);

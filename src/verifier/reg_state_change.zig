@@ -13,6 +13,7 @@ const trap = @import("../common/trap.zig");
 const upstream = @import("../common/upstream_loc.zig");
 const classifier = @import("../flattener/line_classifier.zig");
 const symbol = @import("../flattener/symbol.zig");
+const contract_facts = @import("contract_facts.zig");
 
 const freeAnnotatedSlice = @import("free_annotated_slice.zig").freeAnnotatedSlice;
 const verify = @import("free_annotated_slice.zig").verify;
@@ -91,6 +92,15 @@ pub const VerifyOptions = struct {
     /// Rust-style mutability: an allocation binds an immutable value. Writing
     /// through it requires an explicit exclusive borrow (`x = &mut y`).
     default_immutable: bool = false,
+    /// Contract registry on the checker main path (muse 56348): facts are
+    /// issued under the checker stamp inside verifyWithOptions and every
+    /// contract_requires entry must discharge, else verification traps
+    /// contract_unproven (provisional PSA-E21xx). Empty = no contract
+    /// check, zero behavior change. No contract attribute surface yet;
+    /// frontends pass comparisons explicitly until contract-attr lands.
+    contract_width: contract_facts.Width = .i64,
+    contract_facts: []const contract_facts.Comparison = &.{},
+    contract_requires: []const contract_facts.Comparison = &.{},
 };
 
 pub const VerifyStageReporter = struct {
