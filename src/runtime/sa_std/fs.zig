@@ -207,9 +207,27 @@ pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: 
     const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return fail(u64, mapError(err));
     defer file.close();
     const cap = lenAsUsize(max_bytes) catch |err| return fail(u64, mapError(err));
-    const bytes = file.readToEndAlloc(std.heap.page_allocator, cap) catch |err| return fail(u64, mapError(err));
-    const handle = registerResource(.{ .buffer = .{ .allocator = std.heap.page_allocator, .bytes = bytes } }) catch |err| {
-        std.heap.page_allocator.free(bytes);
+    // muse 55904: smp not page (no mmap per small file);
+    // stat size exact alloc + single read, fallback grow.
+    const a = std.heap.smp_allocator;
+    const bytes = blk: {
+        if (file.stat()) |st| {
+            const size: usize = @intCast(st.size);
+            if (st.kind == .file and size <= cap) {
+                const buf = a.alloc(u8, size) catch |err| return fail(u64, mapError(err));
+                var n: usize = 0;
+                while (n < size) {
+                    const r = file.read(buf[n..]) catch |err| { a.free(buf); return fail(u64, mapError(err)); };
+                    if (r == 0) break;
+                    n += r;
+                }
+                break :blk buf[0..n];
+            }
+        } else |_| {}
+        break :blk file.readToEndAlloc(a, cap) catch |err| return fail(u64, mapError(err));
+    };
+    const handle = registerResource(.{ .buffer = .{ .allocator = a, .bytes = bytes } }) catch |err| {
+        a.free(bytes);
         return fail(u64, mapError(err));
     };
     return ok(u64, handle);
