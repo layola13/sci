@@ -24,6 +24,7 @@ const libc = @import("../sa_std.zig").libc;
 const mapError = @import("../sa_std.zig").mapError;
 const ok = @import("../sa_std.zig").ok;
 const policyAllows = @import("../sa_std.zig").policyAllows;
+const sa_policy = @import("../sa_std.zig").sa_policy;
 const openOwnedBuffer = @import("../sa_std.zig").openOwnedBuffer;
 const openOwnedByteBuffer = @import("../sa_std.zig").openOwnedByteBuffer;
 const sio = @import("../sa_std.zig").sio;
@@ -40,6 +41,8 @@ extern fn uname(buf: *fbsd_utsname) c_int;
 extern fn inet_ntop(af: c_int, src: ?*const anyopaque, dst: [*]u8, size: c_uint) ?[*:0]const u8;
 
 pub export fn sa_deno_cwd() u64 {
+    // muse 55804: host-process info, unconfined host authority only.
+    if (!sa_policy.allowsUnconfinedHostInterop()) return 0;
     const cwd = sio.getCwdAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedByteBuffer(cwd) catch return 0;
 }
@@ -124,6 +127,8 @@ pub export fn sa_deno_make_temp_file(
 }
 
 pub export fn sa_deno_args_json() u64 {
+    // muse 55804: host-process info, unconfined host authority only.
+    if (!sa_policy.allowsUnconfinedHostInterop()) return 0;
     var args = sio.argsAlloc(std.heap.page_allocator) catch return 0;
     defer sio.argsFree(std.heap.page_allocator, args);
 
@@ -527,6 +532,8 @@ pub export fn sa_deno_gid() u32 {
 }
 
 pub export fn sa_deno_exec_path() u64 {
+    // muse 55804: host-process info, unconfined host authority only.
+    if (!sa_policy.allowsUnconfinedHostInterop()) return 0;
     const path = sio.selfExePathAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedByteBuffer(path) catch return 0;
 }

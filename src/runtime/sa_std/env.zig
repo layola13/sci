@@ -35,6 +35,9 @@ pub export fn sa_env_get(key_ptr: ?[*]const u8, key_len: u64) u64 {
 }
 
 pub export fn sa_env_current_dir() u64 {
+    // muse 55804: host-process info; no category grant confines it,
+    // unconfined host authority only (sa_env_vars_json precedent).
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return 0;
     const cwd = sio.getCwdAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedEnvBuffer(cwd) catch return 0;
 }
@@ -62,6 +65,9 @@ pub export fn sa_env_temp_dir() u64 {
 }
 
 pub export fn sa_env_current_exe() u64 {
+    // muse 55804: host-process info; no category grant confines it,
+    // unconfined host authority only (sa_env_vars_json precedent).
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return 0;
     const path = sio.selfExePathAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedEnvBuffer(path) catch return 0;
 }
@@ -74,11 +80,17 @@ pub export fn sa_env_home_dir() u64 {
 }
 
 pub export fn sa_env_args_json() u64 {
+    // muse 55804: host-process info; no category grant confines it,
+    // unconfined host authority only (sa_env_vars_json precedent).
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return 0;
     const json = processArgsJsonAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedEnvBuffer(json) catch return 0;
 }
 
 pub export fn sa_env_argc() u64 {
+    // muse 55804: host-process info; no category grant confines it,
+    // unconfined host authority only (sa_env_vars_json precedent).
+    if (!sa_std.sa_policy.allowsUnconfinedHostInterop()) return 0;
     return processArgsCount(std.heap.page_allocator) catch return 0;
 }
 

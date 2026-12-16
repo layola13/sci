@@ -526,6 +526,8 @@ pub export fn sa_io_stderr() u64 {
 }
 
 pub export fn sa_deno_cwd() u64 {
+    // muse 55804: host-process info, unconfined host authority only.
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return 0;
     const cwd = sio.getCwdAlloc(std.heap.page_allocator) catch return 0;
     return openOwnedByteBuffer(cwd) catch return 0;
 }
@@ -672,6 +674,8 @@ pub export fn sa_deno_make_temp_file(
 }
 
 pub export fn sa_deno_args_json() u64 {
+    // muse 55804: host-process info, unconfined host authority only.
+    if (!policy_bootstrap.allowsUnconfinedHostInterop()) return 0;
     const json = processArgsJsonAlloc(std.heap.page_allocator, true) catch return 0;
     return openOwnedByteBuffer(json) catch return 0;
 }

@@ -531,35 +531,43 @@ pub export fn sa_std_process_spawn_stream_command_ext_pidfd(_: ?[*]const SaProce
     return finish(SA_STD_ERR_UNSUPPORTED);
 }
 
-pub export fn sa_std_process_run_command_ext_uid_gid(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: u32, _: u32, _: u32, _: u32, out_handle: ?*u64) i32 {
+pub export fn sa_std_process_run_command_ext_uid_gid(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: u32, has_uid: u32, _: u32, has_gid: u32, out_handle: ?*u64) i32 {
+    // muse 55804: Windows has no uid/gid; never silently discard them.
+    if (has_uid != 0 or has_gid != 0) { if (out_handle) |o| o.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_run_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_handle);
 }
 
 pub export fn sa_std_process_spawn_command_ext_uid_gid(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, uid: u32, has_uid: u32, gid: u32, has_gid: u32, out_handle: ?*u64) i32 {
     _ = uid;
-    _ = has_uid;
     _ = gid;
-    _ = has_gid;
+    // muse 55804: Windows has no uid/gid; never silently discard them.
+    if (has_uid != 0 or has_gid != 0) { if (out_handle) |o| o.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_spawn_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_handle);
 }
 
 pub export fn sa_std_process_spawn_stream_command_ext_uid_gid(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, uid: u32, has_uid: u32, gid: u32, has_gid: u32, out_process: ?*u64, out_stdout: ?*u64, out_stderr: ?*u64) i32 {
     _ = uid;
-    _ = has_uid;
     _ = gid;
-    _ = has_gid;
+    // muse 55804: Windows has no uid/gid; never silently discard them.
+    if (has_uid != 0 or has_gid != 0) { if (out_process) |o| o.* = 0; if (out_stdout) |o| o.* = 0; if (out_stderr) |o| o.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_spawn_stream_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_process, out_stdout, out_stderr);
 }
 
-pub export fn sa_std_process_run_command_ext_groups(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u32, _: u64, _: u32, out_handle: ?*u64) i32 {
+pub export fn sa_std_process_run_command_ext_groups(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u32, _: u64, has_groups: u32, out_handle: ?*u64) i32 {
+    // muse 55804: Windows has no supplementary groups; never silently discard them.
+    if (has_groups != 0) { if (out_handle) |o| o.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_run_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_handle);
 }
 
-pub export fn sa_std_process_spawn_command_ext_groups(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u32, _: u64, _: u32, out_handle: ?*u64) i32 {
+pub export fn sa_std_process_spawn_command_ext_groups(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u32, _: u64, has_groups: u32, out_handle: ?*u64) i32 {
+    // muse 55804: Windows has no supplementary groups; never silently discard them.
+    if (has_groups != 0) { if (out_handle) |o| o.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_spawn_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_handle);
 }
 
-pub export fn sa_std_process_spawn_stream_command_ext_groups(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u32, _: u64, _: u32, out_process: ?*u64, out_stdout: ?*u64, out_stderr: ?*u64) i32 {
+pub export fn sa_std_process_spawn_stream_command_ext_groups(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, _: ?[*]const u32, _: u64, has_groups: u32, out_process: ?*u64, out_stdout: ?*u64, out_stderr: ?*u64) i32 {
+    // muse 55804: Windows has no supplementary groups; never silently discard them.
+    if (has_groups != 0) { if (out_process) |o| o.* = 0; if (out_stdout) |o| o.* = 0; if (out_stderr) |o| o.* = 0; return finish(SA_STD_ERR_UNSUPPORTED); }
     return sa_std_process_spawn_stream_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, out_process, out_stdout, out_stderr);
 }
 
@@ -581,16 +589,14 @@ pub export fn sa_std_process_spawn_stream_command_ext_chroot(argv_ptr: ?[*]const
 
 pub export fn sa_std_process_exec_command_ext(argv_ptr: ?[*]const SaProcessArgv, argv_len: u64, cwd_ptr: ?[*]const u8, cwd_len: u64, has_cwd: u32, arg0_ptr: ?[*]const u8, arg0_len: u64, has_arg0: u32, process_group: i32, has_process_group: u32, setsid: u32, uid: u32, has_uid: u32, gid: u32, has_gid: u32, groups_ptr: ?[*]const u32, groups_len: u64, has_groups: u32, chroot_ptr: ?[*]const u8, chroot_len: u64, has_chroot: u32) i32 {
     _ = uid;
-    _ = has_uid;
     _ = gid;
-    _ = has_gid;
     _ = groups_ptr;
     _ = groups_len;
-    _ = has_groups;
     _ = chroot_ptr;
     _ = chroot_len;
-    // muse 55704: Windows has no chroot; never silently discard it.
-    if (has_chroot != 0) return finish(SA_STD_ERR_UNSUPPORTED);
+    // muse 55704/55804: Windows has no chroot/uid/gid/groups; never
+    // silently discard them.
+    if (has_chroot != 0 or has_uid != 0 or has_gid != 0 or has_groups != 0) return finish(SA_STD_ERR_UNSUPPORTED);
     var handle: u64 = 0;
     const status = sa_std_process_run_command_ext(argv_ptr, argv_len, cwd_ptr, cwd_len, has_cwd, arg0_ptr, arg0_len, has_arg0, process_group, has_process_group, setsid, &handle);
     if (status != SA_STD_OK) return status;
