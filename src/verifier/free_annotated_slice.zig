@@ -593,6 +593,45 @@ fn assignedSubjectName(raw_text: []const u8) ?[]const u8 {
 /// assignment to a contract subject invalidates its facts (subject
 /// generation bump, muse 57213) before requires discharge, so a stale
 /// entry fact can never prove a post-body requires entry.
+fn comparisonMentionsRet(cmp: contract_facts.Comparison) bool {
+    if (cmp.lhs.var_name) |n| if (std.mem.eql(u8, n, "ret")) return true;
+    if (cmp.rhs.var_name) |n| if (std.mem.eql(u8, n, "ret")) return true;
+    return false;
+}
+
+/// Ret-to-return binding (contract-ret-20261217, CB135 1.1): the term a
+/// return instruction returns, when it is a plain name (optional move
+/// prefix ^) or an integer constant. Anything else (no operand, borrow,
+/// expression, multiple values) is outside the binding subset and
+/// returns null, which the caller rejects loudly as E2103.
+fn returnOperandTerm(raw_text: []const u8) ?contract_facts.Term {
+    var t = std.mem.trim(u8, raw_text, " \t\r");
+    if (!std.mem.startsWith(u8, t, "return")) return null;
+    t = t["return".len..];
+    if (t.len != 0 and t[0] != 32 and t[0] != 9) return null;
+    t = std.mem.trim(u8, t, " \t\r");
+    if (t.len == 0) return null;
+    if (t[0] == 94) t = std.mem.trim(u8, t[1..], " \t\r");
+    if (t.len == 0) return null;
+    const c0 = t[0];
+    if ((c0 >= 'a' and c0 <= 'z') or (c0 >= 'A' and c0 <= 'Z') or c0 == '_') {
+        for (t) |c| {
+            if (!((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'))
+                return null;
+        }
+        return .{ .var_name = t };
+    }
+    const value = std.fmt.parseInt(i128, t, 10) catch return null;
+    return .{ .const_value = value };
+}
+
+/// When a requires entry mentions `ret` (an @ensures predicate over the
+/// return value), discharge runs once per return point with the binding
+/// fact ret == <returned term> issued after subject invalidation, so
+/// ensures predicates judge the actual return value. No return point or
+/// an unbindable return operand traps loudly OutsideSubset (E2103);
+/// a violated ensures traps PostconditionUnproven (E2101) as before.
+/// Without ret in requires the check is unchanged.
 fn checkContract(
     allocator: std.mem.Allocator,
     options: VerifyOptions,
@@ -600,6 +639,35 @@ fn checkContract(
     raw_text: []const u8,
 ) !?trap.TrapReport {
     if (options.contract_facts.len == 0 and options.contract_requires.len == 0) return null;
+    var has_ret_req = false;
+    for (options.contract_requires) |req| {
+        if (comparisonMentionsRet(req)) has_ret_req = true;
+    }
+    if (!has_ret_req) return checkContractOnce(allocator, options, instructions, raw_text, null);
+    var saw_return = false;
+    for (instructions) |instruction| {
+        if (instruction.kind != .return_) continue;
+        saw_return = true;
+        const term = returnOperandTerm(instruction.raw_text) orelse {
+            return contractTrap(error.OutsideSubset, instruction.raw_text, "contract ensures over ret has unbindable return operand");
+        };
+        if (try checkContractOnce(allocator, options, instructions, raw_text, term)) |report| {
+            return report;
+        }
+    }
+    if (!saw_return) {
+        return contractTrap(error.OutsideSubset, raw_text, "contract ensures over ret but no return point");
+    }
+    return null;
+}
+
+fn checkContractOnce(
+    allocator: std.mem.Allocator,
+    options: VerifyOptions,
+    instructions: []const inst.Instruction,
+    raw_text: []const u8,
+    bind_ret: ?contract_facts.Term,
+) !?trap.TrapReport {
     var registry = contract_facts.Registry.init(allocator, options.contract_width);
     defer registry.deinit();
     const stamp = contract_facts.checkerStamp();
@@ -626,6 +694,14 @@ fn checkContract(
         registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
             return contractTrap(err, raw_text, "contract subject invalidation failed");
         };
+    }
+    if (bind_ret) |term| {
+        _ = registry.issue(stamp, .{ .lhs = .{ .var_name = "ret" }, .op = .eq, .rhs = term }, "contract-ret") catch |err| {
+            return contractTrap(err, raw_text, "contract ret binding rejected at issuance");
+        };
+        if (registry.isContradictory()) {
+            return contractTrap(error.PreconditionUnproven, raw_text, "contract ret binding contradicts contract facts");
+        }
     }
     for (options.contract_requires) |req| {
         registry.require(req) catch |err| {

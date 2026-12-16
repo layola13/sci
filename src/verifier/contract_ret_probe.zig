@@ -6,8 +6,9 @@
 // operand traps loudly E2103. No ret = no change.
 //
 // Note: returning a name operand panics in the baseline body verifier
-// in some shapes (parameter direct return, and @requires line plus
-// body-bound name return; armReturn union field access,
+// unless the returned name also appears in an attribute line
+// (parameter direct return and plain body-bound name return both
+// panic; armReturn union field access,
 // verify_body_arms_call_return.zig:313) before any contract check.
 // Probes use shapes that reach the contract layer. Registered as a
 // body-layer defect; parameter-return ret probes wait for that fix.
@@ -94,10 +95,10 @@ test "ret main path: ret inside requires stays E2100 SB-04" {
 
 test "ret main path: mutated subject returned cannot prove ensures" {
     try expectTrap(
-        \\@ensures(ret >= 0)
+        \\@ensures(ret >= 0 && ret == y)
         \\@main() -> i32:
-        \\    x = add -1, 0
-        \\    return x
+        \\    y = sub 0, 1
+        \\    return y
     , 2101);
 }
 
