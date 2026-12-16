@@ -68,10 +68,9 @@ const src_typed_lhs =
     \\    return 0
 ;
 const src_store_other =
-    \\@main(x: ptr, y: ptr) -> i32:
+    \\@main(x: i64, y: ptr) -> i32:
     \\    store y+0, 1
     \\    !y
-    \\    !x
     \\    return 0
 ;
 

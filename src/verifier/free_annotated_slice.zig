@@ -520,9 +520,47 @@ pub fn checkGpuSubset(
     return null;
 }
 
-/// Subject-generation hook (muse 57213): the name a body instruction
-/// binds, from its raw text ("name = ..."), or null. Declaration lines,
-/// releases (!x), moves (^x) and comparisons (==) do not bind.
+/// Subject-generation hook (muse 57213, extended 20261217): the name a
+/// body instruction binds or mutates, or null. Plain and type-annotated
+/// left values ("name = ...", "name: ty = ...") bind; store/atomic_store
+/// write-through, memcpy/memset/memmove destinations and transfer
+/// containers mutate; moves (^x) and releases (!x) consume the binding.
+/// Comparisons (==) and declaration lines do not bind.
+fn identAt(text: []const u8, start: usize) ?[]const u8 {
+    var i = start;
+    while (i < text.len and (text[i] == 32 or text[i] == 9)) i += 1;
+    if (i >= text.len) return null;
+    const c0 = text[i];
+    if (!((c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122) or c0 == 95)) return null;
+    const begin = i;
+    i += 1;
+    while (i < text.len) {
+        const c = text[i];
+        if (!((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95)) break;
+        i += 1;
+    }
+    return text[begin..i];
+}
+
+fn mutatedSubjectName(instruction: inst.Instruction) ?[]const u8 {
+    const raw_text = instruction.raw_text;
+    switch (instruction.kind) {
+        .store, .atomic_store, .memcpy, .memset, .memmove, .transfer => {
+            var i: usize = 0;
+            while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+            const kw = identAt(raw_text, i) orelse return null;
+            return identAt(raw_text, i + kw.len);
+        },
+        .move_, .release => {
+            var i: usize = 0;
+            while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+            if (i >= raw_text.len or (raw_text[i] != 94 and raw_text[i] != 33)) return null;
+            return identAt(raw_text, i + 1);
+        },
+        else => return assignedSubjectName(raw_text),
+    }
+}
+
 fn assignedSubjectName(raw_text: []const u8) ?[]const u8 {
     var i: usize = 0;
     while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
@@ -538,6 +576,11 @@ fn assignedSubjectName(raw_text: []const u8) ?[]const u8 {
     }
     const name = raw_text[start..i];
     while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    if (i < raw_text.len and raw_text[i] == 58) {
+        // Type-annotated left value: "name: ty = ...".
+        i += 1;
+        while (i < raw_text.len and raw_text[i] != 61) i += 1;
+    }
     if (i >= raw_text.len or raw_text[i] != 61) return null;
     if (i + 1 < raw_text.len and raw_text[i + 1] == 61) return null;
     return name;
@@ -569,7 +612,7 @@ fn checkContract(
         return contractTrap(error.PreconditionUnproven, raw_text, "contract facts are contradictory");
     }
     for (instructions) |instruction| {
-        const name = assignedSubjectName(instruction.raw_text) orelse continue;
+        const name = mutatedSubjectName(instruction) orelse continue;
         var is_subject = false;
         for (options.contract_facts) |fact| {
             if (fact.lhs.var_name) |n| {
