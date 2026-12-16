@@ -26,3 +26,4 @@ const _mod_tests_bfull_scalar_ownership = @import("verifier/tests_bfull_scalar_o
 pub const contract_facts = @import("verifier/contract_facts.zig");
 pub const contractCheckerStamp = contract_facts.checkerStamp;
 const _mod_contract_facts_probe = @import("verifier/contract_facts_probe.zig");
+const _mod_contract_checker_probe = @import("verifier/contract_checker_probe.zig");

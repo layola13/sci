@@ -1,0 +1,4 @@
+test {
+    _ = @import("verifier/contract_checker_probe.zig");
+    _ = @import("verifier/contract_facts_probe.zig");
+}
