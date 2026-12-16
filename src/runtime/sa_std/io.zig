@@ -226,6 +226,84 @@ pub export fn sa_io_writev_pairs_prefix(handle: u64, prefix_ptr: ?[*]const u8, p
     return finish(SA_STD_OK);
 }
 
+// 57880 num-pairs gather-write: the -n print shape paid a
+// fresh []byte itoa alloc + parts-slot stores per match
+// (det25 pricing); this extern takes [num, lo, hi] i64
+// triples and writes prefix? + itoa(num) + ":" + base[lo:hi]
+// per line, itoa into per-line stack buffers, iovecs in
+// 256-line chunks, one writev per chunk. Bounds clamp as in
+// sa_io_writev_pairs. offset is in triples. num renders
+// exactly as Go strconv.Itoa (sign, no padding).
+fn itoaColon(num: i64, out: *[24]u8) usize {
+    var v: u64 = if (num < 0) @as(u64, @intCast(-(num + 1))) + 1 else @as(u64, @intCast(num));
+    var tmp: [20]u8 = undefined;
+    var i: usize = 0;
+    if (v == 0) {
+        tmp[0] = '0';
+        i = 1;
+    }
+    while (v > 0) {
+        tmp[i] = @intCast('0' + (v % 10));
+        i += 1;
+        v /= 10;
+    }
+    var w: usize = 0;
+    if (num < 0) {
+        out[w] = '-';
+        w += 1;
+    }
+    while (i > 0) {
+        i -= 1;
+        out[w] = tmp[i];
+        w += 1;
+    }
+    out[w] = ':';
+    return w + 1;
+}
+
+pub export fn sa_io_writev_num_pairs(handle: u64, prefix_ptr: ?[*]const u8, prefix_len: u64, base_ptr: ?[*]const u8, base_len: u64, triples_ptr: ?[*]const u8, offset: u64, count_in: u64) i32 {
+    if (count_in == 0) return finish(SA_STD_OK);
+    const base = base_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const triples = triples_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const count = lenAsUsize(count_in) catch |err| return finishErr(err);
+    const blen = lenAsUsize(base_len) catch |err| return finishErr(err);
+    const plen = lenAsUsize(prefix_len) catch |err| return finishErr(err);
+    const off = lenAsUsize(offset) catch |err| return finishErr(err);
+    const pbase: [*]const u8 = prefix_ptr orelse base;
+    var done: usize = 0;
+    while (done < count) {
+        var chunk: [768]std.posix.iovec_const = undefined;
+        var numbufs: [256][24]u8 = undefined;
+        const n = @min(count - done, 256);
+        var nv: usize = 0;
+        for (0..n) |i| {
+            const entry = triples + (off + done + i) * 24;
+            const num = std.mem.readInt(i64, entry[0..8], .little);
+            var lo = std.mem.readInt(i64, entry[8..16], .little);
+            var hi = std.mem.readInt(i64, entry[16..24], .little);
+            if (lo < 0) lo = 0;
+            if (hi < 0) hi = 0;
+            if (lo > @as(i64, @intCast(blen))) lo = @intCast(blen);
+            if (hi > @as(i64, @intCast(blen))) hi = @intCast(blen);
+            if (hi < lo) hi = lo;
+            const ulo: usize = @intCast(lo);
+            const uhi: usize = @intCast(hi);
+            if (plen > 0) {
+                chunk[nv] = .{ .base = pbase, .len = plen };
+                nv += 1;
+            }
+            const nl2 = itoaColon(num, &numbufs[i]);
+            chunk[nv] = .{ .base = &numbufs[i], .len = nl2 };
+            nv += 1;
+            chunk[nv] = .{ .base = base + ulo, .len = uhi - ulo };
+            nv += 1;
+        }
+        _ = writevHandle(handle, chunk[0..nv]) catch |err| return finishErr(err);
+        done += n;
+    }
+    return finish(SA_STD_OK);
+}
+
 pub export fn sa_io_flush(handle: u64) i32 {
     _ = handle;
     return finish(SA_STD_OK);

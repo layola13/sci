@@ -358,6 +358,67 @@ pub export fn sa_io_writev_pairs_prefix(handle: u64, prefix_ptr: ?[*]const u8, p
     return finish(SA_STD_OK);
 }
 
+// 57880 windows mirror of sa_io_writev_num_pairs: per-line
+// prefix? + itoa(num)+":" + line write_all, same clamping.
+fn itoaColonW(num: i64, out: *[24]u8) usize {
+    var v: u64 = if (num < 0) @as(u64, @intCast(-(num + 1))) + 1 else @as(u64, @intCast(num));
+    var tmp: [20]u8 = undefined;
+    var i: usize = 0;
+    if (v == 0) {
+        tmp[0] = '0';
+        i = 1;
+    }
+    while (v > 0) {
+        tmp[i] = @intCast('0' + (v % 10));
+        i += 1;
+        v /= 10;
+    }
+    var w: usize = 0;
+    if (num < 0) {
+        out[w] = '-';
+        w += 1;
+    }
+    while (i > 0) {
+        i -= 1;
+        out[w] = tmp[i];
+        w += 1;
+    }
+    out[w] = ':';
+    return w + 1;
+}
+
+pub export fn sa_io_writev_num_pairs(handle: u64, prefix_ptr: ?[*]const u8, prefix_len: u64, base_ptr: ?[*]const u8, base_len: u64, triples_ptr: ?[*]const u8, offset: u64, count_in: u64) i32 {
+    if (count_in == 0) return finish(SA_STD_OK);
+    const base = base_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const triples = triples_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const count = lenAsUsize(count_in) catch |err| return finishErr(err);
+    const blen = lenAsUsize(base_len) catch |err| return finishErr(err);
+    const off = lenAsUsize(offset) catch |err| return finishErr(err);
+    const pbase: [*]const u8 = prefix_ptr orelse base;
+    for (0..count) |i| {
+        const entry = triples + (off + i) * 24;
+        const num = std.mem.readInt(i64, entry[0..8], .little);
+        var lo = std.mem.readInt(i64, entry[8..16], .little);
+        var hi = std.mem.readInt(i64, entry[16..24], .little);
+        if (lo < 0) lo = 0;
+        if (hi < 0) hi = 0;
+        if (lo > @as(i64, @intCast(blen))) lo = @intCast(blen);
+        if (hi > @as(i64, @intCast(blen))) hi = @intCast(blen);
+        if (hi < lo) hi = lo;
+        const ulo: usize = @intCast(lo);
+        const uhi: usize = @intCast(hi);
+        var status = sa_io_write_all(handle, pbase, prefix_len);
+        if (status != SA_STD_OK) return status;
+        var numbuf: [24]u8 = undefined;
+        const nl2 = itoaColonW(num, &numbuf);
+        status = sa_io_write_all(handle, &numbuf, nl2);
+        if (status != SA_STD_OK) return status;
+        status = sa_io_write_all(handle, base + ulo, uhi - ulo);
+        if (status != SA_STD_OK) return status;
+    }
+    return finish(SA_STD_OK);
+}
+
 pub export fn sa_io_flush(handle: u64) i32 {
     if (handle == SA_STD_STDOUT or handle == SA_STD_STDERR) return finish(SA_STD_OK);
     while (!stream_mutex.tryLock()) { std.Thread.yield() catch {}; }
