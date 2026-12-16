@@ -649,12 +649,134 @@ fn contractTrap(err: contract_facts.Error, raw_text: []const u8, message: []cons
     return report;
 }
 
+/// Contract attribute surface (contract-attr-20261217, CB135 1.1):
+/// source lines `@requires(P)` / `@ensures(Q)` before a function are
+/// parsed into the existing registry/checker: requires atoms become
+/// entry facts, ensures atoms become discharge obligations, merged
+/// with any programmatic VerifyOptions contract entries. P/Q are
+/// conjunctions (`&&`) of atomic difference comparisons over subject
+/// names / integer constants (strict subset unchanged). Disjunction,
+/// single `&`/`|`, `ne`, malformed atoms and trailing junk trap
+/// loudly as OutsideSubset (E2103), never silently ignored; `ret`
+/// inside @requires is PreconditionUnproven (E2100, CB135 SB-04).
+/// Attribute lines are removed from the instruction stream before
+/// body verification. No attributes = zero behavior change.
+const AttrParse = struct {
+    is_ensures: bool,
+    comparisons: []contract_facts.Comparison,
+};
+
+fn isAttrLine(raw_text: []const u8) bool {
+    const t = std.mem.trim(u8, raw_text, " \t\r");
+    return std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures");
+}
+
+fn parseAttrTerm(text: []const u8) contract_facts.Error!contract_facts.Term {
+    const t = std.mem.trim(u8, text, " \t");
+    if (t.len == 0) return error.OutsideSubset;
+    const c0 = t[0];
+    if ((c0 >= 'a' and c0 <= 'z') or (c0 >= 'A' and c0 <= 'Z') or c0 == '_') {
+        for (t) |c| {
+            if (!((c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_'))
+                return error.OutsideSubset;
+        }
+        return .{ .var_name = t };
+    }
+    const value = std.fmt.parseInt(i128, t, 10) catch return error.OutsideSubset;
+    return .{ .const_value = value };
+}
+
+fn parseAttrAtom(
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(contract_facts.Comparison),
+    text: []const u8,
+    is_ensures: bool,
+) !void {
+    const ops = [_]struct { []const u8, contract_facts.Op }{
+        .{ "<=", .le }, .{ ">=", .ge }, .{ "==", .eq },
+        .{ "!=", .ne }, .{ "<", .lt },  .{ ">", .gt },
+    };
+    for (ops) |entry| {
+        if (std.mem.indexOf(u8, text, entry[0])) |idx| {
+            const lhs = try parseAttrTerm(text[0..idx]);
+            const rhs = try parseAttrTerm(text[idx + entry[0].len ..]);
+            if (!is_ensures) {
+                if (lhs.var_name) |n| if (std.mem.eql(u8, n, "ret")) return error.PreconditionUnproven;
+                if (rhs.var_name) |n| if (std.mem.eql(u8, n, "ret")) return error.PreconditionUnproven;
+            }
+            try list.append(allocator, .{ .lhs = lhs, .op = entry[1], .rhs = rhs });
+            return;
+        }
+    }
+    return error.OutsideSubset;
+}
+
+fn parseAttrLine(
+    allocator: std.mem.Allocator,
+    raw_text: []const u8,
+) !AttrParse {
+    const t = std.mem.trim(u8, raw_text, " \t\r");
+    const is_ensures = std.mem.startsWith(u8, t, "@ensures");
+    const prefix: []const u8 = if (is_ensures) "@ensures" else "@requires";
+    var rest = std.mem.trim(u8, t[prefix.len..], " \t");
+    if (rest.len < 2 or rest[0] != '(' or rest[rest.len - 1] != ')')
+        return error.OutsideSubset;
+    rest = rest[1 .. rest.len - 1];
+    if (std.mem.indexOf(u8, rest, "||") != null) return error.OutsideSubset;
+    var list: std.ArrayList(contract_facts.Comparison) = .empty;
+    errdefer list.deinit(allocator);
+    var it = std.mem.splitSequence(u8, rest, "&&");
+    while (it.next()) |atom| {
+        if (std.mem.indexOfAny(u8, atom, "&|") != null) return error.OutsideSubset;
+        try parseAttrAtom(allocator, &list, atom, is_ensures);
+    }
+    if (list.items.len == 0) return error.OutsideSubset;
+    return .{ .is_ensures = is_ensures, .comparisons = try list.toOwnedSlice(allocator) };
+}
+
 pub fn verifyWithOptions(
     allocator: std.mem.Allocator,
     instructions: []const inst.Instruction,
     const_decls: []const const_decl.ConstDecl,
     options: VerifyOptions,
 ) !VerifyResult {
+    // Contract attribute surface: extract @requires/@ensures lines,
+    // merge into contract options, verify the filtered stream.
+    {
+        var has_attr = false;
+        for (instructions) |instruction| {
+            if (isAttrLine(instruction.raw_text)) has_attr = true;
+        }
+        if (has_attr) {
+            var facts: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer facts.deinit(allocator);
+            var reqs: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer reqs.deinit(allocator);
+            var filtered: std.ArrayList(inst.Instruction) = .empty;
+            defer filtered.deinit(allocator);
+            try facts.appendSlice(allocator, options.contract_facts);
+            try reqs.appendSlice(allocator, options.contract_requires);
+            for (instructions) |instruction| {
+                if (!isAttrLine(instruction.raw_text)) {
+                    try filtered.append(allocator, instruction);
+                    continue;
+                }
+                const parsed = parseAttrLine(allocator, instruction.raw_text) catch |err| {
+                    return .{ .trap = contractTrap(err, instruction.raw_text, "contract attribute rejected") };
+                };
+                defer allocator.free(parsed.comparisons);
+                if (parsed.is_ensures) {
+                    try reqs.appendSlice(allocator, parsed.comparisons);
+                } else {
+                    try facts.appendSlice(allocator, parsed.comparisons);
+                }
+            }
+            var merged = options;
+            merged.contract_facts = facts.items;
+            merged.contract_requires = reqs.items;
+            return verifyWithOptions(allocator, filtered.items, const_decls, merged);
+        }
+    }
     if (options.stage_reporter) |reporter| reporter.report("start", 0, instructions.len);
 
     if (instructions.len == 0) {

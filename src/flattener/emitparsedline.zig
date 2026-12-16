@@ -490,6 +490,19 @@ pub fn emitParsedLine(
             try instructions.append(inst);
         },
         .unknown => {
+            // contract-attr-20261217: @requires/@ensures attribute lines
+            // pass through as raw label-kind instructions; the verifier
+            // extracts and filters them before body verification.
+            {
+                const t = std.mem.trim(u8, raw_line, " \t\r\n");
+                if (std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures")) {
+                    try appendNullLoc(loc_table);
+                    const raw_copy = try ownText(allocator, owned_text, raw_line);
+                    const inst = common_instruction.makeInstruction(.label, source_line, @intCast(instructions.items.len), null, raw_copy);
+                    try instructions.append(inst);
+                    return;
+                }
+            }
             // SEG105: a backend that cannot honour a security primitive must
             // reject loudly with a located diagnostic, never silently emit a
             // weaker shape. These spellings have a lowering only in the x86
