@@ -227,6 +227,31 @@ fn horspoolFallbackFold(hay: []const u8, ndl: []const u8, start: usize) i32 {
     return horspoolIndexFold(hay, ndl, start, skip);
 }
 
+// Dense-candidate fallback remainder (Muse 56652): det22
+// pricing showed the Horspool scalar fallback dominating
+// common-last-byte needles (sci-r 'allocator': scan layer
+// stream1 22.2ms -> streamc 80.6ms min, C memmem floor
+// whole walk+read+scan 10.1ms; tree +59ms over stream1).
+// When the dense-candidate trigger fires, glibc memmem
+// (Two-Way + SIMD filters) scans the remainder; sparse
+// shapes never trigger (low memmem alone measured 77.6ms
+// vs memchr-candidate 26.3ms, so memmem is fallback-only,
+// not the primary path). Periodic-adversarial O(n*m) is
+// also closed on this path. Windows w07 keeps the
+// Horspool fallback (same semantics); fold path keeps
+// its vector verify. Non-linux/macos keeps Horspool.
+extern "c" fn memmem(haystack: ?*const anyopaque, haystacklen: usize, needle: ?*const anyopaque, needlelen: usize) ?*const anyopaque;
+
+fn denseFallback(hay: []const u8, ndl: []const u8, start: usize) i32 {
+    const builtin = @import("builtin");
+    if (comptime builtin.os.tag == .linux or builtin.os.tag == .macos) {
+        if (start + ndl.len > hay.len) return -1;
+        const hit = memmem(hay.ptr + start, hay.len - start, ndl.ptr, ndl.len) orelse return -1;
+        return @as(i32, @intCast(@intFromPtr(hit) - @intFromPtr(hay.ptr)));
+    }
+    return horspoolFallback(hay, ndl, start);
+}
+
 // Memchr candidate location (Muse 53794): Horspool's scalar skip
 // loop ran ~1.3GB/s on the sagrep high corpus (needle Index loop
 // 76ms/100MB, 121ns/hit at 160B stride: ~16 candidate positions
@@ -244,7 +269,7 @@ fn memchrIndex(hay: []const u8, ndl: []const u8, start: usize) i32 {
         const i = hit - (ndl.len - 1);
         candidates += 1;
         if (candidates == 32 and hit - start < 1024) {
-            return horspoolFallback(hay, ndl, i);
+            return denseFallback(hay, ndl, i);
         }
         if (hay[i] == ndl[0] and std.mem.eql(u8, hay[i..][0..ndl.len], ndl)) {
             return @as(i32, @intCast(i));
@@ -252,6 +277,46 @@ fn memchrIndex(hay: []const u8, ndl: []const u8, start: usize) i32 {
         search = hit + 1;
     }
     return -1;
+}
+
+// Vector pair-filter candidate location (Muse 56652):
+// det22 trigger-rate simulation over sci/src 'allocator'
+// showed 181k memchr last-byte candidates over 11.3k
+// scan-loop Index calls (avg 16 restarts/call, each paying
+// indexOfScalarPos setup), and the dense-candidate
+// fallback firing on only 14% of calls -- same-window
+// sci-r was 0.962x with memmem fallback alone. Scanning
+// 32B windows for first+last byte at needle offset in one
+// vector pass makes candidate rate the product of both
+// byte frequencies and removes per-candidate restarts;
+// sparse shapes (low 'needle-xyz': last byte absent) stay
+// a single vector pass. Dense pair-candidates (periodic
+// needles) still divert to denseFallback (memmem/Horspool)
+// on the same 32-in-1024B trigger. Tail (<32+off bytes
+// left) keeps the memchr candidate loop.
+fn pairIndex(hay: []const u8, ndl: []const u8, start: usize) i32 {
+    const off = ndl.len - 1;
+    const vf: V32 = @splat(ndl[0]);
+    const vl: V32 = @splat(ndl[off]);
+    var i: usize = start;
+    var candidates: usize = 0;
+    while (i + 32 + off <= hay.len) : (i += 32) {
+        const v0: V32 = hay[i..][0..32].*;
+        const v1: V32 = hay[i + off ..][0..32].*;
+        var bits: u32 = @bitCast((v0 == vf) & (v1 == vl));
+        while (bits != 0) {
+            const cand = i + @ctz(bits);
+            candidates += 1;
+            if (candidates == 32 and cand - start < 1024) {
+                return denseFallback(hay, ndl, cand);
+            }
+            if (std.mem.eql(u8, hay[cand..][0..ndl.len], ndl)) {
+                return @as(i32, @intCast(cand));
+            }
+            bits &= bits - 1;
+        }
+    }
+    return memchrIndex(hay, ndl, i);
 }
 
 fn memchrIndexFold(hay: []const u8, ndl: []const u8, start: usize) i32 {
@@ -351,9 +416,9 @@ pub export fn sa_string_index_of(hay_ptr: ?[*]const u8, hay_len: u64, ndl_ptr: ?
         const hit = std.mem.indexOfScalarPos(u8, hay, start, ndl[0]) orelse return -1;
         return @as(i32, @intCast(hit));
     }
-    // Memchr last-byte candidate location (53794, see memchrIndex).
+    // Pair-filter candidate location (56652, see pairIndex).
     index_stats[1] += 1;
-    return memchrIndex(hay, ndl, start);
+    return pairIndex(hay, ndl, start);
 }
 
 /// JS `String.prototype.lastIndexOf` (mirrors the non-Windows variant).
