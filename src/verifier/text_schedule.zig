@@ -1257,6 +1257,8 @@ pub const CheckReadBody = struct {
     };
 
     issuer: *const regs.CollectResult,
+    // Function starts belong to this module, not the worker's body slice.
+    module_input: []const isa.Instruction,
     declaration: usize,
     first: usize,
     input: []const isa.Instruction,
@@ -1426,7 +1428,14 @@ pub const CheckReadBody = struct {
             if (count == max_bodies) return .{ .omitted = .declaration_limit };
             if (d.id != i or first >= end or end > input.len) return .{ .omitted = .unavailable };
             if (end - first > max_steps + 1) return .{ .omitted = .action_limit };
-            rows[count] = .{ .issuer = issuer, .declaration = i, .first = first, .input = input[first..end], .formal = d.param_ids[0] };
+            rows[count] = .{
+                .issuer = issuer,
+                .module_input = input,
+                .declaration = i,
+                .first = first,
+                .input = input[first..end],
+                .formal = d.param_ids[0],
+            };
             count += 1;
         }
         if (count == 0) return .{};
@@ -1434,6 +1443,17 @@ pub const CheckReadBody = struct {
         // mask the ordinary MissingStrictTextPermit result.
         const held = a.dupe(CheckReadBody, rows[0..count]) catch return .{ .omitted = .unavailable };
         return .{ .rows = held };
+    }
+
+    const TargetSite = struct { index: usize, header: *const isa.Instruction };
+
+    fn targetSite(row: *const CheckReadBody, target: usize) ?TargetSite {
+        const starts = row.issuer.function_starts.items;
+        if (target == row.declaration or target >= starts.len) return null;
+        const index = starts[target];
+        if (index >= row.module_input.len) return null;
+        const header = &row.module_input[index];
+        return if (header.kind == .func_decl) .{ .index = index, .header = header } else null;
     }
 
     fn current(vb: *const Context) ?*CheckReadBody {
@@ -1488,16 +1508,15 @@ pub const CheckReadBody = struct {
         if (load.effect != .scalar_read) return;
         const read = load.effect.scalar_read;
         const actual = Operand.take(vb, arg, .value) orelse return;
-        const starts = row.issuer.function_starts.items;
-        if (!std.meta.eql(actual, read.value) or target.id == row.declaration or
+        if (!std.meta.eql(actual, read.value) or
             target.id >= row.issuer.sigs.items.len or target != &row.issuer.sigs.items[target.id] or
-            target.id >= starts.len or starts[target.id] >= vb.instructions.len or
             !valueTarget(target, read.ty, caller.return_ty) or dest.slot == arg or dest.slot == read.original.slot) return;
+        const target_site = row.targetSite(target.id) orelse return;
         row.pending_scalar = .{
             .site = site,
             .load_site = load.instruction,
             .actual = actual,
-            .target_header = &vb.instructions[starts[target.id]],
+            .target_header = target_site.header,
             .formal = .{ .declaration = target.id, .symbol = target.param_ids[0] },
             .dest = dest.slot,
             .symbol = dest.symbol,
@@ -1562,18 +1581,14 @@ pub const CheckReadBody = struct {
                 if (edit.before != 0 or vb.flags[edit.reg] != regs.regFlagEphemeralScalar) break :known .unknown;
                 if (item.kind == .call and attempt == .bound) {
                     const call = attempt.bound;
-                    const target = call.formal.declaration;
-                    const starts = row.issuer.function_starts.items;
                     if (call.issuer != row.issuer or call.declaration != row.declaration or
-                        call.argument_use != .checked_loan or !std.meta.eql(call.view, before) or call.dest != edit.reg or
-                        target >= starts.len or starts[target] >= vb.instructions.len)
+                        call.argument_use != .checked_loan or !std.meta.eql(call.view, before) or call.dest != edit.reg)
                         break :known .unknown;
-                    const target_header = &vb.instructions[starts[target]];
-                    if (target_header.kind != .func_decl) break :known .unknown;
+                    const target = row.targetSite(call.formal.declaration) orelse break :known .unknown;
                     const value = Operand.take(vb, edit.reg, .fallible) orelse break :known .unknown;
                     if (value.symbol != call.symbol) break :known .unknown;
                     break :known .{ .forward = .{
-                        .target_header = target_header,
+                        .target_header = target.header,
                         .formal = call.formal,
                         .original = before,
                         .result = value,
@@ -1619,7 +1634,7 @@ pub const CheckReadBody = struct {
     fn positions(row: *const CheckReadBody, issuer: *const regs.CollectResult, input: []const isa.Instruction, result: *const regs.VerifyOk) bool {
         const early = row.early orelse return false;
         const end = row.terminal orelse return false;
-        if (row.gap or row.issuer != issuer or row.declaration >= result.function_sigs.len or
+        if (row.gap or row.issuer != issuer or !std.meta.eql(row.module_input, input) or row.declaration >= result.function_sigs.len or
             row.first >= input.len or &input[row.first] != &row.input[0] or result.annotated.len != input.len or
             row.input.len > input.len - row.first or row.used + 1 != row.input.len or end + 1 != row.used or
             early.through >= end or row.steps[early.through].instruction != early.instruction or
@@ -1664,24 +1679,22 @@ pub const CheckReadBody = struct {
             if (step.effect == .forward) {
                 const loan = step.effect.forward;
                 const target_id = loan.formal.declaration;
-                const starts = issuer.function_starts.items;
+                const target = row.targetSite(target_id) orelse return false;
                 if (!std.meta.eql(loan.original, early.original) or loan.original.symbol != row.formal or
                     loan.original.slot >= d.reg_ids.len or d.reg_ids[loan.original.slot] != row.formal or
-                    target_id == row.declaration or target_id >= starts.len or target_id >= result.function_sigs.len or
-                    starts[target_id] >= input.len or loan.target_header != &input[starts[target_id]]) return false;
+                    target_id >= result.function_sigs.len or loan.target_header != target.header) return false;
                 const callee = &result.function_sigs[target_id];
                 if (callee.id != target_id or !candidate(callee) or callee.return_ty != d.return_ty or
                     callee.param_ids[0] != loan.formal.symbol) return false;
-                requireTypedSite(callee, loan.target_header, &result.annotated[starts[target_id]], true) catch return false;
+                requireTypedSite(callee, target.header, &result.annotated[target.index], true) catch return false;
             }
             if (step.effect == .scalar_argument) {
                 const link = step.effect.scalar_argument;
                 const source = link.source;
                 const target_id = source.formal.declaration;
-                const starts = issuer.function_starts.items;
-                if (i < 2 or step.instruction != source.site or target_id == row.declaration or
-                    target_id >= starts.len or target_id >= result.function_sigs.len or starts[target_id] >= input.len or
-                    source.target_header != &input[starts[target_id]]) return false;
+                const target = row.targetSite(target_id) orelse return false;
+                if (i < 2 or step.instruction != source.site or target_id >= result.function_sigs.len or
+                    source.target_header != target.header) return false;
                 const prior = &row.steps[i - 2];
                 if (prior.instruction != source.load_site or prior.effect != .scalar_read) return false;
                 const read = prior.effect.scalar_read;
@@ -1691,7 +1704,7 @@ pub const CheckReadBody = struct {
                     !std.meta.eql(early.original, read.original) or source.actual.slot >= d.reg_ids.len or
                     d.reg_ids[source.actual.slot] != source.actual.symbol or source.dest >= d.reg_ids.len or
                     d.reg_ids[source.dest] != source.symbol) return false;
-                requireTypedSite(callee, source.target_header, &result.annotated[starts[target_id]], true) catch return false;
+                requireTypedSite(callee, target.header, &result.annotated[target.index], true) catch return false;
             }
             if (step.edit) |edit| {
                 if (annotation.delta.changes.len != 1 or !std.meta.eql(annotation.delta.changes[0], edit)) return false;
