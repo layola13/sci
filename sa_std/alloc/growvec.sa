@@ -261,7 +261,7 @@ L_COPY:
     dst_off = mul len, elem_size
     dst_ptr = ptr_add dst_buf, dst_off
     copy_bytes = mul add_len, elem_size
-    call @sa_mem_copy(&dst_ptr, &src_buf, copy_bytes)
+    call @sa_mem_copy_nonoverlapping(&dst_ptr, &src_buf, copy_bytes)
     store gv+GrowVec_len, needed as u64
     !copy_bytes
     !dst_ptr
