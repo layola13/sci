@@ -838,12 +838,7 @@ pub const PendingReadExits = union(enum) {
 
         fn take(vb: *const Context, at: u32) ?Vacant {
             const decl = if (vb.current_sig) |*d| d else return null;
-            if (at >= vb.state.len or at >= decl.reg_ids.len) return null;
-            const binding = ReadTrail.borrow.liveBinding(vb, at);
-            if (binding.state != 0 or binding.flags != 0 or binding.origins != null or binding.locks != 0 or
-                binding.interior_parent != null or binding.interior_root != null or binding.interior_first_child != null or
-                vb.interior_next_sibling[at] != null or vb.interior_offset_known[at] or vb.alloc_size_known[at] or
-                vb.local_owners.current(at) != null) return null;
+            if (at >= decl.reg_ids.len or !independentScalar(vb, at, .vacant)) return null;
             return .{ .slot = at, .symbol = decl.reg_ids[at] };
         }
 
@@ -910,9 +905,9 @@ pub const PendingReadExits = union(enum) {
         if (!empty or input.issuer != vb.metadata or input.declaration != caller.id or
             index != vb.current_function_start + 1 or index + 1 >= vb.instructions.len or
             vb.instructions[index].kind != .call or effects.rule(vb.instructions[index + 1].kind) != .success_or_early_exit or
-            edits.len != 1 or edits[0].reg != input.dest or edits[0].before != 0 or
-            edits[0].after != vb.state[input.dest] or (edits[0].after & regs.maskOf(.fallible)) == 0 or
-            vb.flags[input.dest] != regs.regFlagEphemeralScalar) return;
+            edits.len != 1 or edits[0].reg != input.dest or edits[0].before != 0) return;
+        const dest = Operand.take(vb, input.dest, .fallible) orelse return;
+        if (dest.symbol != input.symbol or edits[0].after != dest.state) return;
         const view = View.snapshotFor(vb, true) catch return;
         if (!std.meta.eql(input.view, view)) return;
         self.* = .{ .awaiting = .{
@@ -945,12 +940,15 @@ pub const PendingReadExits = union(enum) {
         state: u16,
         flags: u8,
 
-        fn take(vb: *const Context, id: u32, state: u16) ?Operand {
+        // An observation uses the same scalar invariant as a checked
+        // exit, but neither this value nor either window is a proof.
+        fn take(vb: *const Context, id: u32, use: enum { value, fallible }) ?Operand {
             const decl = if (vb.current_sig) |*s| s else return null;
-            if (id >= decl.reg_ids.len or id >= vb.state.len or vb.state[id] != state or
-                vb.flags[id] != regs.regFlagEphemeralScalar or vb.origins[id] != null or vb.locks[id] != 0 or
-                vb.interior_parent[id] != null or vb.interior_root[id] != null or vb.interior_first_child[id] != null or
-                vb.local_owners.current(id) != null) return null;
+            const role: ScalarUse = switch (use) {
+                .value => .value,
+                .fallible => .fallible,
+            };
+            if (id >= decl.reg_ids.len or !independentScalar(vb, id, role)) return null;
             return .{ .slot = id, .symbol = decl.reg_ids[id], .state = vb.state[id], .flags = vb.flags[id] };
         }
     };
@@ -985,7 +983,7 @@ pub const PendingReadExits = union(enum) {
             self.* = .incomplete;
             return;
         }
-        p.return_input = Operand.take(vb, p.payload.slot, regs.maskOf(.active));
+        p.return_input = Operand.take(vb, p.payload.slot, .value);
     }
 
     // A worker supplies only its own complete, contiguous body. The
@@ -1015,14 +1013,14 @@ pub const PendingReadExits = union(enum) {
         const decl = &vb.current_sig.?;
         const candidate = self.*;
         self.* = .incomplete;
-        if (candidate != .awaiting or !vb.check_exit_leaks or src == dst or src >= vb.flags.len or
-            vb.flags[src] != regs.regFlagEphemeralScalar) return;
+        if (candidate != .awaiting or !vb.check_exit_leaks or src == dst) return;
+        const source = Operand.take(vb, src, .fallible) orelse return;
         const payload = Vacant.take(vb, dst) orelse return;
         const prefix = candidate.awaiting;
         if (prefix.input.issuer != vb.metadata or prefix.input.declaration != decl.id or
             prefix.header != &vb.instructions[vb.current_function_start] or raw != prefix.question or
-            prefix.input.dest != src or prefix.result.reg != src or prefix.result.after != vb.state[src] or
-            src >= decl.reg_ids.len or decl.reg_ids[src] != prefix.input.symbol) return;
+            prefix.input.dest != src or prefix.result.reg != src or prefix.result.after != source.state or
+            source.symbol != prefix.input.symbol) return;
         const view = View.snapshotFor(vb, true) catch return;
         if (src == view.slot or dst == view.slot or !std.meta.eql(prefix.call.view, view)) return;
         self.* = .{ .observed = .{
@@ -1034,7 +1032,7 @@ pub const PendingReadExits = union(enum) {
             .payload = payload,
             .early = .{
                 .site = .{ .instruction = raw, .view = view },
-                .operand = Operand.take(vb, src, vb.state[src]) orelse return,
+                .operand = source,
                 .use = .propagate_before_payload,
             },
         } };
@@ -1077,7 +1075,7 @@ pub const PendingReadExits = union(enum) {
                 self.* = .incomplete;
                 return;
             }
-            const payload = Operand.take(vb, pair.payload.slot, edits[0].after) orelse {
+            const payload = Operand.take(vb, pair.payload.slot, .value) orelse {
                 self.* = .incomplete;
                 return;
             };
@@ -1463,7 +1461,7 @@ pub const CheckReadBody = struct {
         return .{
             .row = row,
             .before = View.snapshotFor(vb, true) catch null,
-            .returned = if (returned) |id| Operand.take(vb, id, regs.maskOf(.active)) else null,
+            .returned = if (returned) |id| Operand.take(vb, id, .value) else null,
         };
     }
 
@@ -1489,7 +1487,7 @@ pub const CheckReadBody = struct {
         const load = &row.steps[row.used - 1];
         if (load.effect != .scalar_read) return;
         const read = load.effect.scalar_read;
-        const actual = Operand.take(vb, arg, regs.maskOf(.active)) orelse return;
+        const actual = Operand.take(vb, arg, .value) orelse return;
         const starts = row.issuer.function_starts.items;
         if (!std.meta.eql(actual, read.value) or target.id == row.declaration or
             target.id >= row.issuer.sigs.items.len or target != &row.issuer.sigs.items[target.id] or
@@ -1511,14 +1509,14 @@ pub const CheckReadBody = struct {
         const row = current(vb) orelse return;
         if (row.gap) return;
         row.gap = true;
-        if (row.early != null or row.used + 1 >= row.input.len or &row.input[row.used + 1] != raw or
-            src == dst or src >= vb.state.len or vb.state[src] & regs.maskOf(.fallible) == 0) return;
+        if (row.early != null or row.used + 1 >= row.input.len or &row.input[row.used + 1] != raw or src == dst) return;
+        const source = Operand.take(vb, src, .fallible) orelse return;
         const payload = Vacant.take(vb, dst) orelse return;
         const view = View.snapshotFor(vb, true) catch return;
         if (view.symbol != row.formal or view.slot == src or view.slot == dst) return;
         row.early = .{
             .instruction = raw,
-            .source = Operand.take(vb, src, vb.state[src]) orelse return,
+            .source = source,
             .destination = payload,
             .original = view,
             .through = row.used,
@@ -1572,7 +1570,7 @@ pub const CheckReadBody = struct {
                         break :known .unknown;
                     const target_header = &vb.instructions[starts[target]];
                     if (target_header.kind != .func_decl) break :known .unknown;
-                    const value = Operand.take(vb, edit.reg, regs.maskOf(.fallible)) orelse break :known .unknown;
+                    const value = Operand.take(vb, edit.reg, .fallible) orelse break :known .unknown;
                     if (value.symbol != call.symbol) break :known .unknown;
                     break :known .{ .forward = .{
                         .target_header = target_header,
@@ -1587,8 +1585,8 @@ pub const CheckReadBody = struct {
                     const previous = &row.steps[row.used - 1];
                     if (previous.instruction != source.load_site or previous.effect != .scalar_read or
                         !std.meta.eql(previous.effect.scalar_read.original, before)) break :known .unknown;
-                    const still_live = Operand.take(vb, source.actual.slot, regs.maskOf(.active)) orelse break :known .unknown;
-                    const result = Operand.take(vb, edit.reg, regs.maskOf(.fallible)) orelse break :known .unknown;
+                    const still_live = Operand.take(vb, source.actual.slot, .value) orelse break :known .unknown;
+                    const result = Operand.take(vb, edit.reg, .fallible) orelse break :known .unknown;
                     if (!std.meta.eql(still_live, source.actual) or result.symbol != source.symbol)
                         break :known .unknown;
                     break :known .{ .scalar_argument = .{ .source = source, .result = result } };
@@ -1599,14 +1597,14 @@ pub const CheckReadBody = struct {
                 {
                     const ty = sig.primTypeFromTag(item.operands[3].ty) orelse break :known .unknown;
                     if (!sig.isScalarPrimType(ty)) break :known .unknown;
-                    const value = Operand.take(vb, edit.reg, regs.maskOf(.active)) orelse break :known .unknown;
+                    const value = Operand.take(vb, edit.reg, .value) orelse break :known .unknown;
                     break :known .{ .scalar_read = .{ .original = before, .value = value, .ty = ty } };
                 }
                 if (row.early) |cut| {
                     if (cut.instruction == raw and cut.through == row.used and cut.destination.slot == edit.reg and
                         std.meta.eql(cut.original, before))
                     {
-                        const payload = Operand.take(vb, edit.reg, regs.maskOf(.active)) orelse break :known .unknown;
+                        const payload = Operand.take(vb, edit.reg, .value) orelse break :known .unknown;
                         if (!cut.destination.names(payload)) break :known .unknown;
                         break :known .{ .payload_write = payload };
                     }
