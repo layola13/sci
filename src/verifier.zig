@@ -23,3 +23,6 @@ const _mod_tests_native_escape_conservatively_consu = @import("verifier/tests_na
 const _mod_tests_cfg_integrity_pbt_keeps_matching_b = @import("verifier/tests_cfg_integrity_pbt_keeps_matching_b.zig");
 const _mod_tests_assume_safe_of_owned_alloc_still_t = @import("verifier/tests_assume_safe_of_owned_alloc_still_t.zig");
 const _mod_tests_bfull_scalar_ownership = @import("verifier/tests_bfull_scalar_ownership.zig");
+pub const contract_facts = @import("verifier/contract_facts.zig");
+pub const contractCheckerStamp = contract_facts.checkerStamp;
+const _mod_contract_facts_probe = @import("verifier/contract_facts_probe.zig");
