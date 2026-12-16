@@ -124,18 +124,86 @@ fn horspoolIndex(hay: []const u8, ndl: []const u8, start: usize, skip: anytype) 
     return -1;
 }
 
+// Vector ASCII fold (Muse 55870): determination DM 56099 priced
+// the scalar fold paths -- dual-memchr candidate location is
+// quadratic when one case of the last byte is absent from the
+// hay (upper-case corpus: every candidate rescans to end of
+// hay for the missing lower-case byte), scalar verify and
+// len-1 fold and ToLower materialisation are per-byte loops.
+// Single-pass dual-byte vector candidate search + vector fold
+// verify + vector case conversion replace them; Horspool
+// fallback trigger and semantics unchanged.
+const V32 = @Vector(32, u8);
+
+fn foldVec(v: V32) V32 {
+    const s: @Vector(32, i8) = @bitCast(v);
+    const up = (s > @as(@Vector(32, i8), @splat('A' - 1))) &
+        (s < @as(@Vector(32, i8), @splat('Z' + 1)));
+    return v + @select(u8, up, @as(V32, @splat(32)), @as(V32, @splat(0)));
+}
+
+fn upperVec(v: V32) V32 {
+    const s: @Vector(32, i8) = @bitCast(v);
+    const low = (s > @as(@Vector(32, i8), @splat('a' - 1))) &
+        (s < @as(@Vector(32, i8), @splat('z' + 1)));
+    return v - @select(u8, low, @as(V32, @splat(32)), @as(V32, @splat(0)));
+}
+
+/// First index >= start holding byte a or b (a == b allowed),
+/// single vector pass; scalar tail. Never reads past hay.len.
+fn find2Fold(hay: []const u8, start: usize, a: u8, b: u8) ?usize {
+    const va: V32 = @splat(a);
+    const vb: V32 = @splat(b);
+    var i: usize = start;
+    while (i + 32 <= hay.len) : (i += 32) {
+        const v: V32 = hay[i..][0..32].*;
+        const eq = (v == va) | (v == vb);
+        if (@reduce(.Or, eq)) {
+            const bits: u32 = @bitCast(eq);
+            return i + @ctz(bits);
+        }
+    }
+    while (i < hay.len) : (i += 1) {
+        if (hay[i] == a or hay[i] == b) return i;
+    }
+    return null;
+}
+
+/// Fold-compare hay[i..][0..ndl.len] against the needle.
+/// folded_ndl holds the pre-folded needle padded to 32 bytes
+/// (valid when ndl.len <= 32). Vector path needs a full 32B
+/// hay window so it never reads past hay.len (mmap tail).
+fn foldVerify(hay: []const u8, i: usize, ndl: []const u8, folded_ndl: *const [32]u8) bool {
+    if (ndl.len <= 32 and i + 32 <= hay.len) {
+        const hv: V32 = hay[i..][0..32].*;
+        const nv: V32 = folded_ndl.*;
+        const bits: u32 = @bitCast(foldVec(hv) == nv);
+        const want: u32 = if (ndl.len == 32)
+            0xffffffff
+        else
+            (@as(u32, 1) << @as(u5, @intCast(ndl.len))) - 1;
+        return bits & want == want;
+    }
+    for (ndl, 0..) |byte, j| {
+        if (foldAscii(hay[i + j]) != foldAscii(byte)) return false;
+    }
+    return true;
+}
+
+fn foldedNeedle(ndl: []const u8) [32]u8 {
+    var folded: [32]u8 = @splat(0);
+    if (ndl.len <= 32) {
+        for (ndl, 0..) |byte, j| folded[j] = foldAscii(byte);
+    }
+    return folded;
+}
+
 fn horspoolIndexFold(hay: []const u8, ndl: []const u8, start: usize, skip: anytype) i32 {
+    const folded = foldedNeedle(ndl);
     var i: usize = start;
     const last = hay.len - ndl.len;
     while (i <= last) {
-        var ok = true;
-        for (ndl, 0..) |byte, j| {
-            if (foldAscii(hay[i + j]) != foldAscii(byte)) {
-                ok = false;
-                break;
-            }
-        }
-        if (ok) return @as(i32, @intCast(i));
+        if (foldVerify(hay, i, ndl, &folded)) return @as(i32, @intCast(i));
         i += skip[foldAscii(hay[i + ndl.len - 1])];
     }
     return -1;
@@ -218,44 +286,27 @@ fn memchrIndex(hay: []const u8, ndl: []const u8, start: usize) i32 {
 fn memchrIndexFold(hay: []const u8, ndl: []const u8, start: usize) i32 {
     const last_byte = foldAscii(ndl[ndl.len - 1]);
     const alt_byte: u8 = if (last_byte >= 'a' and last_byte <= 'z') last_byte - ('a' - 'A') else last_byte;
+    const folded = foldedNeedle(ndl);
     var search: usize = start + ndl.len - 1;
     var candidates: usize = 0;
-    while (true) {
-        // Find the last-byte candidate first, then look for an
-        // alt-case candidate only inside the window before it:
-        // scanning for an absent alt byte to the end of the hay
-        // on every call is O(n) per hit (measured quadratic on
-        // the high corpus, 74ms vs 10ms at 1MB).
-        const hit_last = std.mem.indexOfScalarPos(u8, hay, search, last_byte);
-        var hit: usize = undefined;
-        if (alt_byte == last_byte) {
-            hit = hit_last orelse return -1;
-        } else if (hit_last) |hl| {
-            if (std.mem.indexOfScalar(u8, hay[search..hl], alt_byte)) |off| {
-                hit = search + off;
-            } else {
-                hit = hl;
-            }
-        } else {
-            hit = std.mem.indexOfScalarPos(u8, hay, search, alt_byte) orelse return -1;
-        }
+    // Single-pass dual-byte vector candidate search (55870):
+    // the previous dual-memchr window rescanned to end of hay
+    // per candidate when one case was absent (quadratic on
+    // upper-case corpora, DM 56099).
+    while (find2Fold(hay, search, last_byte, alt_byte)) |hit| {
         const i = hit - (ndl.len - 1);
         candidates += 1;
         if (candidates == 32 and hit - start < 1024) {
             return horspoolFallbackFold(hay, ndl, i);
         }
-        if (foldAscii(hay[i]) == foldAscii(ndl[0])) {
-            var ok = true;
-            for (ndl, 0..) |byte, j| {
-                if (foldAscii(hay[i + j]) != foldAscii(byte)) {
-                    ok = false;
-                    break;
-                }
-            }
-            if (ok) return @as(i32, @intCast(i));
+        if (foldAscii(hay[i]) == foldAscii(ndl[0]) and
+            foldVerify(hay, i, ndl, &folded))
+        {
+            return @as(i32, @intCast(i));
         }
         search = hit + 1;
     }
+    return -1;
 }
 
 fn horspoolLastIndex(hay: []const u8, ndl: []const u8, start: usize, skip: anytype) i32 {
@@ -326,9 +377,9 @@ pub export fn sa_string_index_of_fold(hay_ptr: ?[*]const u8, hay_len: u64, ndl_p
     if (ndl.len > hay.len or start > hay.len - ndl.len) return -1;
     if (ndl.len == 1) {
         const want = foldAscii(ndl[0]);
-        var i: usize = start;
-        while (i < hay.len) : (i += 1) {
-            if (foldAscii(hay[i]) == want) return @as(i32, @intCast(i));
+        const alt: u8 = if (want >= 'a' and want <= 'z') want - ('a' - 'A') else want;
+        if (find2Fold(hay, start, want, alt)) |hit| {
+            return @as(i32, @intCast(hit));
         }
         return -1;
     }
@@ -394,7 +445,13 @@ pub export fn sa_string_ends_with(hay_ptr: ?[*]const u8, hay_len: u64, ndl_ptr: 
 pub export fn sa_string_to_lower_ascii(ptr: ?[*]const u8, len: u64) u64 {
     const bytes = constBytes(ptr, len) catch return 0;
     const owned = string_allocator.alloc(u8, bytes.len) catch return 0;
-    for (bytes, 0..) |byte, i| {
+    var i: usize = 0;
+    while (i + 32 <= bytes.len) : (i += 32) {
+        const v: V32 = bytes[i..][0..32].*;
+        owned[i..][0..32].* = foldVec(v);
+    }
+    while (i < bytes.len) : (i += 1) {
+        const byte = bytes[i];
         owned[i] = if (byte >= 'A' and byte <= 'Z') byte + ('a' - 'A') else byte;
     }
     return openOwnedBufferAlloc(string_allocator, owned) catch return 0;
@@ -403,7 +460,13 @@ pub export fn sa_string_to_lower_ascii(ptr: ?[*]const u8, len: u64) u64 {
 pub export fn sa_string_to_upper_ascii(ptr: ?[*]const u8, len: u64) u64 {
     const bytes = constBytes(ptr, len) catch return 0;
     const owned = string_allocator.alloc(u8, bytes.len) catch return 0;
-    for (bytes, 0..) |byte, i| {
+    var i: usize = 0;
+    while (i + 32 <= bytes.len) : (i += 32) {
+        const v: V32 = bytes[i..][0..32].*;
+        owned[i..][0..32].* = upperVec(v);
+    }
+    while (i < bytes.len) : (i += 1) {
+        const byte = bytes[i];
         owned[i] = if (byte >= 'a' and byte <= 'z') byte - ('a' - 'A') else byte;
     }
     return openOwnedBufferAlloc(string_allocator, owned) catch return 0;
