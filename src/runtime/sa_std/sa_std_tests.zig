@@ -318,6 +318,78 @@ test "policy gate intercepts fs.zig and std_fs.zig surfaces (restore-52865)" {
     try std.testing.expectEqual(denied, sa_std.sa_std_fs_len(path.ptr, path.len, &len));
 }
 
+// Muse 56175/56185: c205f469's exact-size single read silently
+// truncated stat-size==0 files (procfs) to empty success. The
+// main-line readWholeFileBuffer first-chunk path reads to EOF
+// under the cap instead; this probe pins that behavior so the
+// exact-size form cannot regress back in.
+test "sa_fs_read_file: size==0 procfs, empty and large files read to EOF" {
+    if (comptime is_wasm) return error.SkipZigTest;
+    const alloc = std.testing.allocator;
+    var tp = try TestPolicy.installAllowNetFs();
+    tp.install();
+    defer tp.deinit();
+
+    const readAll = struct {
+        fn call(path: []const u8, cap: u64) ![]u8 {
+            const r = sa_std.sa_fs_read_file(path.ptr, @intCast(path.len), cap);
+            try std.testing.expectEqual(SA_STD_OK, r.status);
+            const len = sa_std.sa_fs_read_buffer_len(r.value);
+            const data = sa_std.sa_fs_read_buffer_data(r.value);
+            const out = try std.testing.allocator.dupe(u8, if (len == 0) &.{} else data.?[0..@intCast(len)]);
+            try std.testing.expectEqual(SA_STD_OK, sa_std.sa_fs_read_buffer_free(r.value));
+            return out;
+        }
+    }.call;
+
+    if (comptime builtin.os.tag == .linux) {
+        // procfs reports st_size==0 yet has content: both must
+        // come back non-empty and byte-equal to a direct read.
+        for ([_][]const u8{ "/proc/version", "/proc/self/cmdline" }) |path| {
+            const st = try sio.cwd().statFile(path);
+            try std.testing.expectEqual(@as(u64, 0), st.size);
+            const got = try readAll(path, 1 << 20);
+            defer alloc.free(got);
+            try std.testing.expect(got.len > 0);
+            const direct = blk: {
+                const f = try sio.cwd().openFile(path, .{ .mode = .read_only });
+                defer f.close();
+                break :blk try f.readToEndAlloc(alloc, 1 << 20);
+            };
+            defer alloc.free(direct);
+            try std.testing.expectEqualSlices(u8, direct, got);
+            // Cap below the real content length must fail, not
+            // silently truncate to the cap or to zero.
+            const over = sa_std.sa_fs_read_file(path.ptr, @intCast(path.len), 4);
+            try std.testing.expect(over.status != SA_STD_OK);
+        }
+    }
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const base = try std.fmt.allocPrint(alloc, ".zig-cache/tmp/{s}", .{&tmp.sub_path});
+    defer alloc.free(base);
+
+    // Ordinary empty file: empty success is correct here.
+    const empty_path = try std.fmt.allocPrint(alloc, "{s}/empty.bin", .{base});
+    defer alloc.free(empty_path);
+    try std.testing.expectEqual(SA_STD_OK, sa_std.sa_fs_write_file(empty_path.ptr, @intCast(empty_path.len), "x".ptr, 0));
+    const empty = try readAll(empty_path, 1 << 20);
+    defer alloc.free(empty);
+    try std.testing.expectEqual(@as(usize, 0), empty.len);
+
+    // Large file above the 64KiB mmap threshold: byte-equal.
+    const big = try alloc.alloc(u8, 200_000);
+    defer alloc.free(big);
+    for (big, 0..) |*b, i| b.* = @truncate(i * 31 + 7);
+    const big_path = try std.fmt.allocPrint(alloc, "{s}/big.bin", .{base});
+    defer alloc.free(big_path);
+    try std.testing.expectEqual(SA_STD_OK, sa_std.sa_fs_write_file(big_path.ptr, @intCast(big_path.len), big.ptr, @intCast(big.len)));
+    const got_big = try readAll(big_path, 1 << 20);
+    defer alloc.free(got_big);
+    try std.testing.expectEqualSlices(u8, big, got_big);
+}
+
 test "num checked arithmetic returns exact results incl. boundaries" {
     // Normal cases.
     try std.testing.expectEqual(@as(i64, 42), sa_num_add_checked(40, 2));
