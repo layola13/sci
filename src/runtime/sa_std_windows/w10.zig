@@ -304,6 +304,35 @@ pub export fn sa_io_writev_pairs(handle: u64, base_ptr: ?[*]const u8, base_len: 
     return finish(SA_STD_OK);
 }
 
+// 56985 windows mirror of sa_io_writev_pairs_prefix:
+// per-pair prefix+line write_all with the same clamping.
+pub export fn sa_io_writev_pairs_prefix(handle: u64, prefix_ptr: ?[*]const u8, prefix_len: u64, base_ptr: ?[*]const u8, base_len: u64, pairs_ptr: ?[*]const u8, offset: u64, pair_count: u64) i32 {
+    if (pair_count == 0) return finish(SA_STD_OK);
+    const base = base_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const pairs = pairs_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const count = lenAsUsize(pair_count) catch |err| return finishErr(err);
+    const blen = lenAsUsize(base_len) catch |err| return finishErr(err);
+    const off = lenAsUsize(offset) catch |err| return finishErr(err);
+    const pbase: [*]const u8 = prefix_ptr orelse base;
+    for (0..count) |i| {
+        const entry = pairs + (off + i) * 16;
+        var lo = std.mem.readInt(i64, entry[0..8], .little);
+        var hi = std.mem.readInt(i64, entry[8..16], .little);
+        if (lo < 0) lo = 0;
+        if (hi < 0) hi = 0;
+        if (lo > @as(i64, @intCast(blen))) lo = @intCast(blen);
+        if (hi > @as(i64, @intCast(blen))) hi = @intCast(blen);
+        if (hi < lo) hi = lo;
+        const ulo: usize = @intCast(lo);
+        const uhi: usize = @intCast(hi);
+        var status = sa_io_write_all(handle, pbase, prefix_len);
+        if (status != SA_STD_OK) return status;
+        status = sa_io_write_all(handle, base + ulo, uhi - ulo);
+        if (status != SA_STD_OK) return status;
+    }
+    return finish(SA_STD_OK);
+}
+
 pub export fn sa_io_flush(handle: u64) i32 {
     if (handle == SA_STD_STDOUT or handle == SA_STD_STDERR) return finish(SA_STD_OK);
     while (!stream_mutex.tryLock()) { std.Thread.yield() catch {}; }

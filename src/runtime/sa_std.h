@@ -424,6 +424,7 @@ int32_t sa_io_write(uint64_t handle, const uint8_t *data, uint64_t len, uint64_t
 int32_t sa_io_write_all(uint64_t handle, const uint8_t *data, uint64_t len);
 int32_t sa_io_writev_all(uint64_t handle, const void *base, uint64_t iov_count, uint64_t stride);
 int32_t sa_io_writev_pairs(uint64_t handle, const void *base, uint64_t base_len, const void *pairs, uint64_t pair_count);
+int32_t sa_io_writev_pairs_prefix(uint64_t handle, const void *prefix, uint64_t prefix_len, const void *base, uint64_t base_len, const void *pairs, uint64_t offset, uint64_t pair_count);
 int32_t sa_io_flush(uint64_t handle);
 int32_t sa_io_close(uint64_t handle);
 
