@@ -4,4 +4,5 @@ test {
     _ = @import("verifier/contract_strict_probe.zig");
     _ = @import("verifier/contract_subjectgen_probe.zig");
     _ = @import("verifier/contract_assign_probe.zig");
+    _ = @import("verifier/contract_attr_probe.zig");
 }
