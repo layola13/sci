@@ -360,6 +360,24 @@ pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: 
     return okU64(handle);
 }
 
+// Muse 55661: windows mirror of sa_fs_read_file_view (borrowed
+// view, buffer intentionally never freed; same errors as
+// sa_fs_read_file above).
+pub export fn sa_fs_read_file_view(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64, out_ptr: ?*u64, out_len: ?*u64) i32 {
+    const ptr_slot = out_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const len_slot = out_len orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    ptr_slot.* = 0;
+    len_slot.* = 0;
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    const file = sio.cwd().openFile(path, .{ .mode = .read_only }) catch |err| return finishErr(err);
+    defer file.close();
+    const cap = lenAsUsize(max_bytes) catch |err| return finishErr(err);
+    const bytes = file.readToEndAlloc(std.heap.page_allocator, cap) catch |err| return finishErr(err);
+    ptr_slot.* = @intFromPtr(bytes.ptr);
+    len_slot.* = @intCast(bytes.len);
+    return finish(SA_STD_OK);
+}
+
 pub export fn sa_std_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64, out_handle: ?*u64) i32 {
     const handle_ptr = out_handle orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
     handle_ptr.* = 0;

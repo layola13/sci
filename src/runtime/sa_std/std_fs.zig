@@ -122,6 +122,22 @@ pub const mmap_read_threshold: usize = 64 * 1024;
 /// keep the exact copy path and error semantics of
 /// readWholeFile. A file truncated by another process while
 /// mapped can SIGBUS on access, the same exposure rg accepts.
+// Muse 55661: first-chunk scratch for the small-file read path.
+// Reading the first chunk before any stat drops the per-file statx
+// (mmap-threshold probe) for files that end inside the chunk --
+// the sci-r/5000-r traversal cells are thousands of such files.
+threadlocal var read_chunk_scratch: [mmap_read_threshold]u8 = undefined;
+
+fn readFull(file: sio.File, buf: []u8) !usize {
+    var total: usize = 0;
+    while (total < buf.len) {
+        const n = try file.read(buf[total..]);
+        if (n == 0) break;
+        total += n;
+    }
+    return total;
+}
+
 pub fn readWholeFileBuffer(path: []const u8, cap: usize) !sa_std.BufferHandle {
     const ctx = try fsPathContext(path, false);
     const a = std.heap.smp_allocator;
@@ -129,17 +145,61 @@ pub fn readWholeFileBuffer(path: []const u8, cap: usize) !sa_std.BufferHandle {
         .allow, .audit => {
             const file = try sio.cwd().openFile(path, .{ .mode = .read_only });
             defer file.close();
-            if (comptime @import("builtin").os.tag == .linux) {
-                if (file.stat()) |st| {
-                    const size: usize = @intCast(st.size);
-                    if (st.kind == .file and size >= mmap_read_threshold and size <= cap) {
+            if (cap == 0) {
+                return .{ .allocator = a, .bytes = try file.readToEndAlloc(a, cap) };
+            }
+            const chunk = read_chunk_scratch[0..@min(cap, mmap_read_threshold)];
+            const got = try readFull(file, chunk);
+            if (got < chunk.len) {
+                // EOF inside the first chunk: exact-size owned copy,
+                // no stat, no growth reallocs.
+                if (got == 0) return .{ .allocator = a, .bytes = &.{} };
+                const bytes = try a.dupe(u8, chunk[0..got]);
+                return .{ .allocator = a, .bytes = bytes };
+            }
+            if (cap <= mmap_read_threshold) {
+                // Chunk filled the whole cap: one more byte is
+                // over-cap, matching readToEndAlloc semantics.
+                var extra: [1]u8 = undefined;
+                if (try file.read(&extra) != 0) return error.StreamTooLong;
+                const bytes = try a.dupe(u8, chunk);
+                return .{ .allocator = a, .bytes = bytes };
+            }
+            // Full chunk: large file. Stat decides mmap vs exact
+            // alloc; the chunk bytes are already in scratch.
+            if (file.stat()) |st| {
+                const size: usize = @intCast(st.size);
+                if (st.kind == .file and size >= mmap_read_threshold and size <= cap) {
+                    if (comptime @import("builtin").os.tag == .linux) {
                         if (std.posix.mmap(null, size, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE }, file.inner.handle, 0)) |mapped| {
                             return .{ .allocator = a, .bytes = mapped[0..size], .mapped = true };
                         } else |_| {}
                     }
-                } else |_| {}
+                    const bytes = try a.alloc(u8, size);
+                    errdefer a.free(bytes);
+                    @memcpy(bytes[0..got], chunk[0..got]);
+                    const rest = try readFull(file, bytes[got..]);
+                    if (got + rest < size) {
+                        // Truncated mid-read: shrink to what arrived.
+                        const shrunk = try a.realloc(bytes, got + rest);
+                        return .{ .allocator = a, .bytes = shrunk };
+                    }
+                    return .{ .allocator = a, .bytes = bytes };
+                }
+                if (st.kind == .file and size > cap) return error.StreamTooLong;
+            } else |_| {}
+            // Non-regular or stat failed: grow from the chunk.
+            var list: std.ArrayList(u8) = .empty;
+            errdefer list.deinit(a);
+            try list.appendSlice(a, chunk);
+            var buf: [8192]u8 = undefined;
+            while (true) {
+                const n = try file.read(&buf);
+                if (n == 0) break;
+                if (list.items.len + n > cap) return error.StreamTooLong;
+                try list.appendSlice(a, buf[0..n]);
             }
-            return .{ .allocator = a, .bytes = try file.readToEndAlloc(a, cap) };
+            return .{ .allocator = a, .bytes = try list.toOwnedSlice(a) };
         },
         else => return .{ .allocator = a, .bytes = try @import("fs_read_scope.zig").readBoundBytes(a, ctx, path, cap) },
     }

@@ -453,6 +453,7 @@ int32_t sa_std_fs_metadata_free(uint64_t handle);
 int32_t sa_std_fs_canonicalize(const uint8_t *path, uint64_t path_len, uint64_t *out_handle);
 
 sa_std_fallible_u64 sa_fs_read_file(const uint8_t *path, uint64_t path_len, uint64_t max_bytes);
+int32_t sa_fs_read_file_view(const uint8_t *path, uint64_t path_len, uint64_t max_bytes, uint64_t *out_ptr, uint64_t *out_len);
 sa_std_fallible_u64 sa_fs_read_to_string(const uint8_t *path, uint64_t path_len, uint64_t max_bytes);
 int32_t sa_fs_write_file(const uint8_t *path, uint64_t path_len, const uint8_t *buf, uint64_t len);
 uint8_t *sa_fs_read_buffer_data(uint64_t handle);

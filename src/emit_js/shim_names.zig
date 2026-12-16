@@ -441,6 +441,7 @@ pub fn isKnownShim(name: []const u8) bool {
     if (std.mem.eql(u8, name, "sa_std_net_unix_stream_peer_cred")) return true;
     if (std.mem.eql(u8, name, "sa_std_close")) return true;
     if (std.mem.eql(u8, name, "sa_std_fd_into_raw")) return true;
+    if (std.mem.eql(u8, name, "sa_fs_read_file_view")) return true;
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_data")) return true;
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_len")) return true;
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_free")) return true;
@@ -584,6 +585,7 @@ pub fn isJsNetShim(name: []const u8) bool {
     if (std.mem.eql(u8, name, "sa_std_net_unix_stream_peer_cred")) return true;
     if (std.mem.eql(u8, name, "sa_std_close")) return true;
     if (std.mem.eql(u8, name, "sa_std_fd_into_raw")) return true;
+    if (std.mem.eql(u8, name, "sa_fs_read_file_view")) return true;
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_data")) return true;
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_len")) return true;
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_free")) return true;

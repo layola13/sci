@@ -224,6 +224,24 @@ pub export fn sa_fs_read_file(path_ptr: ?[*]const u8, path_len: u64, max_bytes: 
     return ok(u64, handle);
 }
 
+// Muse 55661: single-call borrowed view over a whole-file read.
+// Same policy gate, error codes and cap as sa_fs_read_file, but the
+// buffer is intentionally never freed (registry-owned view lifetime
+// in the handle path today) and no registry slot or len/data query
+// round-trips are paid per file. On error out_ptr/out_len are zeroed.
+pub export fn sa_fs_read_file_view(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64, out_ptr: ?*u64, out_len: ?*u64) i32 {
+    const ptr_slot = out_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const len_slot = out_len orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    ptr_slot.* = 0;
+    len_slot.* = 0;
+    const path = pathBytes(path_ptr, path_len) catch |err| return finishErr(err);
+    const cap = lenAsUsize(max_bytes) catch |err| return finishErr(err);
+    const buffer = @import("std_fs.zig").readWholeFileBuffer(path, cap) catch |err| return finishErr(err);
+    ptr_slot.* = @intFromPtr(buffer.bytes.ptr);
+    len_slot.* = @intCast(buffer.bytes.len);
+    return finish(SA_STD_OK);
+}
+
 pub export fn sa_fs_read_to_string(path_ptr: ?[*]const u8, path_len: u64, max_bytes: u64) Fallible(u64) {
     const path = pathBytes(path_ptr, path_len) catch |err| return fail(u64, mapError(err));
     const cap = lenAsUsize(max_bytes) catch |err| return fail(u64, mapError(err));

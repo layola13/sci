@@ -39,6 +39,30 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
         );
         return true;
     }
+    if (std.mem.eql(u8, name, "sa_fs_read_file_view")) {
+        try writer.writeAll(
+            \\function sa_fs_read_file_view(path, path_len, max_bytes, out_ptr, out_len) {
+            \\  const J = globalThis.__sa_jsnet;
+            \\  __sa_store_i64(out_ptr, 0n);
+            \\  __sa_store_i64(out_len, 0n);
+            \\  const p = __sa_mem_bytes(path, path_len);
+            \\  if (p.length === 0) return 1;
+            \\  let data;
+            \\  try {
+            \\    const fs = __sa_node_builtin("node:fs");
+            \\    data = new Uint8Array(fs.readFileSync(J.bToStr(p)));
+            \\  } catch (e) { return 6; }
+            \\  if (BigInt(data.length) > BigInt(max_bytes)) return 1;
+            \\  const ptr = __sa_alloc(data.length);
+            \\  __sa_u8.set(data, ptr);
+            \\  __sa_store_i64(out_ptr, BigInt(ptr));
+            \\  __sa_store_i64(out_len, BigInt(data.length));
+            \\  return 0;
+            \\}
+            \\
+        );
+        return true;
+    }
     if (std.mem.eql(u8, name, "sa_fs_read_buffer_data")) {
         try writer.writeAll(
             \\function sa_fs_read_buffer_data(buffer) {
