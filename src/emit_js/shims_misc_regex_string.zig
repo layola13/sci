@@ -480,6 +480,39 @@ pub fn emitShim(writer: anytype, name: []const u8) !bool {
         );
         return true;
     }
+    if (std.mem.eql(u8, name, "sa_string_index_byte_range")) {
+        try writer.writeAll(
+            \\function sa_string_index_byte_range(hay_ptr, hay_len, from, to, byte) {
+            \\  const hay = __sa_bytes(hay_ptr, hay_len);
+            \\  const start = __sa_tou(from);
+            \\  const end = Math.min(__sa_tou(to), hay.length);
+            \\  if (start > hay.length || end <= start) return -1;
+            \\  const b = Number(byte) & 255;
+            \\  for (let i = start; i < end; i++) { if (hay[i] === b) return i - start; }
+            \\  return -1;
+            \\}
+            \\
+        );
+        return true;
+    }
+    if (std.mem.eql(u8, name, "sa_string_index_rel_nul")) {
+        try writer.writeAll(
+            \\function sa_string_index_rel_nul(hay_ptr, hay_len, ndl_ptr, ndl_len, from, fold) {
+            \\  const f = __sa_tou(from);
+            \\  const hay = __sa_bytes(hay_ptr, hay_len);
+            \\  const ndl = __sa_bytes(ndl_ptr, ndl_len);
+            \\  if (f > hay.length) return 0n;
+            \\  if (ndl.length === 0) return 1n;
+            \\  const r = fold ? sa_string_index_of_fold(hay_ptr, hay_len, ndl_ptr, ndl_len, from) : sa_string_index_of(hay_ptr, hay_len, ndl_ptr, ndl_len, from);
+            \\  const end = r < 0 ? hay.length : r + ndl.length;
+            \\  let nul = 0n;
+            \\  for (let i = f; i < end; i++) { if (hay[i] === 0) { nul = 4294967296n; break; } }
+            \\  return (r < 0 ? 0n : BigInt(r - f + 1)) + nul;
+            \\}
+            \\
+        );
+        return true;
+    }
     if (std.mem.eql(u8, name, "sa_string_index_stat")) {
         try writer.writeAll(
             \\function sa_string_index_stat(kind) { return 0; }

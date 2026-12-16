@@ -148,6 +148,42 @@ pub export fn sa_io_writev_pairs(handle: u64, base_ptr: ?[*]const u8, base_len: 
     return finish(SA_STD_OK);
 }
 
+// 57358 pairs gather-write at a pair offset: the fused-NUL
+// plain scan defers its se flush until binary is resolved,
+// so the flush walks the retained bounds vec under a shared
+// offset ident (se[si]:se[si+1] chains) instead of resetting
+// it every 256 lines. Same clamping/chunking as
+// sa_io_writev_pairs; offset is in pairs.
+pub export fn sa_io_writev_pairs_at(handle: u64, base_ptr: ?[*]const u8, base_len: u64, pairs_ptr: ?[*]const u8, offset: u64, pair_count: u64) i32 {
+    if (pair_count == 0) return finish(SA_STD_OK);
+    const base = base_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const pairs = pairs_ptr orelse return finish(SA_STD_ERR_INVALID_ARGUMENT);
+    const count = lenAsUsize(pair_count) catch |err| return finishErr(err);
+    const blen = lenAsUsize(base_len) catch |err| return finishErr(err);
+    const off = lenAsUsize(offset) catch |err| return finishErr(err);
+    var done: usize = 0;
+    while (done < count) {
+        var chunk: [1024]std.posix.iovec_const = undefined;
+        const n = @min(count - done, chunk.len);
+        for (0..n) |i| {
+            const entry = pairs + (off + done + i) * 16;
+            var lo = std.mem.readInt(i64, entry[0..8], .little);
+            var hi = std.mem.readInt(i64, entry[8..16], .little);
+            if (lo < 0) lo = 0;
+            if (hi < 0) hi = 0;
+            if (lo > @as(i64, @intCast(blen))) lo = @intCast(blen);
+            if (hi > @as(i64, @intCast(blen))) hi = @intCast(blen);
+            if (hi < lo) hi = lo;
+            const ulo: usize = @intCast(lo);
+            const uhi: usize = @intCast(hi);
+            chunk[i] = .{ .base = base + ulo, .len = uhi - ulo };
+        }
+        _ = writevHandle(handle, chunk[0..n]) catch |err| return finishErr(err);
+        done += n;
+    }
+    return finish(SA_STD_OK);
+}
+
 // 56985 prefix-pairs gather-write: det23 pricing showed the
 // multi-source print shape (prefix + line per match) paying
 // parts-slot stores (~390ns/match flat) plus Vec index-read

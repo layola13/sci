@@ -74,6 +74,51 @@ pub export fn sa_string_index_rel(hay_ptr: ?[*]const u8, hay_len: u64, ndl_ptr: 
     return r - @as(i32, @intCast(from));
 }
 
+/// Bounded relative single-byte index (Muse 57358):
+/// strings.IndexByte over a slice hay[from..to] without
+/// materialising the slice. Relative result, -1 absent,
+/// bounds clamp to hay_len.
+pub export fn sa_string_index_byte_range(hay_ptr: ?[*]const u8, hay_len: u64, from: u64, to: u64, byte: u64) i32 {
+    if (from > hay_len) return -1;
+    const hay = constBytes(hay_ptr, hay_len) catch return -1;
+    const start: usize = @as(usize, @intCast(from));
+    const end: usize = @as(usize, @intCast(@min(to, hay_len)));
+    if (end <= start) return -1;
+    const hit = std.mem.indexOfScalar(u8, hay[start..end], @truncate(byte)) orelse return -1;
+    return @as(i32, @intCast(hit));
+}
+
+/// Fused index + NUL scan (Muse 57358): det24 pricing showed
+/// sagrep low paying two full traversals (binary NUL precheck
+/// + needle scan, each ~one memchr pass) while chunked
+/// interleaving did not beat two traversals under load
+/// (cache-hot assumption fails at load 13). This entry runs
+/// the pair/fold vector scan and tracks NUL bytes in the
+/// same windows, returning a packed i64: low 32 bits hold
+/// rel+1 (0 = absent, rel relative to from), bit 32 is set
+/// when a NUL exists in the scanned region [from, end),
+/// where end is match_end on a hit and hay_len on a miss.
+/// Empty needle: rel 0, region empty. from > hay_len: 0.
+/// Dense-fallback remainders close the NUL region with a
+/// memchr over the fallback span (cache-hot, dense only).
+pub export fn sa_string_index_rel_nul(hay_ptr: ?[*]const u8, hay_len: u64, ndl_ptr: ?[*]const u8, ndl_len: u64, from: u64, fold: bool) i64 {
+    if (from > hay_len) return 0;
+    const hay = constBytes(hay_ptr, hay_len) catch return 0;
+    const ndl = constBytes(ndl_ptr, ndl_len) catch return 0;
+    const start: usize = @as(usize, @intCast(from));
+    if (ndl.len == 0) return 1;
+    var nul = false;
+    const m = if (fold)
+        memchrIndexFoldNul(hay, ndl, start, &nul)
+    else if (ndl.len == 1)
+        if (find2FoldNul(hay, start, ndl[0], ndl[0], &nul)) |hit| @as(i32, @intCast(hit)) else -1
+    else
+        pairIndexNul(hay, ndl, start, &nul);
+    var packed_val: i64 = if (m < 0) 0 else @as(i64, m) - @as(i64, @intCast(start)) + 1;
+    if (nul) packed_val += 4294967296;
+    return packed_val;
+}
+
 fn skipCacheHit(cache: *SkipCache, ndl: []const u8) bool {
     return cache.len == ndl.len and std.mem.eql(u8, cache.ndl[0..ndl.len], ndl);
 }
@@ -144,6 +189,38 @@ fn find2Fold(hay: []const u8, start: usize, a: u8, b: u8) ?usize {
 /// folded_ndl holds the pre-folded needle padded to 32 bytes
 /// (valid when ndl.len <= 32). Vector path needs a full 32B
 /// hay window so it never reads past hay.len (mmap tail).
+/// find2Fold plus NUL tracking (57358): nul is set when a
+/// NUL byte exists in [start, hit] (hit inclusive), or in
+/// [start, hay.len) on a miss. Windows before the hit are
+/// fully covered; the hit window is masked to hit.
+fn find2FoldNul(hay: []const u8, start: usize, a: u8, b: u8, nul: *bool) ?usize {
+    const va: V32 = @splat(a);
+    const vb: V32 = @splat(b);
+    const vz: V32 = @splat(0);
+    var i: usize = start;
+    while (i + 32 <= hay.len) : (i += 32) {
+        const v: V32 = hay[i..][0..32].*;
+        const eq = (v == va) | (v == vb);
+        if (@reduce(.Or, eq)) {
+            const bits: u32 = @bitCast(eq);
+            const hit = i + @ctz(bits);
+            if (!nul.*) {
+                const nbits: u32 = @bitCast(v == vz);
+                const k = hit - i;
+                const mask: u32 = if (k == 31) 0xffffffff else (@as(u32, 1) << @as(u5, @intCast(k + 1))) - 1;
+                if (nbits & mask != 0) nul.* = true;
+            }
+            return hit;
+        }
+        if (!nul.* and @reduce(.Or, v == vz)) nul.* = true;
+    }
+    while (i < hay.len) : (i += 1) {
+        if (hay[i] == 0) nul.* = true;
+        if (hay[i] == a or hay[i] == b) return i;
+    }
+    return null;
+}
+
 fn foldVerify(hay: []const u8, i: usize, ndl: []const u8, folded_ndl: *const [32]u8) bool {
     if (ndl.len <= 32 and i + 32 <= hay.len) {
         const hv: V32 = hay[i..][0..32].*;
@@ -339,6 +416,125 @@ fn memchrIndexFold(hay: []const u8, ndl: []const u8, start: usize) i32 {
             foldVerify(hay, i, ndl, &folded))
         {
             return @as(i32, @intCast(i));
+        }
+        search = hit + 1;
+    }
+    return -1;
+}
+
+fn nulIn(hay: []const u8, lo: usize, hi: usize) bool {
+    if (hi <= lo) return false;
+    return std.mem.indexOfScalar(u8, hay[lo..hi], 0) != null;
+}
+
+// pairIndex plus NUL tracking (57358): the v0 window compare
+// gains a NUL compare in the same pass; nul covers
+// [start, match_end) on a hit, [start, hay.len) on a miss.
+// The dense-fallback span closes with one memchr (dense
+// shapes only; sparse low never triggers it).
+fn pairIndexNul(hay: []const u8, ndl: []const u8, start: usize, nul: *bool) i32 {
+    const off = ndl.len - 1;
+    const vf: V32 = @splat(ndl[0]);
+    const vl: V32 = @splat(ndl[off]);
+    const vz: V32 = @splat(0);
+    var i: usize = start;
+    var candidates: usize = 0;
+    while (i + 32 + off <= hay.len) : (i += 32) {
+        const v0: V32 = hay[i..][0..32].*;
+        const v1: V32 = hay[i + off ..][0..32].*;
+        var bits: u32 = @bitCast((v0 == vf) & (v1 == vl));
+        const nbits: u32 = if (nul.*) 0 else @bitCast(v0 == vz);
+        while (bits != 0) {
+            const cand = i + @ctz(bits);
+            candidates += 1;
+            if (candidates == 32 and cand - start < 1024) {
+                const m = denseFallback(hay, ndl, cand);
+                if (!nul.*) {
+                    const end = if (m < 0) hay.len else @as(usize, @intCast(m)) + ndl.len;
+                    if (nulIn(hay, start, end)) nul.* = true;
+                }
+                return m;
+            }
+            if (std.mem.eql(u8, hay[cand..][0..ndl.len], ndl)) {
+                if (!nul.*) {
+                    const k = cand + ndl.len - i;
+                    const mask: u32 = if (k >= 32) 0xffffffff else (@as(u32, 1) << @as(u5, @intCast(k))) - 1;
+                    if (nbits & mask != 0 or nulIn(hay, i + 32, cand + ndl.len)) nul.* = true;
+                }
+                return @as(i32, @intCast(cand));
+            }
+            bits &= bits - 1;
+        }
+        if (nbits != 0) nul.* = true;
+    }
+    return memchrIndexNul(hay, ndl, i, nul);
+}
+
+fn memchrIndexNul(hay: []const u8, ndl: []const u8, start: usize, nul: *bool) i32 {
+    const last_byte = ndl[ndl.len - 1];
+    var search: usize = start + ndl.len - 1;
+    var candidates: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, hay, search, last_byte)) |hit| {
+        const cand = hit - (ndl.len - 1);
+        candidates += 1;
+        if (candidates == 32 and hit - start < 1024) {
+            const m = denseFallback(hay, ndl, cand);
+            if (!nul.*) {
+                const end = if (m < 0) hay.len else @as(usize, @intCast(m)) + ndl.len;
+                if (nulIn(hay, start, end)) nul.* = true;
+            }
+            return m;
+        }
+        if (hay[cand] == ndl[0] and std.mem.eql(u8, hay[cand..][0..ndl.len], ndl)) {
+            if (!nul.* and nulIn(hay, start, cand + ndl.len)) nul.* = true;
+            return @as(i32, @intCast(cand));
+        }
+        search = hit + 1;
+    }
+    if (!nul.* and nulIn(hay, start, hay.len)) nul.* = true;
+    return -1;
+}
+
+// memchrIndexFold plus NUL tracking (57358): find2FoldNul
+// covers [search, hit] per candidate and successive searches
+// are contiguous, so with the [start, start+off) prefix the
+// union is exactly [start, match_end) / [start, hay.len).
+// The Horspool fallback span closes with one memchr.
+fn memchrIndexFoldNul(hay: []const u8, ndl: []const u8, start: usize, nul: *bool) i32 {
+    if (ndl.len == 1) {
+        const want = foldAscii(ndl[0]);
+        const alt: u8 = if (want >= 'a' and want <= 'z') want - ('a' - 'A') else want;
+        if (find2FoldNul(hay, start, want, alt, nul)) |hit| {
+            return @as(i32, @intCast(hit));
+        }
+        return -1;
+    }
+    const off = ndl.len - 1;
+    if (start + off >= hay.len) {
+        if (!nul.* and nulIn(hay, start, hay.len)) nul.* = true;
+        return -1;
+    }
+    if (!nul.* and nulIn(hay, start, start + off)) nul.* = true;
+    const last_byte = foldAscii(ndl[off]);
+    const alt_byte: u8 = if (last_byte >= 'a' and last_byte <= 'z') last_byte - ('a' - 'A') else last_byte;
+    const folded = foldedNeedle(ndl);
+    var search: usize = start + off;
+    var candidates: usize = 0;
+    while (find2FoldNul(hay, search, last_byte, alt_byte, nul)) |hit| {
+        const cand = hit - off;
+        candidates += 1;
+        if (candidates == 32 and hit - start < 1024) {
+            const m = horspoolFallbackFold(hay, ndl, cand);
+            if (!nul.*) {
+                const end = if (m < 0) hay.len else @as(usize, @intCast(m)) + ndl.len;
+                if (nulIn(hay, hit + 1, end)) nul.* = true;
+            }
+            return m;
+        }
+        if (foldAscii(hay[cand]) == foldAscii(ndl[0]) and
+            foldVerify(hay, cand, ndl, &folded))
+        {
+            return @as(i32, @intCast(cand));
         }
         search = hit + 1;
     }

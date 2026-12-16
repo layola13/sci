@@ -425,6 +425,7 @@ int32_t sa_io_write_all(uint64_t handle, const uint8_t *data, uint64_t len);
 int32_t sa_io_writev_all(uint64_t handle, const void *base, uint64_t iov_count, uint64_t stride);
 int32_t sa_io_writev_pairs(uint64_t handle, const void *base, uint64_t base_len, const void *pairs, uint64_t pair_count);
 int32_t sa_io_writev_pairs_prefix(uint64_t handle, const void *prefix, uint64_t prefix_len, const void *base, uint64_t base_len, const void *pairs, uint64_t offset, uint64_t pair_count);
+int32_t sa_io_writev_pairs_at(uint64_t handle, const void *base, uint64_t base_len, const void *pairs, uint64_t offset, uint64_t pair_count);
 int32_t sa_io_flush(uint64_t handle);
 int32_t sa_io_close(uint64_t handle);
 
@@ -844,6 +845,8 @@ uint64_t sa_string_from_char_code(int32_t code);
 int32_t sa_string_index_of(const uint8_t *hay_ptr, uint64_t hay_len, const uint8_t *ndl_ptr, uint64_t ndl_len, uint64_t from);
 int32_t sa_string_index_of_fold(const uint8_t *hay_ptr, uint64_t hay_len, const uint8_t *ndl_ptr, uint64_t ndl_len, uint64_t from);
 int32_t sa_string_last_index_of(const uint8_t *hay_ptr, uint64_t hay_len, const uint8_t *ndl_ptr, uint64_t ndl_len, uint64_t from);
+int64_t sa_string_index_rel_nul(const uint8_t *hay_ptr, uint64_t hay_len, const uint8_t *ndl_ptr, uint64_t ndl_len, uint64_t from, bool fold);
+int32_t sa_string_index_byte_range(const uint8_t *hay_ptr, uint64_t hay_len, uint64_t from, uint64_t to, uint64_t byte);
 int32_t sa_string_starts_with(const uint8_t *hay_ptr, uint64_t hay_len, const uint8_t *ndl_ptr, uint64_t ndl_len);
 int32_t sa_string_ends_with(const uint8_t *hay_ptr, uint64_t hay_len, const uint8_t *ndl_ptr, uint64_t ndl_len);
 uint64_t sa_string_to_lower_ascii(const uint8_t *ptr, uint64_t len);
