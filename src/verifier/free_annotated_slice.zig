@@ -520,13 +520,40 @@ pub fn checkGpuSubset(
     return null;
 }
 
+/// Subject-generation hook (muse 57213): the name a body instruction
+/// binds, from its raw text ("name = ..."), or null. Declaration lines,
+/// releases (!x), moves (^x) and comparisons (==) do not bind.
+fn assignedSubjectName(raw_text: []const u8) ?[]const u8 {
+    var i: usize = 0;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    const start = i;
+    if (i >= raw_text.len) return null;
+    const c0 = raw_text[i];
+    if (!((c0 >= 65 and c0 <= 90) or (c0 >= 97 and c0 <= 122) or c0 == 95)) return null;
+    i += 1;
+    while (i < raw_text.len) {
+        const c = raw_text[i];
+        if (!((c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95)) break;
+        i += 1;
+    }
+    const name = raw_text[start..i];
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    if (i >= raw_text.len or raw_text[i] != 61) return null;
+    if (i + 1 < raw_text.len and raw_text[i + 1] == 61) return null;
+    return name;
+}
+
 /// Contract registry check on the checker main path (muse 56348).
 /// Returns a trap report when facts cannot be issued, are contradictory,
 /// or a requires entry does not discharge; null when the contract holds
-/// or no contract was supplied.
+/// or no contract was supplied. Facts describe entry values: a body
+/// assignment to a contract subject invalidates its facts (subject
+/// generation bump, muse 57213) before requires discharge, so a stale
+/// entry fact can never prove a post-body requires entry.
 fn checkContract(
     allocator: std.mem.Allocator,
     options: VerifyOptions,
+    instructions: []const inst.Instruction,
     raw_text: []const u8,
 ) !?trap.TrapReport {
     if (options.contract_facts.len == 0 and options.contract_requires.len == 0) return null;
@@ -540,6 +567,22 @@ fn checkContract(
     }
     if (registry.isContradictory()) {
         return contractTrap(error.PreconditionUnproven, raw_text, "contract facts are contradictory");
+    }
+    for (instructions) |instruction| {
+        const name = assignedSubjectName(instruction.raw_text) orelse continue;
+        var is_subject = false;
+        for (options.contract_facts) |fact| {
+            if (fact.lhs.var_name) |n| {
+                if (std.mem.eql(u8, n, name)) is_subject = true;
+            }
+            if (fact.rhs.var_name) |n| {
+                if (std.mem.eql(u8, n, name)) is_subject = true;
+            }
+        }
+        if (!is_subject) continue;
+        registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
+            return contractTrap(err, raw_text, "contract subject invalidation failed");
+        };
     }
     for (options.contract_requires) |req| {
         registry.require(req) catch |err| {
@@ -572,7 +615,7 @@ pub fn verifyWithOptions(
     if (options.stage_reporter) |reporter| reporter.report("start", 0, instructions.len);
 
     if (instructions.len == 0) {
-        if (try checkContract(allocator, options, "")) |report| {
+        if (try checkContract(allocator, options, &.{}, "")) |report| {
             return .{ .trap = report };
         }
         const symbols = symbol.SymbolTable.init(allocator);
@@ -639,7 +682,7 @@ pub fn verifyWithOptions(
     switch (body_result) {
         .trap => |report| return .{ .trap = report },
         .ok => |body| {
-            if (try checkContract(allocator, options, instructions[0].raw_text)) |report| {
+            if (try checkContract(allocator, options, instructions, instructions[0].raw_text)) |report| {
                 freeAnnotatedSlice(allocator, body.annotated);
                 return .{ .trap = report };
             }
