@@ -1403,7 +1403,16 @@ pub const CheckReadBody = struct {
     };
 
     fn unknownAction(row: *const CheckReadBody) bool {
-        for (row.steps[0..row.used]) |*step| if (step.effect == .unknown) return true;
+        for (row.steps[0..row.used]) |*step| {
+            switch (step.effect) {
+                // A committed handoff records the local disposition only.
+                // It does not account for that action's full borrow effect.
+                .unknown, .local_handoff => return true,
+                .scalar_read, .scalar_argument, .payload_write, .scalar_return => {},
+                // The existing positional link is checked separately.
+                .forward => {},
+            }
+        }
         return false;
     }
 
