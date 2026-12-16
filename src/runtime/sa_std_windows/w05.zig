@@ -704,6 +704,34 @@ pub export fn sa_fs_dir_entries_entry(handle: u64, index: u64, out_name_ptr: ?*u
     return finish(SA_STD_OK);
 }
 
+// Bulk entry fill (muse 56246, mirroring fs.zig): Vec
+// slots get pointers to 24-byte records {name: Str
+// handle, is_dir, kind} plus boxed Str, in one lock.
+pub export fn sa_fs_dir_entries_bulk(handle: u64, dst: ?[*]u8, cap: u64) u64 {
+    const cap_n = std.math.cast(usize, cap) orelse return 0;
+    if (cap_n == 0) return 0;
+    const out = dst orelse return 0;
+    while (!dir_mutex.tryLock()) { std.Thread.yield() catch {}; }
+    defer dir_mutex.unlock();
+    const parent_idx = dirEntriesSlotLocked(handle) orelse return 0;
+    const entries = dir_entries_slots.items[parent_idx].?.entries;
+    const n = @min(cap_n, entries.len);
+    if (n == 0) return 0;
+    for (entries[0..n], 0..) |snapshot, i| {
+        const rec_ptr = std.c.malloc(24) orelse return @as(u64, @intCast(i));
+        const str_ptr = std.c.malloc(16) orelse return @as(u64, @intCast(i));
+        const rec = @as([*]u8, @ptrCast(rec_ptr))[0..24];
+        const str = @as([*]u8, @ptrCast(str_ptr))[0..16];
+        std.mem.writeInt(u64, str[0..8], @intFromPtr(snapshot.name.ptr), .little);
+        std.mem.writeInt(u64, str[8..16], @as(u64, @intCast(snapshot.name.len)), .little);
+        std.mem.writeInt(u64, rec[0..8], @intFromPtr(str.ptr), .little);
+        std.mem.writeInt(u64, rec[8..16], if (snapshot.kind == 2) @as(u64, 1) else @as(u64, 0), .little);
+        std.mem.writeInt(i64, rec[16..24], @as(i64, @intCast(snapshot.kind)), .little);
+        std.mem.writeInt(u64, out[i * 8 ..][0..8], @intFromPtr(rec.ptr), .little);
+    }
+    return @as(u64, @intCast(n));
+}
+
 pub export fn sa_fs_dir_entry_name_ptr(handle: u64) ?[*]u8 {
     while (!dir_mutex.tryLock()) { std.Thread.yield() catch {}; }
     defer dir_mutex.unlock();

@@ -426,6 +426,53 @@ pub export fn sa_fs_dir_entries_entry(handle: u64, index: u64, out_name_ptr: ?*u
     };
 }
 
+// Bulk entry fill (muse 56246): fill up to cap Vec slots
+// (8-byte boxed handles) with pointers to 24-byte records
+// {name: Str handle, is_dir, kind} plus the boxed Str
+// {ptr, len} -- the gosla __gosla_dir_entry image --
+// allocated per entry (Vec drop frees each box, so the
+// records must be individual allocations, not arena
+// interior) and written in one registry lock, replacing
+// one sa_fs_dir_entries_entry extern call plus a boxed
+// Vec push per entry (~600ns/entry on flat5000, det21).
+// The name pointers borrow snapshot storage and stay
+// valid until the entries handle is freed; gosla keeps
+// the handle.
+// Returns the number of slots written (0 on a bad handle,
+// a null destination with cap > 0, or allocation failure).
+pub export fn sa_fs_dir_entries_bulk(handle: u64, dst: ?[*]u8, cap: u64) u64 {
+    const cap_n = std.math.cast(usize, cap) orelse return 0;
+    if (cap_n == 0) return 0;
+    const out = dst orelse return 0;
+    while (!sa_std.registry_mutex.tryLock()) {
+        std.Thread.yield() catch {};
+    }
+    defer sa_std.registry_mutex.unlock();
+    const resource = getResourceLocked(handle) orelse return 0;
+    return switch (resource.*) {
+        .dir_entries => |*entries| blk: {
+            const n = @min(cap_n, entries.entries.len);
+            if (n == 0) break :blk 0;
+            for (entries.entries[0..n], 0..) |snapshot, i| {
+                // SLA boxes are libc malloc (drop frees via
+                // std.c.free), so records must be too.
+                const rec_ptr = std.c.malloc(24) orelse break :blk @as(u64, @intCast(i));
+                const str_ptr = std.c.malloc(16) orelse break :blk @as(u64, @intCast(i));
+                const rec = @as([*]u8, @ptrCast(rec_ptr))[0..24];
+                const str = @as([*]u8, @ptrCast(str_ptr))[0..16];
+                std.mem.writeInt(u64, str[0..8], @intFromPtr(snapshot.name.ptr), .little);
+                std.mem.writeInt(u64, str[8..16], @as(u64, @intCast(snapshot.name.len)), .little);
+                std.mem.writeInt(u64, rec[0..8], @intFromPtr(str.ptr), .little);
+                std.mem.writeInt(u64, rec[8..16], if (snapshot.kind == 2) @as(u64, 1) else @as(u64, 0), .little);
+                std.mem.writeInt(i64, rec[16..24], @as(i64, @intCast(snapshot.kind)), .little);
+                std.mem.writeInt(u64, out[i * 8 ..][0..8], @intFromPtr(rec.ptr), .little);
+            }
+            break :blk @as(u64, @intCast(n));
+        },
+        else => 0,
+    };
+}
+
 pub export fn sa_fs_dir_entry_name_ptr(handle: u64) ?[*]u8 {
     while (!sa_std.registry_mutex.tryLock()) {
         std.Thread.yield() catch {};
