@@ -687,7 +687,7 @@ pub fn verifyForCheckRequest(
         .ok => |current| {
             var checked = current.checked;
             errdefer checked.deinit(allocator);
-            try current.admission.requireFor(instructions, &checked, request);
+            try current.admission.requireForCheck(instructions, &checked, request);
             return .{ .ok = checked };
         },
     }
@@ -893,7 +893,12 @@ fn verifyCore(
                 .const_decls = const_decls,
                 .gas = body.gas,
             };
-            const admission = if (planned) try selection.finish(body.schedule, &checked) else {};
+            const admission = if (planned) blk: {
+                break :blk if (request != null)
+                    try selection.finishForCheck(body.schedule, &checked)
+                else
+                    try selection.finish(body.schedule, &checked);
+            } else {};
             // Read only *after* the real decision and dependency resolution,
             // while the receipt arrays still exist. Never affect that decision.
             if (builtin.is_test and planned) for (samples) |*sample| {

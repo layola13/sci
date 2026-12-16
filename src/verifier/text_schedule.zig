@@ -305,6 +305,21 @@ pub const Admission = union(enum) {
         };
     }
 
+    // This refines an existing rejection; it cannot issue a permit.
+    pub fn requireForCheck(self: Admission, input: []const isa.Instruction, checked: *const regs.VerifyOk, request: ?*StrictRequest) !void {
+        self.requireFor(input, checked, request) catch |err| {
+            if (err == error.MissingStrictTextPermit and self == .compatibility and self.compatibility.reason == .constants) {
+                if (request) |strict| {
+                    strict.missing = if (self.compatibility.check_const_read) |at|
+                        .{ .reason = "constants_referenced", .instruction = at }
+                    else
+                        .{ .reason = "constants_unproved", .instruction = null };
+                }
+            }
+            return err;
+        };
+    }
+
     pub fn requireStrict(self: Admission, input: []const isa.Instruction, checked: *const regs.VerifyOk) !void {
         const permit = switch (self) {
             .strict => |proof| proof,
@@ -328,6 +343,7 @@ pub const Admission = union(enum) {
         annotated: []const regs.AnnotatedInstruction,
         signatures: []const sig.FunctionSig,
         constants: []const ConstDecl,
+        check_const_read: ?usize = null,
 
         fn checkOrigin(self: Compatibility, input: []const isa.Instruction, checked: *const regs.VerifyOk) !void {
             if (!std.meta.eql(self.input, input) or
@@ -1764,6 +1780,33 @@ pub const Selection = union(enum) {
         input: []const isa.Instruction,
         constants: []const ConstDecl,
 
+        // Only classify a real, checked direct source in its declaration.
+        // A text token, a destination or an unclassified operand is not
+        // evidence that a constant was read (or that all were unused).
+        fn checkedConstRead(self: Origin, result: *const regs.VerifyOk) ?usize {
+            const starts = self.issuer.function_starts.items;
+            if (self.input.len != result.annotated.len or starts.len != result.function_sigs.len) return null;
+            for (starts, result.function_sigs, 0..) |start, *decl, i| {
+                const end = if (i + 1 < starts.len) starts[i + 1] else self.input.len;
+                if (start >= end or end > self.input.len) return null;
+                const header = &self.input[start];
+                if (header.kind != .func_decl or decl.kind != .normal or decl.id != i or
+                    self.issuer.sig_index_by_name.get(decl.name) != i) continue;
+                requireTypedSite(decl, header, &result.annotated[start], true) catch continue;
+                for (start + 1..end) |at| {
+                    const item = &self.input[at];
+                    if (item.kind != .load and item.kind != .assign) continue;
+                    if (item.operands[0] != .reg or item.operands[1] != .reg or item.operands[0].reg == item.operands[1].reg) continue;
+                    const source_id = item.operands[1].reg;
+                    if (!self.issuer.const_ids.contains(source_id) or
+                        std.mem.indexOfScalar(u32, decl.param_ids, source_id) != null) continue;
+                    requireTypedSite(decl, item, &result.annotated[at], false) catch continue;
+                    return at;
+                }
+            }
+            return null;
+        }
+
         fn outside(self: Origin, reason: Gap) Selection {
             return .{ .compatibility = .{ .origin = self, .reason = reason } };
         }
@@ -1944,6 +1987,14 @@ pub const Selection = union(enum) {
                 reporter.report("text_value_leaf_return", limit - 1, batch.input.len);
             }
         }
+    }
+
+    pub fn finishForCheck(self: Selection, sealed: ?Span, result: *const regs.VerifyOk) !Admission {
+        var admission = try self.finish(sealed, result);
+        if (self == .compatibility and admission == .compatibility and admission.compatibility.reason == .constants) {
+            admission.compatibility.check_const_read = self.compatibility.origin.checkedConstRead(result);
+        }
+        return admission;
     }
 
     /// Called while the original collector and the sealed body still
