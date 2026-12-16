@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const sio = @import("sio");
 const pkg_resolver = @import("../pkg/resolver.zig");
 const decl_materialize = @import("../decl_materialize.zig");
+const isa = @import("../common/instruction.zig");
 const ClassifiedLine = @import("line_classifier.zig").ClassifiedLine;
 const LineKind = @import("line_classifier.zig").LineKind;
 const declTargetFor = @import("injectimportedfile.zig").declTargetFor;
@@ -134,6 +135,54 @@ pub const ErrorContext = struct {
     /// offending macro name for error.UndefinedMacro).
     detail_buf: [128]u8 = std.mem.zeroes([128]u8),
     detail_len: usize = 0,
+    // A caller's optional, transient strict-check diagnostic sink.
+    direct_reads: ?*DirectReads = null,
+
+    pub const DirectReads = struct {
+        pub const Position = struct { line: u32, byte_column: u32 };
+        const Row = struct {
+            index: usize,
+            kind: isa.InstKind,
+            source: u32,
+            position: Position,
+        };
+
+        collecting: bool = false,
+        input: ?[]const isa.Instruction = null,
+        used: usize = 0,
+        rows: [64]Row = undefined,
+
+        pub fn record(self: *DirectReads, index: usize, item: *const isa.Instruction, position: Position) void {
+            if (!self.collecting or item.operands[1] != .reg) return;
+            if (self.used == self.rows.len) {
+                self.* = .{};
+                return;
+            }
+            self.rows[self.used] = .{ .index = index, .kind = item.kind, .source = item.operands[1].reg, .position = position };
+            self.used += 1;
+        }
+
+        pub fn seal(self: *DirectReads, input: []const isa.Instruction) void {
+            if (self.collecting) self.input = input;
+            self.collecting = false;
+        }
+
+        pub fn find(self: *const DirectReads, input: []const isa.Instruction, index: usize) ?Position {
+            const original = self.input orelse return null;
+            if (original.ptr != input.ptr or original.len != input.len or index >= input.len) return null;
+            for (self.rows[0..self.used]) |row| {
+                if (row.index != index) continue;
+                const item = &input[index];
+                if (item.kind != row.kind or item.operands[1] != .reg or item.operands[1].reg != row.source) return null;
+                return row.position;
+            }
+            return null;
+        }
+    };
+
+    pub fn discardDirectReads(self: *ErrorContext) void {
+        if (self.direct_reads) |reads| reads.* = .{};
+    }
 
     pub fn sourcePath(self: *const ErrorContext) ?[]const u8 {
         if (self.source_path_len == 0) return null;
@@ -149,6 +198,7 @@ pub const ErrorContext = struct {
         self.source_line = null;
         self.source_path_len = 0;
         self.detail_len = 0;
+        self.discardDirectReads();
     }
 };
 

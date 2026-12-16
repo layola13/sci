@@ -63,10 +63,16 @@ fn executeStrictText(
         if (hasJsonFlag(args)) {
             try stderr.print("{{\"status\":\"error\",\"error\":{{\"name\":\"MissingStrictTextPermit\",\"message\":\"--strict-text requires a current whole-module permit\",\"reason\":\"{s}\"", .{missing.reason});
             if (missing.instruction) |i| try stderr.print(",\"instruction_index\":{d}", .{i});
+            if (missing.source) |source| {
+                try stderr.print(",\"source_line\":{d},\"source_byte_column\":{d},\"source_position_base\":1", .{ source.line, source.byte_column });
+            }
             try stderr.writeAll("}}\n");
         } else {
             try stderr.print("error: MissingStrictTextPermit: --strict-text requires a current whole-module permit ({s}", .{missing.reason});
             if (missing.instruction) |i| try stderr.print(", flattened instruction index {d}", .{i});
+            if (missing.source) |source| {
+                try stderr.print(", source line {d}, byte column {d} (1-based)", .{ source.line, source.byte_column });
+            }
             try stderr.writeAll(")\n");
         }
         return 1;

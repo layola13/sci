@@ -193,6 +193,7 @@ pub const StrictRequest = struct {
     pub const Missing = struct {
         reason: []const u8, // static tag name
         instruction: ?usize, // zero-based flattened instruction, not a source line
+        source: ?struct { line: u32, byte_column: u32 } = null, // one-based original source
     };
     missing: ?Missing = null,
 

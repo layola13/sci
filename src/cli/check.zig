@@ -82,7 +82,8 @@ fn checkWithVerifier(allocator: std.mem.Allocator, source_path: []const u8, opti
         plugin_import_roots = try manifestPluginImportRoots(m, allocator);
     }
     const package_grants: []const manifest.RequireEntry = if (project_manifest) |*m| m.requires else &.{};
-    var error_ctx: flattener.ErrorContext = .{};
+    var direct_reads: ?flattener.ErrorContext.DirectReads = if (options.strict_text != null) .{} else null;
+    var error_ctx: flattener.ErrorContext = .{ .direct_reads = if (direct_reads) |*reads| reads else null };
     const resolve_ctx = flattener.ResolveContext{
         .dependencies = dependency_slice,
         .options = .{
@@ -121,7 +122,18 @@ fn checkWithVerifier(allocator: std.mem.Allocator, source_path: []const u8, opti
         .default_immutable = options.default_immutable,
     };
     const verified = switch (verifier) {
-        .text => try @import("../verifier/free_annotated_slice.zig").verifyForCheckRequest(allocator, flat.instructions, flat.const_decls, verify_options, options.strict_text),
+        .text => @import("../verifier/free_annotated_slice.zig").verifyForCheckRequest(allocator, flat.instructions, flat.const_decls, verify_options, options.strict_text) catch |err| {
+            if (err == error.MissingStrictTextPermit) if (options.strict_text) |request| if (request.missing) |*missing| {
+                if (std.mem.eql(u8, missing.reason, "constants_referenced")) {
+                    if (missing.instruction) |index| if (direct_reads) |*reads| {
+                        if (reads.find(flat.instructions, index)) |position| {
+                            missing.source = .{ .line = position.line, .byte_column = position.byte_column };
+                        }
+                    };
+                }
+            };
+            return err;
+        },
         .pristine => try verifier.verify(allocator, &flat, verify_options),
     };
     const verify_ns = if (verify_start) |start| elapsedNs(start) else 0;

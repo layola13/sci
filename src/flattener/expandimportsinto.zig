@@ -85,6 +85,7 @@ pub fn expandImportsIntoTable(
     while (iterator.next()) |raw_line| : (line_no += 1) {
         recordErrorOrigin(error_ctx, if (is_root_call) null else current_source_path, line_no);
         if (parseImportPath(raw_line)) |import_path| {
+            if (error_ctx) |ctx| ctx.discardDirectReads();
             var imported = try readImportFile(allocator, base_dir, import_path, resolve_ctx);
             if (traceImportsEnabled()) {
                 std.debug.print("\n[IMPORT] resolved '{s}' -> '{s}'\n", .{ import_path, imported.entry_path });
@@ -230,6 +231,14 @@ pub fn expandImportsIntoTable(
         }
 
         const classified = classifier.classifyLine(raw_line);
+        if (error_ctx) |ctx| {
+            if (ctx.direct_reads) |reads| if (reads.collecting) {
+                switch (classified.kind) {
+                    .blank_or_comment, .version, .const_decl, .func_decl, .label, .instruction => {},
+                    else => ctx.discardDirectReads(),
+                }
+            };
+        }
         const line_origin_path: ?[]const u8 = if (is_root_call) null else current_source_path;
         if (current_source_path) |path| {
             if (isFunctionLikeLineKind(classified.kind) and !explicit_loc_pending) {
@@ -431,6 +440,12 @@ fn flattenInternal(
     const mat_root = try materializeRootSource(allocator, source_in, resolve_ctx);
     defer if (mat_root.owned) |owned| allocator.free(owned);
     const source = mat_root.source;
+    if (error_ctx) |ctx| {
+        if (ctx.direct_reads) |reads| {
+            reads.collecting = source_path != null and mat_root.owned == null and
+                source.ptr == source_in.ptr and source.len == source_in.len;
+        }
+    }
     var expanded = try expandImports(allocator, source, source_path, error_ctx, resolve_ctx);
     defer expanded.deinit(allocator);
 
@@ -496,6 +511,11 @@ fn flattenInternal(
 
     const lines = try scanSourceWithOrigins(allocator, expanded.source, expanded.line_package_identities.items[0..], expanded.line_package_hashes.items[0..], expanded.line_origin_paths.items[0..], expanded.line_origin_lines.items[0..]);
     defer allocator.free(lines);
+    // Expanded text has one final empty split element with no origin.
+    // Do not read coordinates at all if these tables stopped aligning.
+    if (lines.len == 0 or lines.len - 1 != expanded.line_origin_lines.items.len) {
+        if (error_ctx) |ctx| ctx.discardDirectReads();
+    }
 
     try collectMacroDefinitions(allocator, lines, &macros, error_ctx);
     const cached_macro_defs = try captureCachedMacroDefs(allocator, &macros);
@@ -567,7 +587,7 @@ fn flattenInternal(
         }
     }
 
-    return .{
+    const flat: FlattenResult = .{
         .instructions = try instructions.toOwnedSlice(),
         .const_decls = try const_decls.toOwnedSlice(),
         .function_sigs = function_sigs_slice,
@@ -581,6 +601,10 @@ fn flattenInternal(
         .owned_text = try owned_text.toOwnedSlice(),
         .trap = null,
     };
+    if (error_ctx) |ctx| {
+        if (ctx.direct_reads) |reads| reads.seal(flat.instructions);
+    }
+    return flat;
 }
 
 pub fn flatten(allocator: std.mem.Allocator, source: []const u8) !FlattenResult {

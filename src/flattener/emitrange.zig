@@ -184,6 +184,23 @@ fn expandEnvMacro(
     try emitParsedLine(allocator, dict, symbols, loc_table, pending_loc, some_value_line, source_line, instructions, const_decls, function_sigs, owned_text, current_package_identity, current_package_hash);
 }
 
+// This is called only after a direct parse appended the one real instruction.
+fn recordDirectRead(reads: *ErrorContext.DirectReads, line: SourceLine, index: usize, item: *const Instruction, symbols: *const SymbolTable) void {
+    if (!reads.collecting or line.origin_path != null or line.origin_line_no == 0 or
+        line.classified.kind != .instruction or line.classified.part_count < 2 or item.operands[1] != .reg) return;
+    const form = line.classified.inst_form orelse return;
+    if (!((form == .load and item.kind == .load) or (form == .assign and item.kind == .assign))) return;
+    const token = line.classified.parts[1];
+    if (token.len == 0 or symbols.findId(token) != item.operands[1].reg) return;
+    const text_start = @intFromPtr(line.text.ptr);
+    const token_start = @intFromPtr(token.ptr);
+    if (token_start < text_start) return;
+    const offset = token_start - text_start;
+    if (offset >= line.text.len or token.len > line.text.len - offset) return;
+    const column = std.math.cast(u32, offset + 1) orelse return;
+    reads.record(index, item, .{ .line = line.origin_line_no, .byte_column = column });
+}
+
 pub fn emitRange(
     allocator: std.mem.Allocator,
     lines: []const SourceLine,
@@ -211,6 +228,10 @@ pub fn emitRange(
     expansion_counter: *u64,
 ) !void {
     if (depth > max_macro_recursion_depth) return error.MacroRecursionLimit;
+    const direct_reads = if (depth == 0 and top_level)
+        if (error_ctx) |ctx| ctx.direct_reads else null
+    else
+        null;
 
     var idx = start;
     while (idx < end) : (idx += 1) {
@@ -257,10 +278,14 @@ pub fn emitRange(
                         return err;
                     };
                 } else {
+                    const at = instructions.items.len;
                     emitParsedLine(allocator, dict, symbols, loc_table, pending_loc, line.text, source_line, instructions, const_decls, function_sigs, owned_text, effective_package_identity, line.package_source_sha256 orelse current_package_hash) catch |err| {
                         if (err == error.DuplicateDef and (line.classified.kind == .def or line.classified.kind == .npm_bind)) setErrorDetail(error_ctx, line.classified.parts[0]);
                         return err;
                     };
+                    if (direct_reads) |reads| {
+                        if (instructions.items.len == at + 1) recordDirectRead(reads, line, at, &instructions.items[at], symbols);
+                    }
                 }
             },
             .macro_start => {
