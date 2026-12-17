@@ -586,6 +586,57 @@ fn assignedSubjectName(raw_text: []const u8) ?[]const u8 {
     return name;
 }
 
+/// Alias write-through (contract-alias-20261217): a borrow binding
+/// "y = &x" aliases x storage; a later write-through instruction
+/// (store/atomic_store/memcpy/memset/memmove/transfer) naming the
+/// alias, or a borrow chain of it (z = &y), mutates the aliased
+/// subject and must invalidate its entry facts exactly like a direct
+/// write. Read-only alias use, alias move/release consumption and
+/// writes through an alias of another name do not invalidate. The
+/// alias table is built in scan order over the whole instruction
+/// stream (conservative across functions, registered); rebinding is
+/// rejected at the body layer, the scan updates the entry anyway.
+const AliasBind = struct { name: []const u8, target: []const u8 };
+
+fn borrowAliasBind(instruction: inst.Instruction) ?AliasBind {
+    if (instruction.kind != .borrow) return null;
+    const raw_text = instruction.raw_text;
+    var i: usize = 0;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    const name = identAt(raw_text, i) orelse return null;
+    i += name.len;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    if (i >= raw_text.len or raw_text[i] != 61) return null;
+    if (i + 1 < raw_text.len and raw_text[i + 1] == 61) return null;
+    i += 1;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    if (i >= raw_text.len or raw_text[i] != 38) return null;
+    const target = identAt(raw_text, i + 1) orelse return null;
+    return .{ .name = name, .target = target };
+}
+
+fn resolveAliasRoot(aliases: []const AliasBind, name: []const u8) []const u8 {
+    var cur = name;
+    var hops: usize = 0;
+    while (hops <= aliases.len) : (hops += 1) {
+        var next: ?[]const u8 = null;
+        for (aliases) |bind| {
+            if (std.mem.eql(u8, bind.name, cur)) next = bind.target;
+        }
+        const target = next orelse return cur;
+        if (std.mem.eql(u8, target, cur)) return cur;
+        cur = target;
+    }
+    return cur;
+}
+
+fn isWriteThroughKind(kind: inst.InstKind) bool {
+    return switch (kind) {
+        .store, .atomic_store, .memcpy, .memset, .memmove, .transfer => true,
+        else => false,
+    };
+}
+
 /// Contract registry check on the checker main path (muse 56348).
 /// Returns a trap report when facts cannot be issued, are contradictory,
 /// or a requires entry does not discharge; null when the contract holds
@@ -679,21 +730,40 @@ fn checkContractOnce(
     if (registry.isContradictory()) {
         return contractTrap(error.PreconditionUnproven, raw_text, "contract facts are contradictory");
     }
+    var aliases: std.ArrayList(AliasBind) = .empty;
+    defer aliases.deinit(allocator);
     for (instructions) |instruction| {
-        const name = mutatedSubjectName(instruction) orelse continue;
-        var is_subject = false;
-        for (options.contract_facts) |fact| {
-            if (fact.lhs.var_name) |n| {
-                if (std.mem.eql(u8, n, name)) is_subject = true;
+        const mutated = mutatedSubjectName(instruction);
+        if (mutated) |raw_name| {
+            const name = if (isWriteThroughKind(instruction.kind))
+                resolveAliasRoot(aliases.items, raw_name)
+            else
+                raw_name;
+            var is_subject = false;
+            for (options.contract_facts) |fact| {
+                if (fact.lhs.var_name) |n| {
+                    if (std.mem.eql(u8, n, name)) is_subject = true;
+                }
+                if (fact.rhs.var_name) |n| {
+                    if (std.mem.eql(u8, n, name)) is_subject = true;
+                }
             }
-            if (fact.rhs.var_name) |n| {
-                if (std.mem.eql(u8, n, name)) is_subject = true;
+            if (is_subject) {
+                registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
+                    return contractTrap(err, raw_text, "contract subject invalidation failed");
+                };
             }
         }
-        if (!is_subject) continue;
-        registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
-            return contractTrap(err, raw_text, "contract subject invalidation failed");
-        };
+        if (borrowAliasBind(instruction)) |bind| {
+            var replaced = false;
+            for (aliases.items) |*entry| {
+                if (std.mem.eql(u8, entry.name, bind.name)) {
+                    entry.target = bind.target;
+                    replaced = true;
+                }
+            }
+            if (!replaced) try aliases.append(allocator, bind);
+        }
     }
     if (bind_ret) |term| {
         _ = registry.issue(stamp, .{ .lhs = .{ .var_name = "ret" }, .op = .eq, .rhs = term }, "contract-ret") catch |err| {
