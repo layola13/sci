@@ -60,7 +60,7 @@ claim("host-gate-tested", "fd-import.sh",
       "sa_std_fd_as_raw sa_std_fd_into_raw sa_std_fd_from_raw sa_std_fd_dup_raw sa_std_fd_close_raw")
 claim("managed-ownership-tested", "fd-import.sh", "sa_std_fd_dup")
 claim("object-tested", "remove-scope.sh", "sa_std_fs_remove sa_fs_remove_file sa_fs_remove_dir")
-claim("scoped-deny-only", "remove-scope.sh", "sa_fs_remove_dir_all sa_fs_remove_path")
+claim("object-tested", "remove-scope.sh", "sa_fs_remove_dir_all sa_fs_remove_path")
 
 claim("host-process-mutation-tested", "ambient-abi.py", " ".join(sorted(MUTATORS)))
 claim("host-env-export-tested", "ambient-abi.py", " ".join(sorted(EXPORTERS)))

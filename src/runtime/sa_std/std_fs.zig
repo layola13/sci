@@ -83,9 +83,12 @@ pub fn removePath(path: []const u8, kind: RemoveKind) !void {
             .recursive => try sio.cwd().deleteTree(path),
         },
         else => {
-            // A cwd-based tree walker is not a directory capability. Refuse
-            // to broaden scoped grants until a descriptor-based walker exists.
-            if (kind == .recursive) return error.PolicyDenied;
+            // Scoped recursive removal walks descriptor-by-descriptor
+            // beneath the pinned write grant (muse 59426); without an
+            // installed scope (deny/ask token mode) it denies, as the
+            // single-entry form does. Never a cwd-based tree walker.
+            if (kind == .recursive)
+                return @import("fs_read_scope.zig").removeTreeBound(std.heap.page_allocator, ctx, path);
             try @import("fs_read_scope.zig").unlinkEntry(std.heap.page_allocator, ctx, path, kind == .empty_dir);
         },
     }

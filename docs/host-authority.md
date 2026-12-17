@@ -130,11 +130,19 @@ crossings. The operation is one `unlinkat` on the selected parent and a single
 leaf name; it does not follow the leaf. A preauthorized directory remains the
 same object across a later host rename. Selection is object-capability semantics
 at acquisition, not a guarantee that another host cannot rename that object.
-Scoped recursive deletion deliberately refuses: the old ambient tree walker
-cannot be safely reused. A future descriptor-based walker is required to
-restore that scoped feature. On systems lacking the containment guarantees,
-a scoped operation never falls back to the caller's cwd. Other mutation APIs,
-including rename and creation, are not certified by this stage.
+Scoped recursive deletion now walks descriptor-by-descriptor beneath the
+pinned write grant (muse 59426): the parent is acquired as above, entries
+are stat'ed `AT_SYMLINK_NOFOLLOW`, subdirectories are opened with `openat2`
+beneath/no-symlinks/no-mount-crossing, and a symlink inside the tree is
+unlinked as a link, never followed to its target. A validate pass refuses
+the whole operation before anything is deleted if any entry crosses a
+mount or leaves the grant's device; the grant root itself is never
+recursively unlinked, and an exact-file grant confers no recursive
+authority over its parent. Depth is capped at 128. On systems lacking the
+containment guarantees, a scoped operation never falls back to the
+caller's cwd; Windows and JS keep their scoped-denial residuals. Other
+mutation APIs, including rename and creation, are not certified by this
+stage.
 
 `tools/policy/remove-scope.sh ARCHIVE ICU_LIBDIR WORKDIR` covers actual files
 and directories in fresh private fixtures for missing, denied, read-only,

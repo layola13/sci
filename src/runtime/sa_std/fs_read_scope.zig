@@ -1215,3 +1215,183 @@ pub fn chownAmbientVerified(a: std.mem.Allocator, path: []const u8, uid: u32, gi
     defer _ = linux.close(obj.fd);
     _ = try metaCallsafe(linux.fchown(obj.fd, uid, gid));
 }
+
+// ---------------------------------------------------------------------
+// Scoped recursive removal (muse 59426). Descriptor-based walker
+// restoring the scoped feature RT-02 deferred: the target tree is
+// resolved beneath the pinned write-grant fd (parentLeaf), then
+// walked directory-fd by directory-fd with openat2
+// beneath|no_magic|no_symlinks|no_xdev. Entries are stat'ed
+// NOFOLLOW, so a symlink inside the tree is unlinked as a link and
+// its target is never followed out of the grant; a mount crossing
+// anywhere in the tree refuses the whole operation in a validate
+// pass before anything is deleted. The grant root itself is never
+// unlinked (parentLeaf rejects an empty tail), and an exact-file
+// grant confers no parent authority. Delete-phase races stay
+// inside the grant because every step is fd-relative; an entry
+// that vanishes mid-walk is already gone. Windows/JS keep their
+// registered scoped-denial residuals.
+
+const walk_resolve = beneath | no_magic | no_symlinks | no_xdev;
+const max_walk_depth = 128;
+
+fn unlinkAt(parent: i32, leaf: []const u8, removedir: bool, a: std.mem.Allocator) !void {
+    const z = try a.dupeSentinel(u8, leaf, 0);
+    defer a.free(z);
+    const rc = linux.unlinkat(parent, z.ptr, if (removedir) linux.AT.REMOVEDIR else 0);
+    switch (linux.errno(rc)) {
+        .SUCCESS => {},
+        .NOENT => return error.FileNotFound,
+        .NOTDIR => return error.NotDir,
+        .ISDIR => return error.IsDir,
+        .NOTEMPTY => return error.DirNotEmpty,
+        .ACCES, .PERM => return error.AccessDenied,
+        else => return error.InputOutput,
+    }
+}
+
+fn openWalkDir(parent: i32, leaf: []const u8, a: std.mem.Allocator) !i32 {
+    // NOFOLLOW plus the resolve set: a swapped-in link or mount at
+    // any level denies (callsafe) instead of carrying the walk out.
+    return openatFd(parent, leaf, .{
+        .ACCMODE = .RDONLY,
+        .DIRECTORY = true,
+        .CLOEXEC = true,
+        .NOFOLLOW = true,
+    }, walk_resolve, a);
+}
+
+fn checkWalkAnchor(fd: i32, anchor: Identity) !void {
+    const id = try identityOfFd(fd);
+    if (id.dev_major != anchor.dev_major or id.dev_minor != anchor.dev_minor or id.mount != anchor.mount)
+        return error.PolicyDenied;
+}
+
+fn listWalkEntries(a: std.mem.Allocator, dir_fd: i32) ![][]u8 {
+    var names = std.array_list.Managed([]u8).init(a);
+    errdefer {
+        for (names.items) |n| a.free(n);
+        names.deinit();
+    }
+    const buf = try a.alloc(u8, 32768);
+    defer a.free(buf);
+    // The validate pass shares this descriptor with the delete
+    // pass; rewind the getdents cursor so each listing is whole.
+    if (linux.errno(linux.lseek(dir_fd, 0, 0)) != .SUCCESS) return error.InputOutput;
+    while (true) {
+        const rc = linux.getdents64(dir_fd, buf.ptr, @intCast(buf.len));
+        switch (linux.errno(rc)) {
+            .SUCCESS => {},
+            .INTR => continue,
+            else => return error.InputOutput,
+        }
+        if (rc == 0) break;
+        var index: usize = 0;
+        while (index < rc) {
+            // dirent64 header is 19 bytes; a malformed record fails
+            // closed rather than guessing entry boundaries.
+            if (rc - index < 19) return error.PolicyDenied;
+            const entry = @as(*align(1) linux.dirent64, @ptrCast(&buf[index]));
+            if (entry.reclen < 20 or index + entry.reclen > rc) return error.PolicyDenied;
+            const raw = buf[index + 19 .. index + entry.reclen];
+            const name = std.mem.sliceTo(@as([*:0]u8, @ptrCast(raw.ptr)), 0);
+            if (name.len == 0 or name.len > raw.len) return error.PolicyDenied;
+            index += entry.reclen;
+            if (std.mem.eql(u8, name, ".") or std.mem.eql(u8, name, "..")) continue;
+            try names.append(try a.dupe(u8, name));
+        }
+    }
+    return names.toOwnedSlice();
+}
+
+fn freeWalkEntries(a: std.mem.Allocator, names: [][]u8) void {
+    for (names) |n| a.free(n);
+    a.free(names);
+}
+
+/// Validate pass: every entry must live on the grant's device and
+/// mount, and every subdirectory must open beneath its parent fd.
+/// Nothing is deleted here, so a mount crossing or link-shaped
+/// directory anywhere in the tree refuses the whole operation
+/// with the tree intact.
+fn validateWalkTree(a: std.mem.Allocator, dir_fd: i32, anchor: Identity, depth: usize) !void {
+    if (depth > max_walk_depth) return error.PolicyDenied;
+    const names = try listWalkEntries(a, dir_fd);
+    defer freeWalkEntries(a, names);
+    for (names) |name| {
+        const st = statxAt(dir_fd, name, linux.AT.SYMLINK_NOFOLLOW, a) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        const id = identityOfStatx(st);
+        if (id.dev_major != anchor.dev_major or id.dev_minor != anchor.dev_minor or id.mount != anchor.mount)
+            return error.PolicyDenied;
+        if (linux.S.ISDIR(st.mode)) {
+            const child = try openWalkDir(dir_fd, name, a);
+            defer _ = linux.close(child);
+            try checkWalkAnchor(child, anchor);
+            try validateWalkTree(a, child, anchor, depth + 1);
+        }
+    }
+}
+
+fn deleteWalkTree(a: std.mem.Allocator, dir_fd: i32, anchor: Identity, depth: usize) !void {
+    if (depth > max_walk_depth) return error.PolicyDenied;
+    const names = try listWalkEntries(a, dir_fd);
+    defer freeWalkEntries(a, names);
+    for (names) |name| {
+        const st = statxAt(dir_fd, name, linux.AT.SYMLINK_NOFOLLOW, a) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        if (linux.S.ISDIR(st.mode)) {
+            const child = openWalkDir(dir_fd, name, a) catch |err| switch (err) {
+                error.FileNotFound => continue,
+                else => return err,
+            };
+            const walked = blk: {
+                defer _ = linux.close(child);
+                try checkWalkAnchor(child, anchor);
+                break :blk deleteWalkTree(a, child, anchor, depth + 1);
+            };
+            try walked;
+            unlinkAt(dir_fd, name, true, a) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
+        } else {
+            // Files, links, fifos and devices are unlinked by name;
+            // a link's target is never followed.
+            unlinkAt(dir_fd, name, false, a) catch |err| switch (err) {
+                error.FileNotFound => {},
+                else => return err,
+            };
+        }
+    }
+}
+
+/// Recursive removal of one descendant tree under a write grant.
+/// A non-directory leaf keeps remove_path semantics (unlinked by
+/// name); a directory leaf is validated whole, emptied bottom-up
+/// and finally removed from its bound parent.
+pub fn removeTreeBound(a: std.mem.Allocator, ctx: *sa_policy.PolicyContext, raw_path: []const u8) !void {
+    if (comptime builtin.os.tag != .linux) return error.PolicyDenied;
+    const pl = try parentLeaf(a, ctx, raw_path);
+    defer pl.deinit(a);
+    const st = try statxAt(pl.parent, pl.leaf, linux.AT.SYMLINK_NOFOLLOW, a);
+    const id = identityOfStatx(st);
+    if (id.dev_major != pl.anchor.dev_major or id.dev_minor != pl.anchor.dev_minor or id.mount != pl.anchor.mount)
+        return error.PolicyDenied;
+    if (!linux.S.ISDIR(st.mode)) {
+        try unlinkAt(pl.parent, pl.leaf, false, a);
+        return;
+    }
+    const fd = try openWalkDir(pl.parent, pl.leaf, a);
+    defer _ = linux.close(fd);
+    // The walked object must be the stat'ed one, on the grant mount.
+    const opened = try identityOfFd(fd);
+    if (!std.meta.eql(opened, id)) return error.PolicyDenied;
+    try validateWalkTree(a, fd, pl.anchor, 0);
+    try deleteWalkTree(a, fd, pl.anchor, 0);
+    try unlinkAt(pl.parent, pl.leaf, true, a);
+}
