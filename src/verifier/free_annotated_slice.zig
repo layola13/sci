@@ -25,6 +25,7 @@ const SaxValidationContext = @import("reg_state_change.zig").SaxValidationContex
 const VerifyBodyResult = @import("reg_state_change.zig").VerifyBodyResult;
 const VerifyOptions = @import("reg_state_change.zig").VerifyOptions;
 const ContractCalleeSummary = @import("reg_state_change.zig").ContractCalleeSummary;
+const ContractLoopInvariant = @import("reg_state_change.zig").ContractLoopInvariant;
 const VerifyResult = @import("reg_state_change.zig").VerifyResult;
 const VerifyStageReporter = @import("reg_state_change.zig").VerifyStageReporter;
 const classifyInstructions = @import("reg_state_change.zig").classifyInstructions;
@@ -755,6 +756,13 @@ fn isEnsuresSubject(options: VerifyOptions, name: []const u8) bool {
     for (options.contract_invariant) |inv| {
         if (comparisonMentionsName(inv, name)) return true;
     }
+    // Per-loop invariant subjects (contract-perloop-20261217) get
+    // the same treatment.
+    for (options.contract_loop_invariants) |loop_inv| {
+        for (loop_inv.atoms) |inv| {
+            if (comparisonMentionsName(inv, name)) return true;
+        }
+    }
     return false;
 }
 
@@ -836,12 +844,8 @@ fn constWriteValue(instruction: inst.Instruction) ?i128 {
 /// evaluable from that equality alone? Such a write taints the
 /// subject: a later good write in scan order may be another branch
 /// arm, so it must not re-establish the obligation.
-fn constFalsifiesEnsures(options: VerifyOptions, name: []const u8, value: i128) bool {
-    // Invariant atoms falsified by a constant write taint exactly
-    // like ensures atoms (contract-userinv-20261217); the caller
-    // passes obligations that already include them on establish /
-    // preserve segments, and this covers exit / acyclic segments.
-    for (options.contract_requires) |req| {
+fn constFalsifiesAtoms(atoms: []const contract_facts.Comparison, name: []const u8, value: i128) bool {
+    for (atoms) |req| {
         const lhs = termValueWith(req.lhs, name, value) orelse continue;
         const rhs = termValueWith(req.rhs, name, value) orelse continue;
         const holds = switch (req.op) {
@@ -854,18 +858,19 @@ fn constFalsifiesEnsures(options: VerifyOptions, name: []const u8, value: i128) 
         };
         if (!holds) return true;
     }
-    for (options.contract_invariant) |req| {
-        const lhs = termValueWith(req.lhs, name, value) orelse continue;
-        const rhs = termValueWith(req.rhs, name, value) orelse continue;
-        const holds = switch (req.op) {
-            .lt => lhs < rhs,
-            .le => lhs <= rhs,
-            .gt => lhs > rhs,
-            .ge => lhs >= rhs,
-            .eq => lhs == rhs,
-            .ne => lhs != rhs,
-        };
-        if (!holds) return true;
+    return false;
+}
+
+fn constFalsifiesEnsures(options: VerifyOptions, name: []const u8, value: i128) bool {
+    // Invariant atoms falsified by a constant write taint exactly
+    // like ensures atoms (contract-userinv-20261217); the caller
+    // passes obligations that already include them on establish /
+    // preserve segments, and this covers exit / acyclic segments.
+    // Per-loop invariant atoms likewise (contract-perloop-20261217).
+    if (constFalsifiesAtoms(options.contract_requires, name, value)) return true;
+    if (constFalsifiesAtoms(options.contract_invariant, name, value)) return true;
+    for (options.contract_loop_invariants) |loop_inv| {
+        if (constFalsifiesAtoms(loop_inv.atoms, name, value)) return true;
     }
     return false;
 }
@@ -1109,6 +1114,17 @@ fn returnOperandTerm(raw_text: []const u8) ?contract_facts.Term {
 /// is the ensures itself, and the head passes cover re-entry
 /// after any number of inner iterations. More than four back
 /// edges keeps the conservative linear fallback.
+/// Per-loop distinct invariants (contract-perloop-20261217, muse
+/// 58825): @invariant(LABEL, P) before the callee binds P to the
+/// loop headed LABEL, so nested loops carry different invariants
+/// instead of one conjunction for every back edge. A segment
+/// ending at a back edge owes the atoms bound to that back edge's
+/// head(s); a segment starting at a head assumes the atoms bound
+/// to that head; other loops' atoms are neither owed nor assumed
+/// (conservative). A label that is not a loop head in the callee
+/// body traps E2103 at re-verification, never silently applied to
+/// another loop. Plain @invariant(P) still applies at every back
+/// edge, and the linear fallback owes every invariant atom.
 const max_cfg_paths: usize = 64;
 const max_cfg_instructions: usize = 4096;
 const max_back_edges: usize = 4;
@@ -1119,6 +1135,13 @@ const CfgPath = struct {
     indices: []usize,
     return_index: ?usize,
     kind: CfgPathKind,
+    // Per-loop distinct invariants (contract-perloop-20261217):
+    // head_label is the loop head a preservation/exit segment
+    // starts at; back_labels are the loop heads the back-edge
+    // instruction ending an establishment/preservation segment
+    // jumps to (two when both branch targets are back edges).
+    head_label: ?[]const u8 = null,
+    back_labels: [2]?[]const u8 = .{ null, null },
 };
 
 fn labelNameOf(raw_text: []const u8) ?[]const u8 {
@@ -1173,6 +1196,9 @@ const CfgWalk = struct {
     // Back-edge instruction indices in the loop modes; the
     // invariant points. Empty in acyclic mode.
     back_edges: []const usize,
+    // Loop head label of the current head pass (per-loop distinct
+    // invariants); null in entry/acyclic modes.
+    head_label: ?[]const u8 = null,
 
     fn isBackEdge(self: *CfgWalk, i: usize) bool {
         for (self.back_edges) |back| {
@@ -1185,7 +1211,7 @@ const CfgWalk = struct {
         return labelIndexOf(self.labels, name);
     }
 
-    fn record(self: *CfgWalk, kind: CfgPathKind, return_index: ?usize) std.mem.Allocator.Error!void {
+    fn record(self: *CfgWalk, kind: CfgPathKind, return_index: ?usize, back_labels: [2]?[]const u8) std.mem.Allocator.Error!void {
         if (self.paths.items.len >= max_cfg_paths) {
             self.fallback = true;
             return;
@@ -1194,7 +1220,40 @@ const CfgWalk = struct {
             .indices = try self.allocator.dupe(usize, self.current.items),
             .return_index = return_index,
             .kind = kind,
+            .head_label = self.head_label,
+            .back_labels = back_labels,
         });
+    }
+
+    // Loop head labels a back-edge instruction jumps to: branch or
+    // jump targets at or before the instruction.
+    fn backLabels(self: *CfgWalk, i: usize) [2]?[]const u8 {
+        var out: [2]?[]const u8 = .{ null, null };
+        const instruction = self.instructions[i];
+        var names: [2]?[]const u8 = .{ null, null };
+        var name_count: usize = 0;
+        switch (instruction.kind) {
+            .jmp => {
+                if (jumpTarget(instruction.raw_text)) |name| {
+                    names[0] = name;
+                    name_count = 1;
+                }
+            },
+            .br, .br_null => {
+                if (branchTargets(instruction.raw_text, &names)) name_count = 2;
+            },
+            else => {},
+        }
+        var n: usize = 0;
+        for (names[0..name_count]) |maybe_name| {
+            if (self.labelIndex(maybe_name.?)) |target| {
+                if (target <= i and n < out.len) {
+                    out[n] = maybe_name;
+                    n += 1;
+                }
+            }
+        }
+        return out;
     }
 
     // At a back-edge instruction: continue only along forward
@@ -1230,8 +1289,8 @@ const CfgWalk = struct {
             // Fallthrough off the end: an exit path in head mode, an
             // acyclic path otherwise.
             switch (self.mode) {
-                .acyclic, .entry => try self.record(.acyclic, null),
-                .head => try self.record(.exit, null),
+                .acyclic, .entry => try self.record(.acyclic, null, .{ null, null }),
+                .head => try self.record(.exit, null, .{ null, null }),
             }
             return;
         }
@@ -1249,8 +1308,8 @@ const CfgWalk = struct {
         }
         if (self.isBackEdge(i)) {
             switch (self.mode) {
-                .entry => try self.record(.establish, null),
-                .head => try self.record(.preserve, null),
+                .entry => try self.record(.establish, null, self.backLabels(i)),
+                .head => try self.record(.preserve, null, self.backLabels(i)),
                 .acyclic => unreachable,
             }
             if (!self.fallback) try self.walkNonBackTargets(i);
@@ -1259,8 +1318,8 @@ const CfgWalk = struct {
         const instruction = self.instructions[i];
         switch (instruction.kind) {
             .return_ => switch (self.mode) {
-                .acyclic, .entry => try self.record(.acyclic, i),
-                .head => try self.record(.exit, i),
+                .acyclic, .entry => try self.record(.acyclic, i, .{ null, null }),
+                .head => try self.record(.exit, i, .{ null, null }),
             },
             .try_, .early_return, .panic, .panic_msg => self.fallback = true,
             .jmp => {
@@ -1387,6 +1446,7 @@ fn enumerateCfgPaths(
             @memset(visited, false);
             current.clearRetainingCapacity();
             ctx.mode = .head;
+            ctx.head_label = labels[head];
             try ctx.walk(head);
         }
     }
@@ -1398,6 +1458,22 @@ fn enumerateCfgPaths(
     return try paths.toOwnedSlice(allocator);
 }
 
+/// Append the per-loop invariant atoms bound to one loop head
+/// label (contract-perloop-20261217); several lines for one label
+/// merge as a conjunction.
+fn appendLoopAtoms(
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(contract_facts.Comparison),
+    options: VerifyOptions,
+    label: []const u8,
+) std.mem.Allocator.Error!void {
+    for (options.contract_loop_invariants) |loop_inv| {
+        if (std.mem.eql(u8, loop_inv.label, label)) {
+            try list.appendSlice(allocator, loop_inv.atoms);
+        }
+    }
+}
+
 fn checkContract(
     allocator: std.mem.Allocator,
     options: VerifyOptions,
@@ -1405,8 +1481,8 @@ fn checkContract(
     raw_text: []const u8,
     mode: ContractMode,
 ) std.mem.Allocator.Error!?trap.TrapReport {
-    if (options.contract_facts.len == 0 and options.contract_requires.len == 0 and options.contract_callees.len == 0 and options.contract_invariant.len == 0) return null;
-    if (mode == .main and options.contract_invariant.len != 0) {
+    if (options.contract_facts.len == 0 and options.contract_requires.len == 0 and options.contract_callees.len == 0 and options.contract_invariant.len == 0 and options.contract_loop_invariants.len == 0) return null;
+    if (mode == .main and (options.contract_invariant.len != 0 or options.contract_loop_invariants.len != 0)) {
         // A user-written invariant is an internal induction
         // proposition checked against the callee body, never an
         // entry assumption (contract-userinv-20261217).
@@ -1442,17 +1518,30 @@ fn checkContract(
             // establishment/preservation obligations include them,
             // head/exit entry facts assume them, exit and
             // zero-iteration obligations stay the ensures alone.
-            var invariant_obligations: std.ArrayList(contract_facts.Comparison) = .empty;
-            defer invariant_obligations.deinit(allocator);
-            try invariant_obligations.appendSlice(allocator, ensures_no_ret.items);
-            try invariant_obligations.appendSlice(allocator, options.contract_invariant);
-            var invariant_facts: std.ArrayList(contract_facts.Comparison) = .empty;
-            defer invariant_facts.deinit(allocator);
-            try invariant_facts.appendSlice(allocator, options.contract_facts);
-            try invariant_facts.appendSlice(allocator, ensures_no_ret.items);
-            try invariant_facts.appendSlice(allocator, options.contract_invariant);
+            // Per-loop distinct invariants
+            // (contract-perloop-20261217): a segment ending at a
+            // back edge owes the atoms bound to that back edge's
+            // head(s) on top of the ensures and any plain
+            // @invariant; a segment starting at a head assumes the
+            // atoms bound to that head. Other loops' atoms are
+            // neither owed nor assumed on the segment (conservative:
+            // an exit proof needing an enclosing loop's invariant
+            // over-rejects, never silently accepts).
             var saw_return = false;
             for (paths) |path| {
+                var invariant_obligations: std.ArrayList(contract_facts.Comparison) = .empty;
+                defer invariant_obligations.deinit(allocator);
+                try invariant_obligations.appendSlice(allocator, ensures_no_ret.items);
+                try invariant_obligations.appendSlice(allocator, options.contract_invariant);
+                for (path.back_labels) |maybe_label| {
+                    if (maybe_label) |label| try appendLoopAtoms(allocator, &invariant_obligations, options, label);
+                }
+                var invariant_facts: std.ArrayList(contract_facts.Comparison) = .empty;
+                defer invariant_facts.deinit(allocator);
+                try invariant_facts.appendSlice(allocator, options.contract_facts);
+                try invariant_facts.appendSlice(allocator, ensures_no_ret.items);
+                try invariant_facts.appendSlice(allocator, options.contract_invariant);
+                if (path.head_label) |label| try appendLoopAtoms(allocator, &invariant_facts, options, label);
                 var path_options = options;
                 switch (path.kind) {
                     .acyclic => {},
@@ -1495,9 +1584,12 @@ fn checkContract(
     var fallback_requires: std.ArrayList(contract_facts.Comparison) = .empty;
     defer fallback_requires.deinit(allocator);
     var scan_options = options;
-    if (mode == .body and options.contract_invariant.len != 0) {
+    if (mode == .body and (options.contract_invariant.len != 0 or options.contract_loop_invariants.len != 0)) {
         try fallback_requires.appendSlice(allocator, options.contract_requires);
         try fallback_requires.appendSlice(allocator, options.contract_invariant);
+        for (options.contract_loop_invariants) |loop_inv| {
+            try fallback_requires.appendSlice(allocator, loop_inv.atoms);
+        }
         scan_options.contract_requires = fallback_requires.items;
     }
     if (!has_ret_req) return checkContractOnce(allocator, scan_options, instructions, raw_text, null, mode, false);
@@ -1523,6 +1615,80 @@ fn summaryTermBound(term: contract_facts.Term, summary: ContractCalleeSummary) b
     if (std.mem.eql(u8, name, "ret")) return true;
     for (summary.params) |param| {
         if (std.mem.eql(u8, param, name)) return true;
+    }
+    return false;
+}
+
+/// One invariant atom's bound-name check (contract-userinv-20261217,
+/// reused for per-loop atoms in contract-perloop-20261217): ret
+/// traps E2100, a name bound to no parameter and no body
+/// assignment/mutation traps E2103.
+fn invariantBoundTrap(
+    summary: ContractCalleeSummary,
+    body: []const inst.Instruction,
+    inv: contract_facts.Comparison,
+) ?trap.TrapReport {
+    for ([_]contract_facts.Term{ inv.lhs, inv.rhs }) |term| {
+        const name = term.var_name orelse continue;
+        if (std.mem.eql(u8, name, "ret")) {
+            return contractTrap(error.PreconditionUnproven, summary.name, "contract @invariant mentions ret");
+        }
+        var bound = false;
+        for (summary.params) |param| {
+            if (std.mem.eql(u8, param, name)) bound = true;
+        }
+        if (!bound) {
+            for (body) |instruction| {
+                if (assignedSubjectName(instruction.raw_text)) |assigned| {
+                    if (std.mem.eql(u8, assigned, name)) bound = true;
+                }
+                if (mutatedSubjectName(instruction)) |mutated| {
+                    if (std.mem.eql(u8, mutated, name)) bound = true;
+                }
+            }
+        }
+        if (!bound) {
+            return contractTrap(error.OutsideSubset, summary.name, "contract @invariant mentions unbound name");
+        }
+    }
+    return null;
+}
+
+/// Is `label` a loop head in this body slice: some branch/jump at
+/// or after the label instruction targets it (a back edge), the
+/// same head definition enumerateCfgPaths uses
+/// (contract-perloop-20261217).
+fn isLoopHeadLabel(body: []const inst.Instruction, label: []const u8) bool {
+    var label_index: ?usize = null;
+    for (body, 0..) |instruction, i| {
+        if (instruction.kind != .label) continue;
+        if (labelNameOf(instruction.raw_text)) |name| {
+            if (std.mem.eql(u8, name, label)) {
+                label_index = i;
+                break;
+            }
+        }
+    }
+    const head = label_index orelse return false;
+    for (body, 0..) |instruction, i| {
+        if (i < head) continue;
+        var names: [2]?[]const u8 = .{ null, null };
+        var name_count: usize = 0;
+        switch (instruction.kind) {
+            .jmp => {
+                if (jumpTarget(instruction.raw_text)) |name| {
+                    names[0] = name;
+                    name_count = 1;
+                }
+            },
+            .br, .br_null => {
+                if (branchTargets(instruction.raw_text, &names)) name_count = 2;
+            },
+            else => {},
+        }
+        for (names[0..name_count]) |maybe_name| {
+            if (std.mem.eql(u8, maybe_name.?, label)) return true;
+        }
     }
     return false;
 }
@@ -1569,30 +1735,20 @@ fn reverifyCalleeSummaries(
         // being skipped like an unbound ensures atom, and ret
         // inside @invariant traps E2100 as in @requires (the
         // attribute parser already rejects it; this covers
-        // programmatic summaries).
+        // programmatic summaries). Per-loop invariant atoms
+        // (contract-perloop-20261217) get the same checks, and
+        // their label must name a loop head in this body: an
+        // unknown label or a label no back edge targets traps
+        // E2103, never silently applied to another loop.
         for (summary.invariant) |inv| {
-            for ([_]contract_facts.Term{ inv.lhs, inv.rhs }) |term| {
-                const name = term.var_name orelse continue;
-                if (std.mem.eql(u8, name, "ret")) {
-                    return contractTrap(error.PreconditionUnproven, summary.name, "contract @invariant mentions ret");
-                }
-                var bound = false;
-                for (summary.params) |param| {
-                    if (std.mem.eql(u8, param, name)) bound = true;
-                }
-                if (!bound) {
-                    for (instructions[body_start..end]) |instruction| {
-                        if (assignedSubjectName(instruction.raw_text)) |assigned| {
-                            if (std.mem.eql(u8, assigned, name)) bound = true;
-                        }
-                        if (mutatedSubjectName(instruction)) |mutated| {
-                            if (std.mem.eql(u8, mutated, name)) bound = true;
-                        }
-                    }
-                }
-                if (!bound) {
-                    return contractTrap(error.OutsideSubset, summary.name, "contract @invariant mentions unbound name");
-                }
+            if (invariantBoundTrap(summary, instructions[body_start..end], inv)) |report| return report;
+        }
+        for (summary.loop_invariants) |loop_inv| {
+            if (!isLoopHeadLabel(instructions[body_start..end], loop_inv.label)) {
+                return contractTrap(error.OutsideSubset, summary.name, "contract @invariant loop label is not a loop head in callee body");
+            }
+            for (loop_inv.atoms) |inv| {
+                if (invariantBoundTrap(summary, instructions[body_start..end], inv)) |report| return report;
             }
         }
         var body_options = options;
@@ -1600,6 +1756,7 @@ fn reverifyCalleeSummaries(
         body_options.contract_requires = bound_ensures.items;
         body_options.contract_callees = options.contract_callees;
         body_options.contract_invariant = summary.invariant;
+        body_options.contract_loop_invariants = summary.loop_invariants;
         if (try checkContract(allocator, body_options, instructions[body_start..end], instructions[body_start].raw_text, .body)) |report| {
             return report;
         }
@@ -1838,6 +1995,10 @@ fn contractTrap(err: contract_facts.Error, raw_text: []const u8, message: []cons
 const AttrParse = struct {
     kind: enum { requires, ensures, invariant },
     comparisons: []contract_facts.Comparison,
+    // Per-loop distinct invariant binding (contract-perloop-20261217):
+    // @invariant(LABEL, P) binds P to the loop headed LABEL; null
+    // for plain @invariant(P) and the other attribute kinds.
+    loop_label: ?[]const u8 = null,
 };
 
 fn isAttrLine(raw_text: []const u8) bool {
@@ -1897,6 +2058,22 @@ fn parseAttrLine(
     if (rest.len < 2 or rest[0] != '(' or rest[rest.len - 1] != ')')
         return error.OutsideSubset;
     rest = rest[1 .. rest.len - 1];
+    // Per-loop binding form @invariant(LABEL, P)
+    // (contract-perloop-20261217): comparisons never contain a
+    // comma, so an identifier followed by a comma inside the
+    // parentheses is unambiguously the loop head label. The form
+    // is registered for muse ruling alongside the approved
+    // @invariant spelling.
+    var loop_label: ?[]const u8 = null;
+    if (is_invariant) {
+        if (identAt(rest, 0)) |ident| {
+            const after = std.mem.trim(u8, rest[std.mem.indexOf(u8, rest, ident).? + ident.len ..], " \t");
+            if (after.len != 0 and after[0] == ',') {
+                loop_label = ident;
+                rest = after[1..];
+            }
+        }
+    }
     if (std.mem.indexOf(u8, rest, "||") != null) return error.OutsideSubset;
     var list: std.ArrayList(contract_facts.Comparison) = .empty;
     errdefer list.deinit(allocator);
@@ -1906,7 +2083,7 @@ fn parseAttrLine(
         try parseAttrAtom(allocator, &list, atom, is_ensures);
     }
     if (list.items.len == 0) return error.OutsideSubset;
-    return .{ .kind = if (is_ensures) .ensures else if (is_invariant) .invariant else .requires, .comparisons = try list.toOwnedSlice(allocator) };
+    return .{ .kind = if (is_ensures) .ensures else if (is_invariant) .invariant else .requires, .comparisons = try list.toOwnedSlice(allocator), .loop_label = loop_label };
 }
 
 pub fn verifyWithOptions(
@@ -1954,6 +2131,8 @@ pub fn verifyWithOptions(
                     allocator.free(summary.requires);
                     allocator.free(summary.ensures);
                     allocator.free(summary.invariant);
+                    for (summary.loop_invariants) |loop_inv| allocator.free(loop_inv.atoms);
+                    allocator.free(summary.loop_invariants);
                 }
                 summaries.deinit(allocator);
             }
@@ -1963,6 +2142,11 @@ pub fn verifyWithOptions(
             defer pending_ensures.deinit(allocator);
             var pending_invariant: std.ArrayList(contract_facts.Comparison) = .empty;
             defer pending_invariant.deinit(allocator);
+            var pending_loop_invariants: std.ArrayList(ContractLoopInvariant) = .empty;
+            defer {
+                for (pending_loop_invariants.items) |loop_inv| allocator.free(loop_inv.atoms);
+                pending_loop_invariants.deinit(allocator);
+            }
             for (instructions) |instruction| {
                 if (isAttrLine(instruction.raw_text)) {
                     const parsed = parseAttrLine(allocator, instruction.raw_text) catch |err| {
@@ -1972,11 +2156,16 @@ pub fn verifyWithOptions(
                     switch (parsed.kind) {
                         .ensures => try pending_ensures.appendSlice(allocator, parsed.comparisons),
                         .requires => try pending_requires.appendSlice(allocator, parsed.comparisons),
-                        .invariant => try pending_invariant.appendSlice(allocator, parsed.comparisons),
+                        .invariant => if (parsed.loop_label) |label| {
+                            try pending_loop_invariants.append(allocator, .{
+                                .label = label,
+                                .atoms = try allocator.dupe(contract_facts.Comparison, parsed.comparisons),
+                            });
+                        } else try pending_invariant.appendSlice(allocator, parsed.comparisons),
                     }
                     continue;
                 }
-                if (pending_requires.items.len != 0 or pending_ensures.items.len != 0 or pending_invariant.items.len != 0) {
+                if (pending_requires.items.len != 0 or pending_ensures.items.len != 0 or pending_invariant.items.len != 0 or pending_loop_invariants.items.len != 0) {
                     var bound = false;
                     if (instruction.kind == .func_decl) {
                         if (try parseFuncHeader(allocator, instruction.raw_text)) |header| {
@@ -1991,6 +2180,7 @@ pub fn verifyWithOptions(
                                     .requires = try pending_requires.toOwnedSlice(allocator),
                                     .ensures = try pending_ensures.toOwnedSlice(allocator),
                                     .invariant = try pending_invariant.toOwnedSlice(allocator),
+                                    .loop_invariants = try pending_loop_invariants.toOwnedSlice(allocator),
                                 });
                                 bound = true;
                             } else {
@@ -2004,7 +2194,7 @@ pub fn verifyWithOptions(
                         // callee body re-verification only, never an
                         // entry assumption merged into main facts
                         // (contract-userinv-20261217).
-                        if (pending_invariant.items.len != 0) {
+                        if (pending_invariant.items.len != 0 or pending_loop_invariants.items.len != 0) {
                             return .{ .trap = contractTrap(error.OutsideSubset, instruction.raw_text, "contract @invariant before uncalled function") };
                         }
                         try facts.appendSlice(allocator, pending_requires.items);
@@ -2015,7 +2205,7 @@ pub fn verifyWithOptions(
                 }
                 try filtered.append(allocator, instruction);
             }
-            if (pending_invariant.items.len != 0) {
+            if (pending_invariant.items.len != 0 or pending_loop_invariants.items.len != 0) {
                 return .{ .trap = contractTrap(error.OutsideSubset, "@invariant", "contract @invariant with no following function") };
             }
             try facts.appendSlice(allocator, pending_requires.items);

@@ -87,6 +87,17 @@ pub const ParallelFunctionChunk = struct {
 /// site the substituted requires must discharge from caller facts
 /// and the substituted ensures are issued after subject-argument
 /// invalidation. Empty = no summary consulted.
+/// Per-loop distinct invariant (contract-perloop-20261217): an
+/// @invariant(LABEL, P) attribute line before a callee binds P to
+/// the loop whose head is LABEL in the callee body, so nested loops
+/// can carry different invariants instead of one conjunction for
+/// every back edge. The binding form is registered for muse ruling
+/// (the dispatch approved the @invariant spelling, not this form).
+pub const ContractLoopInvariant = struct {
+    label: []const u8,
+    atoms: []const contract_facts.Comparison = &.{},
+};
+
 pub const ContractCalleeSummary = struct {
     name: []const u8,
     params: []const []const u8 = &.{},
@@ -98,6 +109,11 @@ pub const ContractCalleeSummary = struct {
     /// re-verification. Internal proposition only; never issued at
     /// the call site. Empty = ensures-as-invariant as before.
     invariant: []const contract_facts.Comparison = &.{},
+    /// Per-loop distinct invariant atoms bound to loop head labels
+    /// (contract-perloop-20261217); internal propositions like
+    /// invariant, never issued at the call site. Empty = the plain
+    /// invariant (or ensures) applies at every back edge as before.
+    loop_invariants: []const ContractLoopInvariant = &.{},
 };
 
 pub const VerifyOptions = struct {
@@ -126,6 +142,11 @@ pub const VerifyOptions = struct {
     /// reverifyCalleeSummaries. Non-empty in main mode traps E2103:
     /// an invariant is never an entry assumption.
     contract_invariant: []const contract_facts.Comparison = &.{},
+    /// Per-loop distinct invariant atoms for body re-verification
+    /// only (contract-perloop-20261217); set from the callee summary
+    /// by reverifyCalleeSummaries. Non-empty in main mode traps
+    /// E2103 like contract_invariant.
+    contract_loop_invariants: []const ContractLoopInvariant = &.{},
 };
 
 pub const VerifyStageReporter = struct {
