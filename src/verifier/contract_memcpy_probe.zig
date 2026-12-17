@@ -222,9 +222,9 @@ test "memcpy-credit: source overwritten unknown establishes nothing E2101" {
     , 2101);
 }
 
-test "memcpy-credit: source memset nonzero after establishment E2101" {
+test "memcpy-credit: source memset nonzero overwrites proven value E2101" {
     try expectTrap(
-        \\@ensures(p >= 0)
+        \\@ensures(p >= 5 && p <= 5)
         \\@f(p: ptr, q: ptr) -> i32:
         \\    store q+0, 5
         \\    memset q, 1, 8
