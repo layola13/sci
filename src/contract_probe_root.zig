@@ -19,4 +19,5 @@ test {
     _ = @import("verifier/contract_otherloop_probe.zig");
     _ = @import("verifier/contract_dominator_probe.zig");
     _ = @import("verifier/contract_constcredit_probe.zig");
+    _ = @import("verifier/contract_memcpy_probe.zig");
 }
