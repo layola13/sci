@@ -1052,17 +1052,33 @@ fn returnOperandTerm(raw_text: []const u8) ?contract_facts.Term {
 /// each return (or fallthrough off the end) and run the registry
 /// scan per path, so a branchy or multi-return callee that
 /// re-establishes its @ensures on every path discharges, while any
-/// path that does not traps. A back edge (loop), try/early_return/
-/// panic, an unresolvable branch target, or more paths than the cap
-/// falls back to the conservative linear scan (taint never clears,
+/// path that does not traps. Loop-invariant body check
+/// (contract-loopinv-20261217, muse 58677): a body with exactly one
+/// back edge is checked by induction with the ensures as the loop
+/// invariant, the invariant point at the back-edge instruction.
+/// Zero-iteration paths from entry to a return without crossing the
+/// back edge discharge as acyclic paths; the establishment segment
+/// from entry to the first reach of the back-edge instruction
+/// discharges the ensures (ret atoms excluded, no return reached);
+/// the preservation segment from the back-edge target back to the
+/// back-edge instruction discharges the ensures with
+/// requires+ensures as entry facts; exit paths from the loop head
+/// to a return without crossing the back edge discharge with
+/// requires+ensures as entry facts and ret bound at the return.
+/// More than one back edge (nested loops), try/early_return/panic,
+/// an unresolvable branch target, or more paths than the cap falls
+/// back to the conservative linear scan (taint never clears,
 /// no credit in a control-flow body): the fallback over-rejects
 /// loudly, never silently accepts. Main mode is unchanged.
 const max_cfg_paths: usize = 64;
 const max_cfg_instructions: usize = 4096;
 
+const CfgPathKind = enum { acyclic, establish, preserve, exit };
+
 const CfgPath = struct {
     indices: []usize,
     return_index: ?usize,
+    kind: CfgPathKind,
 };
 
 fn labelNameOf(raw_text: []const u8) ?[]const u8 {
@@ -1096,6 +1112,15 @@ fn jumpTarget(raw_text: []const u8) ?[]const u8 {
     return name;
 }
 
+fn labelIndexOf(labels: []const ?[]const u8, name: []const u8) ?usize {
+    for (labels, 0..) |label, i| {
+        if (label) |n| if (std.mem.eql(u8, n, name)) return i;
+    }
+    return null;
+}
+
+const CfgWalkMode = enum { acyclic, entry, preserve, exit };
+
 const CfgWalk = struct {
     allocator: std.mem.Allocator,
     instructions: []const inst.Instruction,
@@ -1104,15 +1129,16 @@ const CfgWalk = struct {
     current: *std.ArrayList(usize),
     paths: *std.ArrayList(CfgPath),
     fallback: bool,
+    mode: CfgWalkMode,
+    // Back-edge instruction index in the loop modes; the invariant
+    // point. Null in acyclic mode.
+    back_index: ?usize,
 
     fn labelIndex(self: *CfgWalk, name: []const u8) ?usize {
-        for (self.labels, 0..) |label, i| {
-            if (label) |n| if (std.mem.eql(u8, n, name)) return i;
-        }
-        return null;
+        return labelIndexOf(self.labels, name);
     }
 
-    fn record(self: *CfgWalk, return_index: ?usize) std.mem.Allocator.Error!void {
+    fn record(self: *CfgWalk, kind: CfgPathKind, return_index: ?usize) std.mem.Allocator.Error!void {
         if (self.paths.items.len >= max_cfg_paths) {
             self.fallback = true;
             return;
@@ -1120,17 +1146,53 @@ const CfgWalk = struct {
         try self.paths.append(self.allocator, .{
             .indices = try self.allocator.dupe(usize, self.current.items),
             .return_index = return_index,
+            .kind = kind,
         });
+    }
+
+    // At the back-edge instruction in entry/exit mode: continue only
+    // along the non-back-edge target (a jmp back edge has none).
+    // The single-back-edge pre-scan guarantees the other target of a
+    // branch back edge is forward.
+    fn walkNonBackTargets(self: *CfgWalk, i: usize) std.mem.Allocator.Error!void {
+        const instruction = self.instructions[i];
+        switch (instruction.kind) {
+            .jmp => {},
+            .br, .br_null => {
+                var targets: [2]?[]const u8 = .{ null, null };
+                if (!branchTargets(instruction.raw_text, &targets)) {
+                    self.fallback = true;
+                    return;
+                }
+                for (targets) |maybe_name| {
+                    const target = self.labelIndex(maybe_name.?) orelse {
+                        self.fallback = true;
+                        return;
+                    };
+                    if (target > i) try self.walk(target);
+                    if (self.fallback) return;
+                }
+            },
+            else => self.fallback = true,
+        }
     }
 
     fn walk(self: *CfgWalk, i: usize) std.mem.Allocator.Error!void {
         if (self.fallback) return;
         if (i >= self.instructions.len) {
-            try self.record(null);
+            // Fallthrough off the end: an exit path in exit mode, an
+            // acyclic path otherwise; a preservation segment that
+            // falls through never reaches the back edge, truncated.
+            switch (self.mode) {
+                .acyclic, .entry => try self.record(.acyclic, null),
+                .exit => try self.record(.exit, null),
+                .preserve => {},
+            }
             return;
         }
         if (self.visited[i]) {
-            // Back edge: loop body, conservative linear fallback.
+            // A cycle the single-back-edge induction does not cover:
+            // conservative linear fallback.
             self.fallback = true;
             return;
         }
@@ -1140,9 +1202,30 @@ const CfgWalk = struct {
             _ = self.current.pop();
             self.visited[i] = false;
         }
+        if (self.back_index) |back| {
+            if (i == back) {
+                switch (self.mode) {
+                    .entry => {
+                        try self.record(.establish, null);
+                        if (!self.fallback) try self.walkNonBackTargets(i);
+                    },
+                    .preserve => try self.record(.preserve, null),
+                    .exit => try self.walkNonBackTargets(i),
+                    .acyclic => unreachable,
+                }
+                return;
+            }
+        }
         const instruction = self.instructions[i];
         switch (instruction.kind) {
-            .return_ => try self.record(i),
+            .return_ => switch (self.mode) {
+                .acyclic, .entry => try self.record(.acyclic, i),
+                .exit => try self.record(.exit, i),
+                // A return inside the loop body is covered by the
+                // entry pass (first iteration, same body segment);
+                // the preservation segment truncates here.
+                .preserve => {},
+            },
             .try_, .early_return, .panic, .panic_msg => self.fallback = true,
             .jmp => {
                 const name = jumpTarget(instruction.raw_text) orelse {
@@ -1197,6 +1280,39 @@ fn enumerateCfgPaths(
         for (paths.items) |path| allocator.free(path.indices);
         paths.deinit(allocator);
     }
+    // Pre-scan back edges (branch/jump target at or before the
+    // instruction). Unresolvable targets are not counted here; the
+    // walk falls back if it reaches one. More than one back edge
+    // (nested loops) keeps the conservative linear fallback.
+    var back_count: usize = 0;
+    var back_index: usize = 0;
+    var head_index: usize = 0;
+    for (instructions, 0..) |instruction, i| {
+        var names: [2]?[]const u8 = .{ null, null };
+        var name_count: usize = 0;
+        switch (instruction.kind) {
+            .jmp => {
+                if (jumpTarget(instruction.raw_text)) |name| {
+                    names[0] = name;
+                    name_count = 1;
+                }
+            },
+            .br, .br_null => {
+                if (branchTargets(instruction.raw_text, &names)) name_count = 2;
+            },
+            else => {},
+        }
+        for (names[0..name_count]) |maybe_name| {
+            if (labelIndexOf(labels, maybe_name.?)) |target| {
+                if (target <= i) {
+                    back_count += 1;
+                    back_index = i;
+                    head_index = target;
+                }
+            }
+        }
+    }
+    if (back_count > 1) return null;
     var ctx = CfgWalk{
         .allocator = allocator,
         .instructions = instructions,
@@ -1205,8 +1321,30 @@ fn enumerateCfgPaths(
         .current = &current,
         .paths = &paths,
         .fallback = false,
+        .mode = .acyclic,
+        .back_index = null,
     };
-    try ctx.walk(0);
+    if (back_count == 0) {
+        try ctx.walk(0);
+    } else {
+        // Induction passes: entry (zero-iteration + establishment),
+        // preservation and exit from the loop head.
+        ctx.back_index = back_index;
+        ctx.mode = .entry;
+        try ctx.walk(0);
+        if (!ctx.fallback) {
+            @memset(visited, false);
+            current.clearRetainingCapacity();
+            ctx.mode = .preserve;
+            try ctx.walk(head_index);
+        }
+        if (!ctx.fallback) {
+            @memset(visited, false);
+            current.clearRetainingCapacity();
+            ctx.mode = .exit;
+            try ctx.walk(head_index);
+        }
+    }
     if (ctx.fallback or paths.items.len == 0) {
         for (paths.items) |path| allocator.free(path.indices);
         paths.deinit(allocator);
@@ -1238,8 +1376,32 @@ fn checkContract(
                 for (paths) |path| allocator.free(path.indices);
                 allocator.free(paths);
             }
+            // Loop-invariant segments (contract-loopinv-20261217):
+            // establishment/preservation obligations exclude ret
+            // atoms (no return is reached), and preservation/exit
+            // scans take requires+ensures as entry facts (the
+            // invariant hypothesis at the back-edge instruction).
+            var ensures_no_ret: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer ensures_no_ret.deinit(allocator);
+            for (options.contract_requires) |req| {
+                if (!comparisonMentionsRet(req)) try ensures_no_ret.append(allocator, req);
+            }
+            var invariant_facts: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer invariant_facts.deinit(allocator);
+            try invariant_facts.appendSlice(allocator, options.contract_facts);
+            try invariant_facts.appendSlice(allocator, ensures_no_ret.items);
             var saw_return = false;
             for (paths) |path| {
+                var path_options = options;
+                switch (path.kind) {
+                    .acyclic => {},
+                    .establish => path_options.contract_requires = ensures_no_ret.items,
+                    .preserve => {
+                        path_options.contract_facts = invariant_facts.items;
+                        path_options.contract_requires = ensures_no_ret.items;
+                    },
+                    .exit => path_options.contract_facts = invariant_facts.items,
+                }
                 var bind_ret: ?contract_facts.Term = null;
                 if (path.return_index) |ri| {
                     saw_return = true;
@@ -1248,13 +1410,13 @@ fn checkContract(
                             return contractTrap(error.OutsideSubset, instructions[ri].raw_text, "contract ensures over ret has unbindable return operand");
                         };
                     }
-                } else if (has_ret_req) {
+                } else if (has_ret_req and (path.kind == .acyclic or path.kind == .exit)) {
                     return contractTrap(error.OutsideSubset, raw_text, "contract ensures over ret but a path has no return point");
                 }
                 const path_instructions = try allocator.alloc(inst.Instruction, path.indices.len);
                 defer allocator.free(path_instructions);
                 for (path.indices, 0..) |idx, j| path_instructions[j] = instructions[idx];
-                if (try checkContractOnce(allocator, options, path_instructions, raw_text, bind_ret, mode, true)) |report| {
+                if (try checkContractOnce(allocator, path_options, path_instructions, raw_text, bind_ret, mode, true)) |report| {
                     return report;
                 }
             }

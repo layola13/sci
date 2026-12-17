@@ -269,8 +269,11 @@ test "cfg body: requires preserved across branch passes" {
     );
 }
 
-test "cfg body: loop body re-establish stays conservative E2101" {
-    try expectTrap(
+// Loop bodies moved to the loop-invariant check in
+// contract-loopinv-20261217: this shape now discharges by
+// induction (see contract_loopinv_probe.zig).
+test "cfg body: loop body re-establish passes via loop invariant" {
+    try expectOk(
         \\@ensures(p >= 0)
         \\@bump(p: ptr) -> i32:
         \\    cond = eq 1, 1
@@ -285,7 +288,7 @@ test "cfg body: loop body re-establish stays conservative E2101" {
         \\@main(x: i64) -> i32:
         \\    call @bump(&x)
         \\    return 0
-    , 2101);
+    );
 }
 
 test "cfg body: nested summarized call both arms ret ensures passes" {
