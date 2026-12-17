@@ -24,6 +24,7 @@ const RegStateChange = @import("reg_state_change.zig").RegStateChange;
 const SaxValidationContext = @import("reg_state_change.zig").SaxValidationContext;
 const VerifyBodyResult = @import("reg_state_change.zig").VerifyBodyResult;
 const VerifyOptions = @import("reg_state_change.zig").VerifyOptions;
+const ContractCalleeSummary = @import("reg_state_change.zig").ContractCalleeSummary;
 const VerifyResult = @import("reg_state_change.zig").VerifyResult;
 const VerifyStageReporter = @import("reg_state_change.zig").VerifyStageReporter;
 const classifyInstructions = @import("reg_state_change.zig").classifyInstructions;
@@ -714,6 +715,154 @@ fn isSubjectName(options: VerifyOptions, name: []const u8) bool {
     return false;
 }
 
+/// Callee summary (contract-callee-20261217, muse 58484): attribute
+/// lines before a called function are that callee's summary instead
+/// of the global merge (attribute lines before an uncalled function
+/// keep the entry-contract global merge, contract-attr unchanged).
+/// At a call site, substituted callee requires must discharge from
+/// caller facts before the call (unproven traps E2100; a requires
+/// atom naming an unbound variable traps E2103, never skipped),
+/// subject arguments invalidate exactly as contract-call, then
+/// substituted callee ensures are issued as fresh facts, so an
+/// ensures re-establishing the caller predicate restores it. An
+/// ensures atom that cannot substitute (unknown variable, or `ret`
+/// without a result binding) is skipped, leaving the conservative
+/// invalidation in place. The summary is trusted, not re-verified
+/// against the callee body (modular contract assumption, CB135);
+/// a callee without a summary, and call_indirect, keep the
+/// unconditional invalidation. No attributes = zero change.
+fn callTargetName(raw_text: []const u8) ?[]const u8 {
+    const idx = std.mem.indexOf(u8, raw_text, "call") orelse return null;
+    var i = idx + "call".len;
+    if (i < raw_text.len and raw_text[i] != 32 and raw_text[i] != 9) return null;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    if (i >= raw_text.len or raw_text[i] != 64) return null;
+    return identAt(raw_text, i + 1);
+}
+
+fn findCalleeSummary(options: VerifyOptions, name: []const u8) ?ContractCalleeSummary {
+    for (options.contract_callees) |summary| {
+        if (std.mem.eql(u8, summary.name, name)) return summary;
+    }
+    return null;
+}
+
+/// Primary name an argument segment passes: borrow `&name`, move
+/// `^name`, bare `name`, else the first embedded `&name`.
+fn primaryArgName(seg: []const u8) ?[]const u8 {
+    const t = std.mem.trim(u8, seg, " \t\r");
+    if (t.len == 0) return null;
+    if (t[0] == 38 or t[0] == 94) return identAt(t, 1);
+    if (identAt(t, 0)) |name| {
+        if (name.len == t.len) return name;
+    }
+    var i: usize = 0;
+    while (i < t.len) : (i += 1) {
+        if (t[i] == 38) {
+            if (identAt(t, i + 1)) |name| return name;
+        }
+    }
+    return null;
+}
+
+/// Positional argument segments of a call, top-level comma split.
+const CallSegIter = struct {
+    text: []const u8,
+    pos: usize,
+    end: usize,
+
+    fn init(raw_text: []const u8) ?CallSegIter {
+        const open = std.mem.indexOfScalar(u8, raw_text, '(') orelse return null;
+        const close = std.mem.lastIndexOfScalar(u8, raw_text, ')') orelse return null;
+        if (close <= open) return null;
+        return .{ .text = raw_text, .pos = open + 1, .end = close };
+    }
+
+    fn next(self: *CallSegIter) ?[]const u8 {
+        if (self.pos >= self.end) return null;
+        const seg_start = self.pos;
+        var depth: usize = 0;
+        var i = self.pos;
+        while (i < self.end) : (i += 1) {
+            const c = self.text[i];
+            if (c == '(') depth += 1;
+            if (c == ')' and depth > 0) depth -= 1;
+            if (c == ',' and depth == 0) break;
+        }
+        self.pos = if (i < self.end) i + 1 else self.end;
+        return self.text[seg_start..i];
+    }
+};
+
+/// Substitute a summary term: parameter names map to the positional
+/// argument root name, `ret` maps to the result-binding name.
+/// Null when the term names anything else (unbound).
+fn substituteSummaryTerm(
+    term: contract_facts.Term,
+    summary: ContractCalleeSummary,
+    arg_roots: []const ?[]const u8,
+    result_name: ?[]const u8,
+) ?contract_facts.Term {
+    const name = term.var_name orelse return term;
+    if (std.mem.eql(u8, name, "ret")) {
+        const bound = result_name orelse return null;
+        return .{ .var_name = bound };
+    }
+    for (summary.params, 0..) |param, i| {
+        if (std.mem.eql(u8, param, name)) {
+            if (i >= arg_roots.len) return null;
+            const root = arg_roots[i] orelse return null;
+            return .{ .var_name = root };
+        }
+    }
+    return null;
+}
+
+fn substituteSummaryCmp(
+    cmp: contract_facts.Comparison,
+    summary: ContractCalleeSummary,
+    arg_roots: []const ?[]const u8,
+    result_name: ?[]const u8,
+) ?contract_facts.Comparison {
+    const lhs = substituteSummaryTerm(cmp.lhs, summary, arg_roots, result_name) orelse return null;
+    const rhs = substituteSummaryTerm(cmp.rhs, summary, arg_roots, result_name) orelse return null;
+    return .{ .lhs = lhs, .op = cmp.op, .rhs = rhs };
+}
+
+/// Function header `@name(p1: ty, p2) -> ty:` name and parameter
+/// names (slices into raw_text). Null for non-header lines.
+const FuncHeader = struct {
+    name: []const u8,
+    params: []const []const u8,
+};
+
+fn parseFuncHeader(
+    allocator: std.mem.Allocator,
+    raw_text: []const u8,
+) !?FuncHeader {
+    const t = std.mem.trim(u8, raw_text, " \t\r");
+    if (t.len == 0 or t[0] != 64) return null;
+    const name = identAt(t, 1) orelse return null;
+    var i = 1 + name.len;
+    while (i < t.len and (t[i] == 32 or t[i] == 9)) i += 1;
+    if (i >= t.len or t[i] != '(') return null;
+    const close = std.mem.indexOfScalarPos(u8, t, i, ')') orelse return null;
+    var params: std.ArrayList([]const u8) = .empty;
+    errdefer params.deinit(allocator);
+    const inside = std.mem.trim(u8, t[i + 1 .. close], " \t\r");
+    if (inside.len != 0) {
+        var it = std.mem.splitScalar(u8, inside, ',');
+        while (it.next()) |segment| {
+            const param = identAt(segment, 0) orelse {
+                params.deinit(allocator);
+                return null;
+            };
+            try params.append(allocator, param);
+        }
+    }
+    return .{ .name = name, .params = try params.toOwnedSlice(allocator) };
+}
+
 /// Contract registry check on the checker main path (muse 56348).
 /// Returns a trap report when facts cannot be issued, are contradictory,
 /// or a requires entry does not discharge; null when the contract holds
@@ -766,7 +915,7 @@ fn checkContract(
     instructions: []const inst.Instruction,
     raw_text: []const u8,
 ) !?trap.TrapReport {
-    if (options.contract_facts.len == 0 and options.contract_requires.len == 0) return null;
+    if (options.contract_facts.len == 0 and options.contract_requires.len == 0 and options.contract_callees.len == 0) return null;
     var has_ret_req = false;
     for (options.contract_requires) |req| {
         if (comparisonMentionsRet(req)) has_ret_req = true;
@@ -823,6 +972,42 @@ fn checkContractOnce(
             }
         }
         if (instruction.kind == .call or instruction.kind == .call_indirect) {
+            const summary: ?ContractCalleeSummary = if (instruction.kind == .call)
+                if (callTargetName(instruction.raw_text)) |target|
+                    findCalleeSummary(options, target)
+                else
+                    null
+            else
+                null;
+            var arg_roots: std.ArrayList(?[]const u8) = .empty;
+            defer arg_roots.deinit(allocator);
+            if (summary != null) {
+                if (CallSegIter.init(instruction.raw_text)) |seg0| {
+                    var segs = seg0;
+                    while (segs.next()) |seg| {
+                        const root: ?[]const u8 = if (primaryArgName(seg)) |arg_name|
+                            resolveAliasRoot(aliases.items, arg_name)
+                        else
+                            null;
+                        try arg_roots.append(allocator, root);
+                    }
+                }
+            }
+            if (summary) |sum| {
+                const result_name = assignedSubjectName(instruction.raw_text);
+                for (sum.requires) |req| {
+                    const substituted = substituteSummaryCmp(req, sum, arg_roots.items, result_name) orelse {
+                        return contractTrap(error.OutsideSubset, instruction.raw_text, "contract callee requires mentions unbound name");
+                    };
+                    registry.require(substituted) catch |err| {
+                        const mapped = if (err == error.PostconditionUnproven)
+                            error.PreconditionUnproven
+                        else
+                            err;
+                        return contractTrap(mapped, instruction.raw_text, "contract callee requires not discharged");
+                    };
+                }
+            }
             if (CallArgIter.init(instruction.raw_text)) |iter0| {
                 var iter = iter0;
                 while (iter.next()) |arg_name| {
@@ -832,6 +1017,18 @@ fn checkContractOnce(
                             return contractTrap(err, raw_text, "contract subject invalidation failed");
                         };
                     }
+                }
+            }
+            if (summary) |sum| {
+                const result_name = assignedSubjectName(instruction.raw_text);
+                for (sum.ensures) |ens| {
+                    const substituted = substituteSummaryCmp(ens, sum, arg_roots.items, result_name) orelse continue;
+                    _ = registry.issue(stamp, substituted, "contract-callee") catch |err| {
+                        return contractTrap(err, instruction.raw_text, "contract callee ensures rejected at issuance");
+                    };
+                }
+                if (registry.isContradictory()) {
+                    return contractTrap(error.PreconditionUnproven, instruction.raw_text, "contract callee ensures contradict contract facts");
                 }
             }
         }
@@ -983,24 +1180,88 @@ pub fn verifyWithOptions(
             defer filtered.deinit(allocator);
             try facts.appendSlice(allocator, options.contract_facts);
             try reqs.appendSlice(allocator, options.contract_requires);
+            // Callee summaries (contract-callee-20261217): attribute
+            // lines pending before a function header bind to that
+            // function when it is called somewhere in the stream;
+            // otherwise they keep the entry-contract global merge.
+            var called: std.ArrayList([]const u8) = .empty;
+            defer called.deinit(allocator);
             for (instructions) |instruction| {
-                if (!isAttrLine(instruction.raw_text)) {
-                    try filtered.append(allocator, instruction);
-                    continue;
-                }
-                const parsed = parseAttrLine(allocator, instruction.raw_text) catch |err| {
-                    return .{ .trap = contractTrap(err, instruction.raw_text, "contract attribute rejected") };
-                };
-                defer allocator.free(parsed.comparisons);
-                if (parsed.is_ensures) {
-                    try reqs.appendSlice(allocator, parsed.comparisons);
-                } else {
-                    try facts.appendSlice(allocator, parsed.comparisons);
+                if (instruction.kind != .call) continue;
+                if (callTargetName(instruction.raw_text)) |target| {
+                    var seen = false;
+                    for (called.items) |name| {
+                        if (std.mem.eql(u8, name, target)) seen = true;
+                    }
+                    if (!seen) try called.append(allocator, target);
                 }
             }
+            var summaries: std.ArrayList(ContractCalleeSummary) = .empty;
+            defer {
+                for (summaries.items) |summary| {
+                    allocator.free(summary.params);
+                    allocator.free(summary.requires);
+                    allocator.free(summary.ensures);
+                }
+                summaries.deinit(allocator);
+            }
+            var pending_requires: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer pending_requires.deinit(allocator);
+            var pending_ensures: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer pending_ensures.deinit(allocator);
+            for (instructions) |instruction| {
+                if (isAttrLine(instruction.raw_text)) {
+                    const parsed = parseAttrLine(allocator, instruction.raw_text) catch |err| {
+                        return .{ .trap = contractTrap(err, instruction.raw_text, "contract attribute rejected") };
+                    };
+                    defer allocator.free(parsed.comparisons);
+                    if (parsed.is_ensures) {
+                        try pending_ensures.appendSlice(allocator, parsed.comparisons);
+                    } else {
+                        try pending_requires.appendSlice(allocator, parsed.comparisons);
+                    }
+                    continue;
+                }
+                if (pending_requires.items.len != 0 or pending_ensures.items.len != 0) {
+                    var bound = false;
+                    if (instruction.kind == .func_decl) {
+                        if (try parseFuncHeader(allocator, instruction.raw_text)) |header| {
+                            var is_called = false;
+                            for (called.items) |name| {
+                                if (std.mem.eql(u8, name, header.name)) is_called = true;
+                            }
+                            if (is_called) {
+                                try summaries.append(allocator, .{
+                                    .name = header.name,
+                                    .params = header.params,
+                                    .requires = try pending_requires.toOwnedSlice(allocator),
+                                    .ensures = try pending_ensures.toOwnedSlice(allocator),
+                                });
+                                bound = true;
+                            } else {
+                                allocator.free(header.params);
+                            }
+                        }
+                    }
+                    if (!bound) {
+                        try facts.appendSlice(allocator, pending_requires.items);
+                        try reqs.appendSlice(allocator, pending_ensures.items);
+                        pending_requires.clearRetainingCapacity();
+                        pending_ensures.clearRetainingCapacity();
+                    }
+                }
+                try filtered.append(allocator, instruction);
+            }
+            try facts.appendSlice(allocator, pending_requires.items);
+            try reqs.appendSlice(allocator, pending_ensures.items);
+            var callees: std.ArrayList(ContractCalleeSummary) = .empty;
+            defer callees.deinit(allocator);
+            try callees.appendSlice(allocator, options.contract_callees);
+            try callees.appendSlice(allocator, summaries.items);
             var merged = options;
             merged.contract_facts = facts.items;
             merged.contract_requires = reqs.items;
+            merged.contract_callees = callees.items;
             return verifyWithOptions(allocator, filtered.items, const_decls, merged);
         }
     }

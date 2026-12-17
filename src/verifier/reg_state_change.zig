@@ -81,6 +81,19 @@ pub const ParallelFunctionChunk = struct {
     sig_index: usize,
 };
 
+/// Callee contract summary (contract-callee-20261217): the
+/// @requires/@ensures attribute lines before a called function,
+/// associated with that function and its parameter names. At a call
+/// site the substituted requires must discharge from caller facts
+/// and the substituted ensures are issued after subject-argument
+/// invalidation. Empty = no summary consulted.
+pub const ContractCalleeSummary = struct {
+    name: []const u8,
+    params: []const []const u8 = &.{},
+    requires: []const contract_facts.Comparison = &.{},
+    ensures: []const contract_facts.Comparison = &.{},
+};
+
 pub const VerifyOptions = struct {
     jobs: ?usize = null,
     package_grants: []const pkg_manifest.RequireEntry = &.{},
@@ -101,6 +114,7 @@ pub const VerifyOptions = struct {
     contract_width: contract_facts.Width = .i64,
     contract_facts: []const contract_facts.Comparison = &.{},
     contract_requires: []const contract_facts.Comparison = &.{},
+    contract_callees: []const ContractCalleeSummary = &.{},
 };
 
 pub const VerifyStageReporter = struct {
