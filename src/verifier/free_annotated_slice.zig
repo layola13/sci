@@ -637,6 +637,83 @@ fn isWriteThroughKind(kind: inst.InstKind) bool {
     };
 }
 
+/// Call-argument write-through (contract-call-20261217): passing a
+/// contract subject, or its borrow alias, as a call argument lets the
+/// callee mutate through the parameter, so the caller entry fact must
+/// invalidate exactly like a direct write. Argument forms that name a
+/// register whose storage may be written through: borrow `&name`
+/// (optional offset), move `^name`, and a bare `name` (pointer copy;
+/// a scalar copy over-invalidates, registered conservative). Any
+/// other argument segment is scanned for embedded `&name` borrows.
+/// Constants and value expressions naming no borrow do not
+/// invalidate; arguments naming another register keep the fact live.
+const CallArgIter = struct {
+    text: []const u8,
+    pos: usize,
+    end: usize,
+    scan: ?usize = null,
+    scan_end: usize = 0,
+
+    fn init(raw_text: []const u8) ?CallArgIter {
+        const open = std.mem.indexOfScalar(u8, raw_text, '(') orelse return null;
+        const close = std.mem.lastIndexOfScalar(u8, raw_text, ')') orelse return null;
+        if (close <= open) return null;
+        return .{ .text = raw_text, .pos = open + 1, .end = close };
+    }
+
+    fn next(self: *CallArgIter) ?[]const u8 {
+        if (self.scan) |start| {
+            var i = start;
+            while (i < self.scan_end) : (i += 1) {
+                if (self.text[i] == 38) {
+                    if (identAt(self.text, i + 1)) |name| {
+                        self.scan = i + 1 + name.len;
+                        return name;
+                    }
+                }
+            }
+            self.scan = null;
+        }
+        while (self.pos < self.end) {
+            const seg_start = self.pos;
+            var depth: usize = 0;
+            var i = self.pos;
+            while (i < self.end) : (i += 1) {
+                const c = self.text[i];
+                if (c == '(') depth += 1;
+                if (c == ')' and depth > 0) depth -= 1;
+                if (c == ',' and depth == 0) break;
+            }
+            self.pos = if (i < self.end) i + 1 else self.end;
+            const seg = std.mem.trim(u8, self.text[seg_start..i], " \t\r");
+            if (seg.len == 0) continue;
+            if (seg[0] == 38 or seg[0] == 94) {
+                if (identAt(seg, 1)) |name| return name;
+                continue;
+            }
+            if (identAt(seg, 0)) |name| {
+                if (name.len == seg.len) return name;
+            }
+            self.scan = seg_start;
+            self.scan_end = i;
+            return self.next();
+        }
+        return null;
+    }
+};
+
+fn isSubjectName(options: VerifyOptions, name: []const u8) bool {
+    for (options.contract_facts) |fact| {
+        if (fact.lhs.var_name) |n| {
+            if (std.mem.eql(u8, n, name)) return true;
+        }
+        if (fact.rhs.var_name) |n| {
+            if (std.mem.eql(u8, n, name)) return true;
+        }
+    }
+    return false;
+}
+
 /// Contract registry check on the checker main path (muse 56348).
 /// Returns a trap report when facts cannot be issued, are contradictory,
 /// or a requires entry does not discharge; null when the contract holds
@@ -739,19 +816,23 @@ fn checkContractOnce(
                 resolveAliasRoot(aliases.items, raw_name)
             else
                 raw_name;
-            var is_subject = false;
-            for (options.contract_facts) |fact| {
-                if (fact.lhs.var_name) |n| {
-                    if (std.mem.eql(u8, n, name)) is_subject = true;
-                }
-                if (fact.rhs.var_name) |n| {
-                    if (std.mem.eql(u8, n, name)) is_subject = true;
-                }
-            }
-            if (is_subject) {
+            if (isSubjectName(options, name)) {
                 registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
                     return contractTrap(err, raw_text, "contract subject invalidation failed");
                 };
+            }
+        }
+        if (instruction.kind == .call or instruction.kind == .call_indirect) {
+            if (CallArgIter.init(instruction.raw_text)) |iter0| {
+                var iter = iter0;
+                while (iter.next()) |arg_name| {
+                    const name = resolveAliasRoot(aliases.items, arg_name);
+                    if (isSubjectName(options, name)) {
+                        registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
+                            return contractTrap(err, raw_text, "contract subject invalidation failed");
+                        };
+                    }
+                }
             }
         }
         if (borrowAliasBind(instruction)) |bind| {
