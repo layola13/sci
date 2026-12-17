@@ -7,4 +7,5 @@ test {
     _ = @import("verifier/contract_attr_probe.zig");
     _ = @import("verifier/contract_ret_probe.zig");
     _ = @import("verifier/body_retpanic_probe.zig");
+    _ = @import("verifier/contract_alias_probe.zig");
 }
