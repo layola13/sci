@@ -1070,8 +1070,24 @@ fn returnOperandTerm(raw_text: []const u8) ?contract_facts.Term {
 /// back to the conservative linear scan (taint never clears,
 /// no credit in a control-flow body): the fallback over-rejects
 /// loudly, never silently accepts. Main mode is unchanged.
+/// Nested-loop multi-back-edge invariant check
+/// (contract-nestloop-20261217, muse 58742): up to four back edges
+/// are checked by induction with the ensures as the invariant at
+/// every back-edge instruction. The entry pass records an
+/// establishment segment each time it reaches a back edge and
+/// zero-iteration acyclic paths at returns; a head pass from each
+/// distinct back-edge target records a preservation segment each
+/// time it reaches a back edge and exit paths at returns, with
+/// requires+ensures as entry facts. Crossing a back-edge
+/// instruction continues only along its non-back-edge forward
+/// target, so a recorded segment may traverse an inner loop's
+/// back edge on its way to an outer one; every segment obligation
+/// is the ensures itself, and the head passes cover re-entry
+/// after any number of inner iterations. More than four back
+/// edges keeps the conservative linear fallback.
 const max_cfg_paths: usize = 64;
 const max_cfg_instructions: usize = 4096;
+const max_back_edges: usize = 4;
 
 const CfgPathKind = enum { acyclic, establish, preserve, exit };
 
@@ -1119,7 +1135,7 @@ fn labelIndexOf(labels: []const ?[]const u8, name: []const u8) ?usize {
     return null;
 }
 
-const CfgWalkMode = enum { acyclic, entry, preserve, exit };
+const CfgWalkMode = enum { acyclic, entry, head };
 
 const CfgWalk = struct {
     allocator: std.mem.Allocator,
@@ -1130,9 +1146,16 @@ const CfgWalk = struct {
     paths: *std.ArrayList(CfgPath),
     fallback: bool,
     mode: CfgWalkMode,
-    // Back-edge instruction index in the loop modes; the invariant
-    // point. Null in acyclic mode.
-    back_index: ?usize,
+    // Back-edge instruction indices in the loop modes; the
+    // invariant points. Empty in acyclic mode.
+    back_edges: []const usize,
+
+    fn isBackEdge(self: *CfgWalk, i: usize) bool {
+        for (self.back_edges) |back| {
+            if (back == i) return true;
+        }
+        return false;
+    }
 
     fn labelIndex(self: *CfgWalk, name: []const u8) ?usize {
         return labelIndexOf(self.labels, name);
@@ -1150,10 +1173,10 @@ const CfgWalk = struct {
         });
     }
 
-    // At the back-edge instruction in entry/exit mode: continue only
-    // along the non-back-edge target (a jmp back edge has none).
-    // The single-back-edge pre-scan guarantees the other target of a
-    // branch back edge is forward.
+    // At a back-edge instruction: continue only along forward
+    // targets (a jmp back edge has none; a branch back edge's other
+    // target may itself be a back-edge target, in which case the
+    // path ends here and the head passes cover re-entry).
     fn walkNonBackTargets(self: *CfgWalk, i: usize) std.mem.Allocator.Error!void {
         const instruction = self.instructions[i];
         switch (instruction.kind) {
@@ -1180,18 +1203,16 @@ const CfgWalk = struct {
     fn walk(self: *CfgWalk, i: usize) std.mem.Allocator.Error!void {
         if (self.fallback) return;
         if (i >= self.instructions.len) {
-            // Fallthrough off the end: an exit path in exit mode, an
-            // acyclic path otherwise; a preservation segment that
-            // falls through never reaches the back edge, truncated.
+            // Fallthrough off the end: an exit path in head mode, an
+            // acyclic path otherwise.
             switch (self.mode) {
                 .acyclic, .entry => try self.record(.acyclic, null),
-                .exit => try self.record(.exit, null),
-                .preserve => {},
+                .head => try self.record(.exit, null),
             }
             return;
         }
         if (self.visited[i]) {
-            // A cycle the single-back-edge induction does not cover:
+            // A cycle the back-edge induction does not cover:
             // conservative linear fallback.
             self.fallback = true;
             return;
@@ -1202,29 +1223,20 @@ const CfgWalk = struct {
             _ = self.current.pop();
             self.visited[i] = false;
         }
-        if (self.back_index) |back| {
-            if (i == back) {
-                switch (self.mode) {
-                    .entry => {
-                        try self.record(.establish, null);
-                        if (!self.fallback) try self.walkNonBackTargets(i);
-                    },
-                    .preserve => try self.record(.preserve, null),
-                    .exit => try self.walkNonBackTargets(i),
-                    .acyclic => unreachable,
-                }
-                return;
+        if (self.isBackEdge(i)) {
+            switch (self.mode) {
+                .entry => try self.record(.establish, null),
+                .head => try self.record(.preserve, null),
+                .acyclic => unreachable,
             }
+            if (!self.fallback) try self.walkNonBackTargets(i);
+            return;
         }
         const instruction = self.instructions[i];
         switch (instruction.kind) {
             .return_ => switch (self.mode) {
                 .acyclic, .entry => try self.record(.acyclic, i),
-                .exit => try self.record(.exit, i),
-                // A return inside the loop body is covered by the
-                // entry pass (first iteration, same body segment);
-                // the preservation segment truncates here.
-                .preserve => {},
+                .head => try self.record(.exit, i),
             },
             .try_, .early_return, .panic, .panic_msg => self.fallback = true,
             .jmp => {
@@ -1282,11 +1294,13 @@ fn enumerateCfgPaths(
     }
     // Pre-scan back edges (branch/jump target at or before the
     // instruction). Unresolvable targets are not counted here; the
-    // walk falls back if it reaches one. More than one back edge
-    // (nested loops) keeps the conservative linear fallback.
+    // walk falls back if it reaches one. More than max_back_edges
+    // back-edge instructions keeps the conservative linear
+    // fallback. Heads are the distinct back-edge targets.
+    var back_edges: [max_back_edges + 1]usize = undefined;
     var back_count: usize = 0;
-    var back_index: usize = 0;
-    var head_index: usize = 0;
+    var heads: [2 * (max_back_edges + 1)]usize = undefined;
+    var head_count: usize = 0;
     for (instructions, 0..) |instruction, i| {
         var names: [2]?[]const u8 = .{ null, null };
         var name_count: usize = 0;
@@ -1302,17 +1316,28 @@ fn enumerateCfgPaths(
             },
             else => {},
         }
+        var is_back = false;
         for (names[0..name_count]) |maybe_name| {
             if (labelIndexOf(labels, maybe_name.?)) |target| {
                 if (target <= i) {
-                    back_count += 1;
-                    back_index = i;
-                    head_index = target;
+                    is_back = true;
+                    var seen_head = false;
+                    for (heads[0..head_count]) |head| {
+                        if (head == target) seen_head = true;
+                    }
+                    if (!seen_head and head_count < heads.len) {
+                        heads[head_count] = target;
+                        head_count += 1;
+                    }
                 }
             }
         }
+        if (is_back) {
+            if (back_count < back_edges.len) back_edges[back_count] = i;
+            back_count += 1;
+        }
     }
-    if (back_count > 1) return null;
+    if (back_count > max_back_edges) return null;
     var ctx = CfgWalk{
         .allocator = allocator,
         .instructions = instructions,
@@ -1322,27 +1347,23 @@ fn enumerateCfgPaths(
         .paths = &paths,
         .fallback = false,
         .mode = .acyclic,
-        .back_index = null,
+        .back_edges = &.{},
     };
     if (back_count == 0) {
         try ctx.walk(0);
     } else {
         // Induction passes: entry (zero-iteration + establishment),
-        // preservation and exit from the loop head.
-        ctx.back_index = back_index;
+        // then a head pass (preservation + exit) from each distinct
+        // back-edge target.
+        ctx.back_edges = back_edges[0..back_count];
         ctx.mode = .entry;
         try ctx.walk(0);
-        if (!ctx.fallback) {
+        for (heads[0..head_count]) |head| {
+            if (ctx.fallback) break;
             @memset(visited, false);
             current.clearRetainingCapacity();
-            ctx.mode = .preserve;
-            try ctx.walk(head_index);
-        }
-        if (!ctx.fallback) {
-            @memset(visited, false);
-            current.clearRetainingCapacity();
-            ctx.mode = .exit;
-            try ctx.walk(head_index);
+            ctx.mode = .head;
+            try ctx.walk(head);
         }
     }
     if (ctx.fallback or paths.items.len == 0) {

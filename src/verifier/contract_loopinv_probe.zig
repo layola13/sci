@@ -219,8 +219,10 @@ test "loop inv: requires preserved zero iteration passes" {
     );
 }
 
-test "loop inv: nested loop stays conservative E2101" {
-    try expectTrap(
+// Expectation updated by contract-nestloop-20261217: nested
+// loops are now checked by multi-back-edge induction.
+test "loop inv: nested loop passes via multi-back-edge induction" {
+    try expectOk(
         \\@ensures(p >= 0)
         \\@bump(p: ptr) -> i32:
         \\    store p+0, 1
@@ -240,7 +242,7 @@ test "loop inv: nested loop stays conservative E2101" {
         \\@main(x: i64) -> i32:
         \\    call @bump(&x)
         \\    return 0
-    , 2101);
+    );
 }
 
 test "loop inv: mixed ret and subject ensures passes" {
