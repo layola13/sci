@@ -11,7 +11,8 @@
 // (every entry path to the enclosed head passes the enclosing
 // head). No dominator basis, no assumption and no obligation:
 // a bypass jump into the inner loop neither assumes nor owes the
-// outer atoms, and an unreachable inner head likewise. Interval
+// outer atoms, and a sibling loop jumping into the inner
+// loop likewise. Interval
 // containment is still required: overlapping intervals where the
 // outer head dominates the inner head but does not contain its
 // interval get no assumption (registered precision limit). True
@@ -191,10 +192,11 @@ test "dominator: jump into inner body past head exit needing outer atom traps E2
     , 2101);
 }
 
-test "dominator: unreachable inner head owes no outer atom passes" {
+test "dominator: sibling jump into inner owes no outer atom passes" {
     try expectOk(
         \\@ensures(p >= 0)
         \\@ensures(ret >= 0)
+        \\@invariant(L_SIB, t >= 0)
         \\@invariant(L_IN, t >= 0)
         \\@invariant(L_OUT, s >= 0)
         \\@bump(p: ptr) -> i64:
@@ -202,21 +204,30 @@ test "dominator: unreachable inner head owes no outer atom passes" {
         \\    s = 5
         \\    t = 7
         \\    cond = eq 1, 1
+        \\    br cond -> L_SIB, L_OUT
+        \\L_SIB:
+        \\    br cond -> L_SIB2, L_IN
+        \\L_SIB2:
+        \\    jmp L_SIB
         \\L_OUT:
         \\    br cond -> L_OUT2, L_DONE
-        \\    jmp L_OUT2
         \\L_IN:
-        \\    br cond -> L_IN2, L_OUT2
+        \\    br cond -> L_IN2, L_EXIT
         \\L_IN2:
         \\    !t
         \\    t = 6
         \\    !s
         \\    s = -1
-        \\    br cond -> L_IN, L_OUT2
+        \\    br cond -> L_IN, L_EXIT
         \\L_OUT2:
         \\    !s
         \\    s = 8
         \\    jmp L_OUT
+        \\L_EXIT:
+        \\    !cond
+        \\    !s
+        \\    !p
+        \\    return t
         \\L_DONE:
         \\    !cond
         \\    !t

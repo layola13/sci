@@ -1560,6 +1560,165 @@ fn headEncloses(intervals: []const LoopHeadInterval, outer_label: []const u8, in
     return o.head_index < n.head_index and n.last_back_index < o.last_back_index;
 }
 
+/// Successors of one instruction in the body CFG
+/// (contract-dominator-20261217): jump/branch targets, fallthrough
+/// otherwise, none for return/try/early_return/panic. Null when a
+/// jump or branch target does not resolve to a label in the slice:
+/// an unknown edge could enter any loop head from outside, so no
+/// dominator basis exists.
+fn cfgSuccessors(
+    instructions: []const inst.Instruction,
+    labels: []const ?[]const u8,
+    i: usize,
+    out: *[2]usize,
+) ?usize {
+    const instruction = instructions[i];
+    switch (instruction.kind) {
+        .jmp => {
+            const name = jumpTarget(instruction.raw_text) orelse return null;
+            out[0] = labelIndexOf(labels, name) orelse return null;
+            return 1;
+        },
+        .br, .br_null => {
+            var names: [2]?[]const u8 = .{ null, null };
+            if (!branchTargets(instruction.raw_text, &names)) return null;
+            for (names, 0..) |maybe_name, j| {
+                out[j] = labelIndexOf(labels, maybe_name.?) orelse return null;
+            }
+            return 2;
+        },
+        .return_, .try_, .early_return, .panic, .panic_msg => return 0,
+        else => {
+            if (i + 1 >= instructions.len) return 0;
+            out[0] = i + 1;
+            return 1;
+        },
+    }
+}
+
+/// Immediate dominators of the body CFG from the slice entry
+/// (instruction 0), Cooper-Harvey-Kennedy iterative algorithm
+/// (contract-dominator-20261217). idom[0] = 0; unreachable
+/// instructions keep idom -1. Null when any jump/branch target is
+/// unresolvable: dominance is then not established for any pair,
+/// so no enclosing assumption or obligation is given. Caller
+/// frees.
+fn bodyDominators(
+    allocator: std.mem.Allocator,
+    instructions: []const inst.Instruction,
+) std.mem.Allocator.Error!?[]i64 {
+    const n = instructions.len;
+    if (n == 0) return null;
+    const labels = try allocator.alloc(?[]const u8, n);
+    defer allocator.free(labels);
+    for (instructions, 0..) |instruction, i| {
+        labels[i] = if (instruction.kind == .label) labelNameOf(instruction.raw_text) else null;
+    }
+    var preds = try allocator.alloc(std.ArrayList(usize), n);
+    for (preds) |*pred| pred.* = .empty;
+    defer {
+        for (preds) |*pred| pred.deinit(allocator);
+        allocator.free(preds);
+    }
+    for (0..n) |i| {
+        var succ: [2]usize = undefined;
+        const count = cfgSuccessors(instructions, labels, i, &succ) orelse return null;
+        for (succ[0..count]) |target| {
+            try preds[target].append(allocator, i);
+        }
+    }
+    // Iterative DFS postorder from the entry.
+    const visited = try allocator.alloc(bool, n);
+    defer allocator.free(visited);
+    @memset(visited, false);
+    const po_index = try allocator.alloc(i64, n);
+    defer allocator.free(po_index);
+    @memset(po_index, -1);
+    var postorder: std.ArrayList(usize) = .empty;
+    defer postorder.deinit(allocator);
+    const Frame = struct { node: usize, succ: [2]usize, count: usize, next: usize };
+    var stack: std.ArrayList(Frame) = .empty;
+    defer stack.deinit(allocator);
+    visited[0] = true;
+    {
+        var succ: [2]usize = undefined;
+        const count = cfgSuccessors(instructions, labels, 0, &succ).?;
+        try stack.append(allocator, .{ .node = 0, .succ = succ, .count = count, .next = 0 });
+    }
+    while (stack.items.len > 0) {
+        const frame = &stack.items[stack.items.len - 1];
+        if (frame.next < frame.count) {
+            const target = frame.succ[frame.next];
+            frame.next += 1;
+            if (!visited[target]) {
+                visited[target] = true;
+                var succ: [2]usize = undefined;
+                const count = cfgSuccessors(instructions, labels, target, &succ).?;
+                try stack.append(allocator, .{ .node = target, .succ = succ, .count = count, .next = 0 });
+            }
+        } else {
+            po_index[frame.node] = @intCast(postorder.items.len);
+            try postorder.append(allocator, frame.node);
+            _ = stack.pop();
+        }
+    }
+    const idom = try allocator.alloc(i64, n);
+    errdefer allocator.free(idom);
+    @memset(idom, -1);
+    idom[0] = 0;
+    var changed = true;
+    while (changed) {
+        changed = false;
+        // Reverse postorder, entry last in postorder.
+        var rpo_i = postorder.items.len;
+        while (rpo_i > 0) {
+            rpo_i -= 1;
+            const node = postorder.items[rpo_i];
+            if (node == 0) continue;
+            var new_idom: i64 = -1;
+            for (preds[node].items) |pred| {
+                if (idom[pred] == -1) continue;
+                if (new_idom == -1) {
+                    new_idom = @intCast(pred);
+                } else {
+                    new_idom = intersectDominators(@intCast(pred), new_idom, po_index, idom);
+                }
+            }
+            if (new_idom != -1 and idom[node] != new_idom) {
+                idom[node] = new_idom;
+                changed = true;
+            }
+        }
+    }
+    return idom;
+}
+
+fn intersectDominators(a_in: i64, b_in: i64, po_index: []const i64, idom: []const i64) i64 {
+    var a = a_in;
+    var b = b_in;
+    while (a != b) {
+        while (po_index[@intCast(a)] < po_index[@intCast(b)]) a = idom[@intCast(a)];
+        while (po_index[@intCast(b)] < po_index[@intCast(a)]) b = idom[@intCast(b)];
+    }
+    return a;
+}
+
+/// Does the outer head dominate the inner head in the body CFG
+/// (contract-dominator-20261217)? An unreachable inner head has no
+/// dominator basis and is dominated by nothing but itself.
+fn dominatesHead(idom: []const i64, outer: usize, inner: usize) bool {
+    if (outer == inner) return true;
+    if (idom[inner] == -1) return false;
+    var cur = inner;
+    var steps: usize = 0;
+    while (steps <= idom.len) : (steps += 1) {
+        cur = @intCast(idom[cur]);
+        if (cur == outer) return true;
+        if (cur == 0) return outer == 0;
+    }
+    return false;
+}
+
 fn appendLoopAtomsOnce(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(contract_facts.Comparison),
@@ -1575,20 +1734,33 @@ fn appendLoopAtomsOnce(
 }
 
 /// Append the per-loop invariant atoms bound to one loop head
-/// label plus the atoms bound to every head whose interval
-/// strictly contains it (contract-otherloop-20261217), each label
-/// once per segment list.
+/// label plus the atoms bound to every enclosing head
+/// (contract-otherloop-20261217), each label once per segment
+/// list. Enclosing determination (contract-dominator-20261217):
+/// the enclosing head's interval strictly contains the enclosed
+/// head's interval AND the enclosing head dominates the enclosed
+/// head in the body CFG. Interval containment alone gave the
+/// enclosing assumption to a loop entered by a jump from outside
+/// its enclosing interval; without a dominator basis the atoms
+/// are neither assumed nor owed.
 fn appendLoopAtomsWithEnclosing(
     allocator: std.mem.Allocator,
     list: *std.ArrayList(contract_facts.Comparison),
     options: VerifyOptions,
     intervals: []const LoopHeadInterval,
+    dominators: ?[]const i64,
     label: []const u8,
     seen: *std.ArrayList([]const u8),
 ) std.mem.Allocator.Error!void {
     try appendLoopAtomsOnce(allocator, list, options, label, seen);
+    const idom = dominators orelse return;
+    var inner_head: ?usize = null;
     for (intervals) |interval| {
-        if (headEncloses(intervals, interval.label, label)) {
+        if (std.mem.eql(u8, interval.label, label)) inner_head = interval.head_index;
+    }
+    const inner = inner_head orelse return;
+    for (intervals) |interval| {
+        if (headEncloses(intervals, interval.label, label) and dominatesHead(idom, interval.head_index, inner)) {
             try appendLoopAtomsOnce(allocator, list, options, interval.label, seen);
         }
     }
@@ -1655,8 +1827,22 @@ fn checkContract(
             // iterations. Sibling loops' atoms are neither owed
             // nor assumed (conservative: no assumption without a
             // covering establishment/preservation segment).
+            // Enclosing determination also requires the enclosing
+            // head to dominate the enclosed head in the body CFG
+            // (contract-dominator-20261217): a loop entered by a
+            // jump from outside its enclosing interval neither
+            // assumes nor owes the enclosing atoms.
             const head_intervals = try loopHeadIntervals(allocator, instructions);
             defer allocator.free(head_intervals);
+            // Dominator determination for enclosing heads
+            // (contract-dominator-20261217): computed only when
+            // per-loop invariants exist; null (unresolvable jump
+            // target) gives no enclosing pair.
+            const dominators: ?[]i64 = if (options.contract_loop_invariants.len != 0)
+                try bodyDominators(allocator, instructions)
+            else
+                null;
+            defer if (dominators) |d| allocator.free(d);
             var saw_return = false;
             for (paths) |path| {
                 var invariant_obligations: std.ArrayList(contract_facts.Comparison) = .empty;
@@ -1666,7 +1852,7 @@ fn checkContract(
                 var owed_labels: std.ArrayList([]const u8) = .empty;
                 defer owed_labels.deinit(allocator);
                 for (path.back_labels) |maybe_label| {
-                    if (maybe_label) |label| try appendLoopAtomsWithEnclosing(allocator, &invariant_obligations, options, head_intervals, label, &owed_labels);
+                    if (maybe_label) |label| try appendLoopAtomsWithEnclosing(allocator, &invariant_obligations, options, head_intervals, dominators, label, &owed_labels);
                 }
                 var invariant_facts: std.ArrayList(contract_facts.Comparison) = .empty;
                 defer invariant_facts.deinit(allocator);
@@ -1675,7 +1861,7 @@ fn checkContract(
                 try invariant_facts.appendSlice(allocator, options.contract_invariant);
                 var assumed_labels: std.ArrayList([]const u8) = .empty;
                 defer assumed_labels.deinit(allocator);
-                if (path.head_label) |label| try appendLoopAtomsWithEnclosing(allocator, &invariant_facts, options, head_intervals, label, &assumed_labels);
+                if (path.head_label) |label| try appendLoopAtomsWithEnclosing(allocator, &invariant_facts, options, head_intervals, dominators, label, &assumed_labels);
                 var path_options = options;
                 switch (path.kind) {
                     .acyclic => {},
