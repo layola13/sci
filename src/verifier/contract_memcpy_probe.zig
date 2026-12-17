@@ -173,10 +173,10 @@ test "memcpy-credit: atomic_store-established source credits" {
 
 test "memcpy-credit: destination borrow alias credits root subject" {
     try expectOk(
-        \\@ensures(x >= 0)
-        \\@f(x: i64, q: ptr) -> i32:
+        \\@ensures(n >= 0)
+        \\@f(n: i64, q: ptr) -> i32:
         \\    store q+0, 5
-        \\    y = &x
+        \\    y = &n
         \\    memcpy y, q, 8
         \\    !y
         \\    !q
