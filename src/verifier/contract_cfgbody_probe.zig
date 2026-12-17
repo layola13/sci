@@ -224,7 +224,7 @@ test "cfg body: one arm falsifying ensures traps E2101" {
     , 2101);
 }
 
-test "cfg body: one arm breaking preserved requires traps E2101" {
+test "cfg body: one arm breaking preserved requires traps E2108" {
     try expectTrap(
         \\@requires(p >= 0)
         \\@ensures(p >= 0)
@@ -244,7 +244,7 @@ test "cfg body: one arm breaking preserved requires traps E2101" {
         \\@main(x: i64) -> i32:
         \\    call @bump(&x)
         \\    return 0
-    , 2101);
+    , 2108);
 }
 
 test "cfg body: requires preserved across branch passes" {

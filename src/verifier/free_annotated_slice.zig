@@ -771,6 +771,20 @@ fn taintSubject(
     if (!isTainted(tainted.items, name)) try tainted.append(allocator, name);
 }
 
+/// Clear a taint mark (contract-cfgbody-20261217): on one CFG path
+/// a later re-establishing write decides the value, so the subject
+/// is no longer tainted for the rest of that path.
+fn untaintSubject(tainted: *std.ArrayList([]const u8), name: []const u8) void {
+    var i: usize = 0;
+    while (i < tainted.items.len) {
+        if (std.mem.eql(u8, tainted.items[i], name)) {
+            _ = tainted.swapRemove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 /// Constant value a write establishes for its mutated subject:
 /// `store name+0, <const>` / `atomic_store name, <const>` (offset
 /// absent or +0 only) or a plain assignment `name = <const>`.
@@ -1033,6 +1047,174 @@ fn returnOperandTerm(raw_text: []const u8) ?contract_facts.Term {
 /// an unbindable return operand traps loudly OutsideSubset (E2103);
 /// a violated ensures traps PostconditionUnproven (E2101) as before.
 /// Without ret in requires the check is unchanged.
+/// CFG-aware callee body check (contract-cfgbody-20261217, muse
+/// 58584): in body mode, enumerate acyclic CFG paths from entry to
+/// each return (or fallthrough off the end) and run the registry
+/// scan per path, so a branchy or multi-return callee that
+/// re-establishes its @ensures on every path discharges, while any
+/// path that does not traps. A back edge (loop), try/early_return/
+/// panic, an unresolvable branch target, or more paths than the cap
+/// falls back to the conservative linear scan (taint never clears,
+/// no credit in a control-flow body): the fallback over-rejects
+/// loudly, never silently accepts. Main mode is unchanged.
+const max_cfg_paths: usize = 64;
+const max_cfg_instructions: usize = 4096;
+
+const CfgPath = struct {
+    indices: []usize,
+    return_index: ?usize,
+};
+
+fn labelNameOf(raw_text: []const u8) ?[]const u8 {
+    const t = std.mem.trim(u8, raw_text, " \t\r");
+    if (t.len < 2 or t[t.len - 1] != 58) return null;
+    return identAt(t, 0);
+}
+
+fn branchTargets(raw_text: []const u8, out: *[2]?[]const u8) bool {
+    const arrow = std.mem.indexOf(u8, raw_text, "->") orelse return false;
+    var it = std.mem.splitScalar(u8, raw_text[arrow + 2 ..], 44);
+    var n: usize = 0;
+    while (it.next()) |part| {
+        if (n >= 2) return false;
+        const t = std.mem.trim(u8, part, " \t\r");
+        const name = identAt(t, 0) orelse return false;
+        if (name.len != t.len) return false;
+        out[n] = name;
+        n += 1;
+    }
+    return n == 2;
+}
+
+fn jumpTarget(raw_text: []const u8) ?[]const u8 {
+    const t = std.mem.trim(u8, raw_text, " \t\r");
+    const kw = identAt(t, 0) orelse return null;
+    if (!std.mem.eql(u8, kw, "jmp")) return null;
+    const rest = std.mem.trim(u8, t[kw.len..], " \t\r");
+    const name = identAt(rest, 0) orelse return null;
+    if (name.len != rest.len) return null;
+    return name;
+}
+
+const CfgWalk = struct {
+    allocator: std.mem.Allocator,
+    instructions: []const inst.Instruction,
+    labels: []const ?[]const u8,
+    visited: []bool,
+    current: *std.ArrayList(usize),
+    paths: *std.ArrayList(CfgPath),
+    fallback: bool,
+
+    fn labelIndex(self: *CfgWalk, name: []const u8) ?usize {
+        for (self.labels, 0..) |label, i| {
+            if (label) |n| if (std.mem.eql(u8, n, name)) return i;
+        }
+        return null;
+    }
+
+    fn record(self: *CfgWalk, return_index: ?usize) std.mem.Allocator.Error!void {
+        if (self.paths.items.len >= max_cfg_paths) {
+            self.fallback = true;
+            return;
+        }
+        try self.paths.append(self.allocator, .{
+            .indices = try self.allocator.dupe(usize, self.current.items),
+            .return_index = return_index,
+        });
+    }
+
+    fn walk(self: *CfgWalk, i: usize) std.mem.Allocator.Error!void {
+        if (self.fallback) return;
+        if (i >= self.instructions.len) {
+            try self.record(null);
+            return;
+        }
+        if (self.visited[i]) {
+            // Back edge: loop body, conservative linear fallback.
+            self.fallback = true;
+            return;
+        }
+        self.visited[i] = true;
+        try self.current.append(self.allocator, i);
+        defer {
+            _ = self.current.pop();
+            self.visited[i] = false;
+        }
+        const instruction = self.instructions[i];
+        switch (instruction.kind) {
+            .return_ => try self.record(i),
+            .try_, .early_return, .panic, .panic_msg => self.fallback = true,
+            .jmp => {
+                const name = jumpTarget(instruction.raw_text) orelse {
+                    self.fallback = true;
+                    return;
+                };
+                const target = self.labelIndex(name) orelse {
+                    self.fallback = true;
+                    return;
+                };
+                try self.walk(target);
+            },
+            .br, .br_null => {
+                var targets: [2]?[]const u8 = .{ null, null };
+                if (!branchTargets(instruction.raw_text, &targets)) {
+                    self.fallback = true;
+                    return;
+                }
+                for (targets) |maybe_name| {
+                    const target = self.labelIndex(maybe_name.?) orelse {
+                        self.fallback = true;
+                        return;
+                    };
+                    try self.walk(target);
+                    if (self.fallback) return;
+                }
+            },
+            else => try self.walk(i + 1),
+        }
+    }
+};
+
+/// Enumerate CFG paths, or null when the body must use the
+/// conservative linear fallback. Caller frees path indices.
+fn enumerateCfgPaths(
+    allocator: std.mem.Allocator,
+    instructions: []const inst.Instruction,
+) std.mem.Allocator.Error!?[]CfgPath {
+    if (instructions.len == 0 or instructions.len > max_cfg_instructions) return null;
+    const labels = try allocator.alloc(?[]const u8, instructions.len);
+    defer allocator.free(labels);
+    for (instructions, 0..) |instruction, i| {
+        labels[i] = if (instruction.kind == .label) labelNameOf(instruction.raw_text) else null;
+    }
+    const visited = try allocator.alloc(bool, instructions.len);
+    defer allocator.free(visited);
+    @memset(visited, false);
+    var current: std.ArrayList(usize) = .empty;
+    defer current.deinit(allocator);
+    var paths: std.ArrayList(CfgPath) = .empty;
+    errdefer {
+        for (paths.items) |path| allocator.free(path.indices);
+        paths.deinit(allocator);
+    }
+    var ctx = CfgWalk{
+        .allocator = allocator,
+        .instructions = instructions,
+        .labels = labels,
+        .visited = visited,
+        .current = &current,
+        .paths = &paths,
+        .fallback = false,
+    };
+    try ctx.walk(0);
+    if (ctx.fallback or paths.items.len == 0) {
+        for (paths.items) |path| allocator.free(path.indices);
+        paths.deinit(allocator);
+        return null;
+    }
+    return try paths.toOwnedSlice(allocator);
+}
+
 fn checkContract(
     allocator: std.mem.Allocator,
     options: VerifyOptions,
@@ -1050,7 +1232,39 @@ fn checkContract(
     for (options.contract_requires) |req| {
         if (comparisonMentionsRet(req)) has_ret_req = true;
     }
-    if (!has_ret_req) return checkContractOnce(allocator, options, instructions, raw_text, null, mode);
+    if (mode == .body) {
+        if (try enumerateCfgPaths(allocator, instructions)) |paths| {
+            defer {
+                for (paths) |path| allocator.free(path.indices);
+                allocator.free(paths);
+            }
+            var saw_return = false;
+            for (paths) |path| {
+                var bind_ret: ?contract_facts.Term = null;
+                if (path.return_index) |ri| {
+                    saw_return = true;
+                    if (has_ret_req) {
+                        bind_ret = returnOperandTerm(instructions[ri].raw_text) orelse {
+                            return contractTrap(error.OutsideSubset, instructions[ri].raw_text, "contract ensures over ret has unbindable return operand");
+                        };
+                    }
+                } else if (has_ret_req) {
+                    return contractTrap(error.OutsideSubset, raw_text, "contract ensures over ret but a path has no return point");
+                }
+                const path_instructions = try allocator.alloc(inst.Instruction, path.indices.len);
+                defer allocator.free(path_instructions);
+                for (path.indices, 0..) |idx, j| path_instructions[j] = instructions[idx];
+                if (try checkContractOnce(allocator, options, path_instructions, raw_text, bind_ret, mode, true)) |report| {
+                    return report;
+                }
+            }
+            if (has_ret_req and !saw_return) {
+                return contractTrap(error.OutsideSubset, raw_text, "contract ensures over ret but no return point");
+            }
+            return null;
+        }
+    }
+    if (!has_ret_req) return checkContractOnce(allocator, options, instructions, raw_text, null, mode, false);
     var saw_return = false;
     for (instructions) |instruction| {
         if (instruction.kind != .return_) continue;
@@ -1058,7 +1272,7 @@ fn checkContract(
         const term = returnOperandTerm(instruction.raw_text) orelse {
             return contractTrap(error.OutsideSubset, instruction.raw_text, "contract ensures over ret has unbindable return operand");
         };
-        if (try checkContractOnce(allocator, options, instructions, raw_text, term, mode)) |report| {
+        if (try checkContractOnce(allocator, options, instructions, raw_text, term, mode, false)) |report| {
             return report;
         }
     }
@@ -1131,6 +1345,7 @@ fn checkContractOnce(
     raw_text: []const u8,
     bind_ret: ?contract_facts.Term,
     mode: ContractMode,
+    path_scan: bool,
 ) std.mem.Allocator.Error!?trap.TrapReport {
     var registry = contract_facts.Registry.init(allocator, options.contract_width);
     defer registry.deinit();
@@ -1152,9 +1367,12 @@ fn checkContractOnce(
     // scan cannot distinguish. Unused in main mode.
     var tainted: std.ArrayList([]const u8) = .empty;
     defer tainted.deinit(allocator);
+    // A single CFG path is a straight-line sequence by construction
+    // (contract-cfgbody-20261217); only the linear fallback needs
+    // the control-flow detection below.
     var straight_line = true;
     var return_count: usize = 0;
-    if (mode == .body) {
+    if (mode == .body and !path_scan) {
         for (instructions) |instruction| {
             switch (instruction.kind) {
                 .br, .br_null, .jmp, .early_return, .try_ => straight_line = false,
@@ -1177,7 +1395,7 @@ fn checkContractOnce(
                     return contractTrap(err, raw_text, "contract subject invalidation failed");
                 };
                 if (mode == .body and !std.mem.eql(u8, name, "ret") and isEnsuresSubject(options, name)) {
-                    const credit: ?i128 = if (straight_line and !isTainted(tainted.items, name))
+                    const credit: ?i128 = if (straight_line and (path_scan or !isTainted(tainted.items, name)))
                         constWriteValue(instruction)
                     else
                         null;
@@ -1187,6 +1405,8 @@ fn checkContractOnce(
                         };
                         if (constFalsifiesEnsures(options, name, value)) {
                             try taintSubject(allocator, &tainted, name);
+                        } else if (path_scan) {
+                            untaintSubject(&tainted, name);
                         }
                     } else {
                         try taintSubject(allocator, &tainted, name);
@@ -1245,7 +1465,7 @@ fn checkContractOnce(
                             // a straight-line body; anything else
                             // taints it (contract-reverify).
                             var reestablishes = false;
-                            if (straight_line and !isTainted(tainted.items, name)) {
+                            if (straight_line and (path_scan or !isTainted(tainted.items, name))) {
                                 if (summary) |sum| {
                                     const result_name = assignedSubjectName(instruction.raw_text);
                                     for (sum.ensures) |ens| {
@@ -1255,7 +1475,11 @@ fn checkContractOnce(
                                     }
                                 }
                             }
-                            if (!reestablishes) try taintSubject(allocator, &tainted, name);
+                            if (!reestablishes) {
+                                try taintSubject(allocator, &tainted, name);
+                            } else if (path_scan) {
+                                untaintSubject(&tainted, name);
+                            }
                         }
                     }
                 }
@@ -1264,11 +1488,12 @@ fn checkContractOnce(
                 const result_name = assignedSubjectName(instruction.raw_text);
                 for (sum.ensures) |ens| {
                     const substituted = substituteSummaryCmp(ens, sum, arg_roots.items, result_name) orelse continue;
-                    if (mode == .body) {
+                    if (mode == .body and !path_scan) {
                         // No ensures credit in a control-flow body,
                         // and none for a tainted subject: the linear
                         // scan cannot tell which arm re-established
-                        // it (contract-reverify).
+                        // it (contract-reverify). A CFG path scan
+                        // knows the arm, so it issues (cfgbody).
                         if (!straight_line) continue;
                         var mentions_tainted = false;
                         if (substituted.lhs.var_name) |n| if (isTainted(tainted.items, n)) {
