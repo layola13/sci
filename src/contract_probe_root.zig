@@ -11,4 +11,5 @@ test {
     _ = @import("verifier/contract_call_probe.zig");
     _ = @import("verifier/contract_callee_probe.zig");
     _ = @import("verifier/contract_reverify_probe.zig");
+    _ = @import("verifier/contract_cfgbody_probe.zig");
 }
