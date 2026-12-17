@@ -17,4 +17,5 @@ test {
     _ = @import("verifier/contract_userinv_probe.zig");
     _ = @import("verifier/contract_perloop_probe.zig");
     _ = @import("verifier/contract_otherloop_probe.zig");
+    _ = @import("verifier/contract_dominator_probe.zig");
 }
