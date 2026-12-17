@@ -957,18 +957,69 @@ fn assignedConstValue(instruction: inst.Instruction, consts: []const LocalConst,
     return parseConstExpr(instruction.raw_text[eq + 1 ..], consts, width);
 }
 
+/// Proven pointee constant a memcpy/memmove copies to its
+/// destination (contract-memcpy-20261217): `memcpy dst, src,
+/// <len>` / `memmove dst, src, <len>` with destination and source
+/// offsets absent or +0, a resolvable length covering the contract
+/// width, and a source name whose pointee constant is proven in
+/// this scan. A borrow-alias source reads the aliased slot, not
+/// the proven pointee, so it establishes nothing; a scalar local
+/// constant is not a pointee proof either. Any other form
+/// (short/unknown length, non-zero offset, trailing junk)
+/// establishes nothing.
+fn memCopyValue(
+    instruction: inst.Instruction,
+    consts: []const LocalConst,
+    pointees: []const LocalConst,
+    aliases: []const AliasBind,
+    width: contract_facts.Width,
+) ?i128 {
+    const raw_text = instruction.raw_text;
+    const offset = writeThroughOffset(raw_text) orelse return null;
+    if (offset != 0) return null;
+    const comma = std.mem.indexOfScalar(u8, raw_text, 44) orelse return null;
+    const rest = raw_text[comma + 1 ..];
+    const comma2 = std.mem.indexOfScalar(u8, rest, 44) orelse return null;
+    const src_text = std.mem.trim(u8, rest[0..comma2], " \t\r");
+    const src = identAt(src_text, 0) orelse return null;
+    const src_rest = std.mem.trim(u8, src_text[src.len..], " \t\r");
+    if (src_rest.len != 0) {
+        // Source offset form `src+0` only; any other offset reads
+        // bytes the pointee proof does not cover.
+        if (src_rest[0] != 43) return null;
+        const digits = src_rest[1..];
+        if (digits.len == 0) return null;
+        for (digits) |c| {
+            if (c < 48 or c > 57) return null;
+        }
+        const magnitude = std.fmt.parseInt(i128, digits, 10) catch return null;
+        if (magnitude != 0) return null;
+    }
+    if (!std.mem.eql(u8, resolveAliasRoot(aliases, src), src)) return null;
+    const len = parseConstOperand(rest[comma2 + 1 ..], consts) orelse return null;
+    if (len < contractWidthBytes(width)) return null;
+    return lookupLocalConst(pointees, src);
+}
+
 /// Constant value a write establishes for its mutated subject
-/// (contract-constcredit-20261217 expansion): `store name+0,
-/// <const>` / `atomic_store name, <const>` (offset absent or +0
-/// only, value a resolvable constant with optional `as <type>` /
-/// ordering suffix), `memset name, 0, <len>` with len covering the
+/// (contract-constcredit-20261217 expansion, memcpy destination
+/// contract-memcpy-20261217): `store name+0, <const>` /
+/// `atomic_store name, <const>` (offset absent or +0 only, value
+/// a resolvable constant with optional `as <type>` / ordering
+/// suffix), `memset name, 0, <len>` with len covering the
 /// contract width (establishes zero; a non-zero byte or a short
-/// length establishes nothing), or a plain assignment of a
-/// resolvable constant expression. A memcpy/memmove destination
-/// establishes nothing: the source value is not a proven constant.
-/// Anything else (non-constant value, overlapping offset,
-/// unknown operand) establishes nothing.
-fn constWriteValue(instruction: inst.Instruction, consts: []const LocalConst, width: contract_facts.Width) ?i128 {
+/// length establishes nothing), `memcpy`/`memmove` from a source
+/// whose pointee constant is proven in this scan (see
+/// memCopyValue), or a plain assignment of a resolvable constant
+/// expression. Anything else (non-constant value, overlapping
+/// offset, unknown operand) establishes nothing.
+fn constWriteValue(
+    instruction: inst.Instruction,
+    consts: []const LocalConst,
+    pointees: []const LocalConst,
+    aliases: []const AliasBind,
+    width: contract_facts.Width,
+) ?i128 {
     const raw_text = instruction.raw_text;
     switch (instruction.kind) {
         .store, .atomic_store => {
@@ -988,6 +1039,7 @@ fn constWriteValue(instruction: inst.Instruction, consts: []const LocalConst, wi
             if (byte != 0 or len < contractWidthBytes(width)) return null;
             return 0;
         },
+        .memcpy, .memmove => return memCopyValue(instruction, consts, pointees, aliases, width),
         else => return assignedConstValue(instruction, consts, width),
     }
 }
@@ -2269,6 +2321,15 @@ fn checkContractOnce(
     // 20261217), forgotten on mutation or call-argument use.
     var local_consts: std.ArrayList(LocalConst) = .empty;
     defer local_consts.deinit(allocator);
+    // Pointee constants proven in this scan (contract-memcpy-
+    // 20261217): a direct write-through establishment at offset +0
+    // records the destination name's pointee value until the name
+    // is mutated, rebound, consumed or handed to a call, so a
+    // later memcpy/memmove from that name establishes the same
+    // value. Per scan like local_consts; credit issuance stays
+    // gated on a straight-line (or single-path) scan.
+    var pointee_consts: std.ArrayList(LocalConst) = .empty;
+    defer pointee_consts.deinit(allocator);
     // A single CFG path is a straight-line sequence by construction
     // (contract-cfgbody-20261217); only the linear fallback needs
     // the control-flow detection below. Main mode needs it too for
@@ -2300,6 +2361,30 @@ fn checkContractOnce(
                 forgetLocalConst(&local_consts, raw_name);
                 forgetLocalConst(&local_consts, name);
             }
+            // Pointee-constant bookkeeping (contract-memcpy-
+            // 20261217): the establishment value is read from the
+            // tables before the destination's own pointee entry is
+            // forgotten, so a self memcpy keeps its proven value;
+            // local-constant operands keep their post-forget
+            // semantics. A direct write (raw name is its own alias
+            // root) records the pointee value; a write through a
+            // borrow alias sets the aliased slot, not the pointee,
+            // so it only forgets. Any other mutation, rebinding
+            // or consumption forgets the entry.
+            const write_through = isWriteThroughKind(instruction.kind) and instruction.kind != .transfer;
+            const establish: ?i128 = if (!disjoint and write_through)
+                constWriteValue(instruction, local_consts.items, pointee_consts.items, aliases.items, options.contract_width)
+            else
+                null;
+            if (!disjoint) {
+                forgetLocalConst(&pointee_consts, raw_name);
+                forgetLocalConst(&pointee_consts, name);
+                if (establish) |value| {
+                    if (std.mem.eql(u8, raw_name, name)) {
+                        try setLocalConst(allocator, &pointee_consts, name, value);
+                    }
+                }
+            }
             const consumption = instruction.kind == .move_ or instruction.kind == .release;
             if (!disjoint and !(mode == .body and consumption) and isContractSubject(options, name, mode)) {
                 registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
@@ -2307,7 +2392,10 @@ fn checkContractOnce(
                 };
                 if (mode == .body and !std.mem.eql(u8, name, "ret") and isEnsuresSubject(options, name)) {
                     const credit: ?i128 = if (straight_line and (path_scan or !isTainted(tainted.items, name)))
-                        constWriteValue(instruction, local_consts.items, options.contract_width)
+                        if (write_through)
+                            establish
+                        else
+                            constWriteValue(instruction, local_consts.items, pointee_consts.items, aliases.items, options.contract_width)
                     else
                         null;
                     if (credit) |value| {
@@ -2367,9 +2455,14 @@ fn checkContractOnce(
                 while (iter.next()) |arg_name| {
                     const name = resolveAliasRoot(aliases.items, arg_name);
                     // A name handed to a call is no longer a proven
-                    // local constant (contract-constcredit-20261217).
+                    // local constant (contract-constcredit-20261217)
+                    // nor a proven pointee constant (contract-
+                    // memcpy-20261217): the callee may write
+                    // through it.
                     forgetLocalConst(&local_consts, arg_name);
                     forgetLocalConst(&local_consts, name);
+                    forgetLocalConst(&pointee_consts, arg_name);
+                    forgetLocalConst(&pointee_consts, name);
                     if (isContractSubject(options, name, mode)) {
                         registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
                             return contractTrap(err, raw_text, "contract subject invalidation failed");
