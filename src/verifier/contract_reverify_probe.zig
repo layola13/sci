@@ -175,22 +175,24 @@ test "callee reverify: branch-only re-establish traps E2101" {
 }
 
 test "callee reverify: nested summarized callee re-establishes ensures" {
-    try expectOk(
-        \\@ensures(p >= 0)
-        \\@inner(p: ptr) -> i32:
-        \\    store p+0, 1
-        \\    !p
-        \\    return 0
+    const facts = [_]cf.Comparison{cmp(v("x"), .ge, k(0))};
+    const reqs = [_]cf.Comparison{cmp(v("r"), .ge, k(0))};
+    var result = try runWith(
+        \\@ensures(ret >= 0)
+        \\@inner(n: i64) -> i64:
+        \\    return 3
         \\
-        \\@ensures(p >= 0)
-        \\@outer(p: ptr) -> i32:
-        \\    call @inner(p)
-        \\    return 0
+        \\@ensures(ret >= 0)
+        \\@outer(n: i64) -> i64:
+        \\    r = call @inner(n)
+        \\    return r
         \\
         \\@main(x: i64) -> i32:
-        \\    call @outer(&x)
+        \\    r = call @outer(x)
+        \\    !r
         \\    return 0
-    );
+    , &facts, &reqs);
+    try expectOkResult(&result);
 }
 
 test "callee reverify: recursive honest ret ensures passes" {
