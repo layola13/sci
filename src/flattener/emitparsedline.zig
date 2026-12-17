@@ -64,7 +64,7 @@ pub fn emitParsedLine(
     // branch below; the verifier extracts and filters them.
     {
         const t = std.mem.trim(u8, raw_line, " \t\r\n");
-        if (std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures")) {
+        if (std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures") or std.mem.startsWith(u8, t, "@invariant")) {
             try appendNullLoc(loc_table);
             const raw_copy = try ownText(allocator, owned_text, raw_line);
             const inst = common_instruction.makeInstruction(.label, source_line, @intCast(instructions.items.len), null, raw_copy);
@@ -512,7 +512,7 @@ pub fn emitParsedLine(
             // extracts and filters them before body verification.
             {
                 const t = std.mem.trim(u8, raw_line, " \t\r\n");
-                if (std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures")) {
+                if (std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures") or std.mem.startsWith(u8, t, "@invariant")) {
                     try appendNullLoc(loc_table);
                     const raw_copy = try ownText(allocator, owned_text, raw_line);
                     const inst = common_instruction.makeInstruction(.label, source_line, @intCast(instructions.items.len), null, raw_copy);

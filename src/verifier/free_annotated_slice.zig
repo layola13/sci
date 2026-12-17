@@ -748,6 +748,13 @@ fn isEnsuresSubject(options: VerifyOptions, name: []const u8) bool {
     for (options.contract_requires) |req| {
         if (comparisonMentionsName(req, name)) return true;
     }
+    // User-written invariant subjects (contract-userinv-20261217)
+    // get the same constant-write credit / taint treatment in body
+    // mode, including on exit and zero-iteration paths whose
+    // obligations stay the ensures alone.
+    for (options.contract_invariant) |inv| {
+        if (comparisonMentionsName(inv, name)) return true;
+    }
     return false;
 }
 
@@ -830,7 +837,24 @@ fn constWriteValue(instruction: inst.Instruction) ?i128 {
 /// subject: a later good write in scan order may be another branch
 /// arm, so it must not re-establish the obligation.
 fn constFalsifiesEnsures(options: VerifyOptions, name: []const u8, value: i128) bool {
+    // Invariant atoms falsified by a constant write taint exactly
+    // like ensures atoms (contract-userinv-20261217); the caller
+    // passes obligations that already include them on establish /
+    // preserve segments, and this covers exit / acyclic segments.
     for (options.contract_requires) |req| {
+        const lhs = termValueWith(req.lhs, name, value) orelse continue;
+        const rhs = termValueWith(req.rhs, name, value) orelse continue;
+        const holds = switch (req.op) {
+            .lt => lhs < rhs,
+            .le => lhs <= rhs,
+            .gt => lhs > rhs,
+            .ge => lhs >= rhs,
+            .eq => lhs == rhs,
+            .ne => lhs != rhs,
+        };
+        if (!holds) return true;
+    }
+    for (options.contract_invariant) |req| {
         const lhs = termValueWith(req.lhs, name, value) orelse continue;
         const rhs = termValueWith(req.rhs, name, value) orelse continue;
         const holds = switch (req.op) {
@@ -1381,7 +1405,13 @@ fn checkContract(
     raw_text: []const u8,
     mode: ContractMode,
 ) std.mem.Allocator.Error!?trap.TrapReport {
-    if (options.contract_facts.len == 0 and options.contract_requires.len == 0 and options.contract_callees.len == 0) return null;
+    if (options.contract_facts.len == 0 and options.contract_requires.len == 0 and options.contract_callees.len == 0 and options.contract_invariant.len == 0) return null;
+    if (mode == .main and options.contract_invariant.len != 0) {
+        // A user-written invariant is an internal induction
+        // proposition checked against the callee body, never an
+        // entry assumption (contract-userinv-20261217).
+        return contractTrap(error.OutsideSubset, raw_text, "contract @invariant outside callee body re-verification");
+    }
     if (mode == .main and options.contract_callees.len != 0) {
         if (try reverifyCalleeSummaries(allocator, options, instructions)) |report| {
             return report;
@@ -1407,19 +1437,29 @@ fn checkContract(
             for (options.contract_requires) |req| {
                 if (!comparisonMentionsRet(req)) try ensures_no_ret.append(allocator, req);
             }
+            // User-written invariant atoms join the ensures as the
+            // induction invariant (contract-userinv-20261217):
+            // establishment/preservation obligations include them,
+            // head/exit entry facts assume them, exit and
+            // zero-iteration obligations stay the ensures alone.
+            var invariant_obligations: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer invariant_obligations.deinit(allocator);
+            try invariant_obligations.appendSlice(allocator, ensures_no_ret.items);
+            try invariant_obligations.appendSlice(allocator, options.contract_invariant);
             var invariant_facts: std.ArrayList(contract_facts.Comparison) = .empty;
             defer invariant_facts.deinit(allocator);
             try invariant_facts.appendSlice(allocator, options.contract_facts);
             try invariant_facts.appendSlice(allocator, ensures_no_ret.items);
+            try invariant_facts.appendSlice(allocator, options.contract_invariant);
             var saw_return = false;
             for (paths) |path| {
                 var path_options = options;
                 switch (path.kind) {
                     .acyclic => {},
-                    .establish => path_options.contract_requires = ensures_no_ret.items,
+                    .establish => path_options.contract_requires = invariant_obligations.items,
                     .preserve => {
                         path_options.contract_facts = invariant_facts.items;
-                        path_options.contract_requires = ensures_no_ret.items;
+                        path_options.contract_requires = invariant_obligations.items;
                     },
                     .exit => path_options.contract_facts = invariant_facts.items,
                 }
@@ -1447,7 +1487,20 @@ fn checkContract(
             return null;
         }
     }
-    if (!has_ret_req) return checkContractOnce(allocator, options, instructions, raw_text, null, mode, false);
+    // Linear fallback (over back-edge/path caps, try/early_return/
+    // panic, unresolvable target): invariant atoms join the
+    // obligations so the conservative scan over-rejects an honest
+    // user-invariant loop exactly like an ensures-invariant one,
+    // never silently accepts (contract-userinv-20261217).
+    var fallback_requires: std.ArrayList(contract_facts.Comparison) = .empty;
+    defer fallback_requires.deinit(allocator);
+    var scan_options = options;
+    if (mode == .body and options.contract_invariant.len != 0) {
+        try fallback_requires.appendSlice(allocator, options.contract_requires);
+        try fallback_requires.appendSlice(allocator, options.contract_invariant);
+        scan_options.contract_requires = fallback_requires.items;
+    }
+    if (!has_ret_req) return checkContractOnce(allocator, scan_options, instructions, raw_text, null, mode, false);
     var saw_return = false;
     for (instructions) |instruction| {
         if (instruction.kind != .return_) continue;
@@ -1455,7 +1508,7 @@ fn checkContract(
         const term = returnOperandTerm(instruction.raw_text) orelse {
             return contractTrap(error.OutsideSubset, instruction.raw_text, "contract ensures over ret has unbindable return operand");
         };
-        if (try checkContractOnce(allocator, options, instructions, raw_text, term, mode, false)) |report| {
+        if (try checkContractOnce(allocator, scan_options, instructions, raw_text, term, mode, false)) |report| {
             return report;
         }
     }
@@ -1510,10 +1563,43 @@ fn reverifyCalleeSummaries(
                 try bound_ensures.append(allocator, ens);
             }
         }
+        // User-written invariant atoms (contract-userinv-20261217)
+        // must name a parameter or a name the body assigns/mutates:
+        // an unbound invariant name traps E2103 loudly instead of
+        // being skipped like an unbound ensures atom, and ret
+        // inside @invariant traps E2100 as in @requires (the
+        // attribute parser already rejects it; this covers
+        // programmatic summaries).
+        for (summary.invariant) |inv| {
+            for ([_]contract_facts.Term{ inv.lhs, inv.rhs }) |term| {
+                const name = term.var_name orelse continue;
+                if (std.mem.eql(u8, name, "ret")) {
+                    return contractTrap(error.PreconditionUnproven, summary.name, "contract @invariant mentions ret");
+                }
+                var bound = false;
+                for (summary.params) |param| {
+                    if (std.mem.eql(u8, param, name)) bound = true;
+                }
+                if (!bound) {
+                    for (instructions[body_start..end]) |instruction| {
+                        if (assignedSubjectName(instruction.raw_text)) |assigned| {
+                            if (std.mem.eql(u8, assigned, name)) bound = true;
+                        }
+                        if (mutatedSubjectName(instruction)) |mutated| {
+                            if (std.mem.eql(u8, mutated, name)) bound = true;
+                        }
+                    }
+                }
+                if (!bound) {
+                    return contractTrap(error.OutsideSubset, summary.name, "contract @invariant mentions unbound name");
+                }
+            }
+        }
         var body_options = options;
         body_options.contract_facts = summary.requires;
         body_options.contract_requires = bound_ensures.items;
         body_options.contract_callees = options.contract_callees;
+        body_options.contract_invariant = summary.invariant;
         if (try checkContract(allocator, body_options, instructions[body_start..end], instructions[body_start].raw_text, .body)) |report| {
             return report;
         }
@@ -1750,13 +1836,13 @@ fn contractTrap(err: contract_facts.Error, raw_text: []const u8, message: []cons
 /// Attribute lines are removed from the instruction stream before
 /// body verification. No attributes = zero behavior change.
 const AttrParse = struct {
-    is_ensures: bool,
+    kind: enum { requires, ensures, invariant },
     comparisons: []contract_facts.Comparison,
 };
 
 fn isAttrLine(raw_text: []const u8) bool {
     const t = std.mem.trim(u8, raw_text, " \t\r");
-    return std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures");
+    return std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures") or std.mem.startsWith(u8, t, "@invariant");
 }
 
 fn parseAttrTerm(text: []const u8) contract_facts.Error!contract_facts.Term {
@@ -1805,7 +1891,8 @@ fn parseAttrLine(
 ) !AttrParse {
     const t = std.mem.trim(u8, raw_text, " \t\r");
     const is_ensures = std.mem.startsWith(u8, t, "@ensures");
-    const prefix: []const u8 = if (is_ensures) "@ensures" else "@requires";
+    const is_invariant = std.mem.startsWith(u8, t, "@invariant");
+    const prefix: []const u8 = if (is_ensures) "@ensures" else if (is_invariant) "@invariant" else "@requires";
     var rest = std.mem.trim(u8, t[prefix.len..], " \t");
     if (rest.len < 2 or rest[0] != '(' or rest[rest.len - 1] != ')')
         return error.OutsideSubset;
@@ -1819,7 +1906,7 @@ fn parseAttrLine(
         try parseAttrAtom(allocator, &list, atom, is_ensures);
     }
     if (list.items.len == 0) return error.OutsideSubset;
-    return .{ .is_ensures = is_ensures, .comparisons = try list.toOwnedSlice(allocator) };
+    return .{ .kind = if (is_ensures) .ensures else if (is_invariant) .invariant else .requires, .comparisons = try list.toOwnedSlice(allocator) };
 }
 
 pub fn verifyWithOptions(
@@ -1866,6 +1953,7 @@ pub fn verifyWithOptions(
                     allocator.free(summary.params);
                     allocator.free(summary.requires);
                     allocator.free(summary.ensures);
+                    allocator.free(summary.invariant);
                 }
                 summaries.deinit(allocator);
             }
@@ -1873,20 +1961,22 @@ pub fn verifyWithOptions(
             defer pending_requires.deinit(allocator);
             var pending_ensures: std.ArrayList(contract_facts.Comparison) = .empty;
             defer pending_ensures.deinit(allocator);
+            var pending_invariant: std.ArrayList(contract_facts.Comparison) = .empty;
+            defer pending_invariant.deinit(allocator);
             for (instructions) |instruction| {
                 if (isAttrLine(instruction.raw_text)) {
                     const parsed = parseAttrLine(allocator, instruction.raw_text) catch |err| {
                         return .{ .trap = contractTrap(err, instruction.raw_text, "contract attribute rejected") };
                     };
                     defer allocator.free(parsed.comparisons);
-                    if (parsed.is_ensures) {
-                        try pending_ensures.appendSlice(allocator, parsed.comparisons);
-                    } else {
-                        try pending_requires.appendSlice(allocator, parsed.comparisons);
+                    switch (parsed.kind) {
+                        .ensures => try pending_ensures.appendSlice(allocator, parsed.comparisons),
+                        .requires => try pending_requires.appendSlice(allocator, parsed.comparisons),
+                        .invariant => try pending_invariant.appendSlice(allocator, parsed.comparisons),
                     }
                     continue;
                 }
-                if (pending_requires.items.len != 0 or pending_ensures.items.len != 0) {
+                if (pending_requires.items.len != 0 or pending_ensures.items.len != 0 or pending_invariant.items.len != 0) {
                     var bound = false;
                     if (instruction.kind == .func_decl) {
                         if (try parseFuncHeader(allocator, instruction.raw_text)) |header| {
@@ -1900,6 +1990,7 @@ pub fn verifyWithOptions(
                                     .params = header.params,
                                     .requires = try pending_requires.toOwnedSlice(allocator),
                                     .ensures = try pending_ensures.toOwnedSlice(allocator),
+                                    .invariant = try pending_invariant.toOwnedSlice(allocator),
                                 });
                                 bound = true;
                             } else {
@@ -1908,6 +1999,14 @@ pub fn verifyWithOptions(
                         }
                     }
                     if (!bound) {
+                        // @invariant before a function that is never
+                        // called traps E2103 loudly: the surface is
+                        // callee body re-verification only, never an
+                        // entry assumption merged into main facts
+                        // (contract-userinv-20261217).
+                        if (pending_invariant.items.len != 0) {
+                            return .{ .trap = contractTrap(error.OutsideSubset, instruction.raw_text, "contract @invariant before uncalled function") };
+                        }
                         try facts.appendSlice(allocator, pending_requires.items);
                         try reqs.appendSlice(allocator, pending_ensures.items);
                         pending_requires.clearRetainingCapacity();
@@ -1915,6 +2014,9 @@ pub fn verifyWithOptions(
                     }
                 }
                 try filtered.append(allocator, instruction);
+            }
+            if (pending_invariant.items.len != 0) {
+                return .{ .trap = contractTrap(error.OutsideSubset, "@invariant", "contract @invariant with no following function") };
             }
             try facts.appendSlice(allocator, pending_requires.items);
             try reqs.appendSlice(allocator, pending_ensures.items);

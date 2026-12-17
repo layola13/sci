@@ -92,6 +92,12 @@ pub const ContractCalleeSummary = struct {
     params: []const []const u8 = &.{},
     requires: []const contract_facts.Comparison = &.{},
     ensures: []const contract_facts.Comparison = &.{},
+    /// User-written loop invariant atoms (contract-userinv-20261217):
+    /// @invariant lines before the callee, joined with the ensures
+    /// (ret atoms excluded) as the induction invariant during body
+    /// re-verification. Internal proposition only; never issued at
+    /// the call site. Empty = ensures-as-invariant as before.
+    invariant: []const contract_facts.Comparison = &.{},
 };
 
 pub const VerifyOptions = struct {
@@ -115,6 +121,11 @@ pub const VerifyOptions = struct {
     contract_facts: []const contract_facts.Comparison = &.{},
     contract_requires: []const contract_facts.Comparison = &.{},
     contract_callees: []const ContractCalleeSummary = &.{},
+    /// User-written invariant atoms for body re-verification only
+    /// (contract-userinv-20261217); set from the callee summary by
+    /// reverifyCalleeSummaries. Non-empty in main mode traps E2103:
+    /// an invariant is never an entry assumption.
+    contract_invariant: []const contract_facts.Comparison = &.{},
 };
 
 pub const VerifyStageReporter = struct {

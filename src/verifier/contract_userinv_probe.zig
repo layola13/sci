@@ -65,9 +65,11 @@ fn expectTrap(src: []const u8, code: u32) !void {
 
 test "user inv: stronger invariant honest loop passes" {
     try expectOk(
+        \\@ensures(p >= 0)
         \\@ensures(ret >= 0)
         \\@invariant(t >= 0)
         \\@bump(p: ptr) -> i64:
+        \\    store p+0, 1
         \\    t = 5
         \\    cond = eq 1, 1
         \\L_LOOP:
@@ -274,9 +276,11 @@ test "user inv: entry function invariant traps E2103" {
 
 test "user inv: nested loop stronger invariant passes" {
     try expectOk(
+        \\@ensures(p >= 0)
         \\@ensures(ret >= 0)
         \\@invariant(t >= 0)
         \\@bump(p: ptr) -> i64:
+        \\    store p+0, 1
         \\    t = 5
         \\    cond = eq 1, 1
         \\L_OUT:
@@ -327,7 +331,7 @@ test "user inv: invariant conjunction with ensures subject passes" {
     );
 }
 
-test "user inv: not established zero iteration still traps E2101" {
+test "user inv: not established zero iteration still traps E2108" {
     try expectTrap(
         \\@ensures(ret >= 0)
         \\@invariant(t >= 0)
@@ -350,5 +354,5 @@ test "user inv: not established zero iteration still traps E2101" {
         \\    r = call @bump(&x)
         \\    !r
         \\    return 0
-    , 2101);
+    , 2108);
 }
