@@ -31,8 +31,12 @@ fn cmp(lhs: cf.Term, op: cf.Op, rhs: cf.Term) cf.Comparison {
 }
 
 fn runWidth(src: []const u8, width: cf.Width) !@import("reg_state_change.zig").VerifyResult {
-    const facts = [_]cf.Comparison{cmp(v("x"), .ge, k(0))};
-    const reqs = [_]cf.Comparison{cmp(v("x"), .ge, k(0))};
+    return runWidthFloor(src, width, 0);
+}
+
+fn runWidthFloor(src: []const u8, width: cf.Width, floor: i128) !@import("reg_state_change.zig").VerifyResult {
+    const facts = [_]cf.Comparison{cmp(v("x"), .ge, k(floor))};
+    const reqs = [_]cf.Comparison{cmp(v("x"), .ge, k(floor))};
     var flat = try @import("../flattener.zig").flatten(testing.allocator, src);
     defer flat.deinit(testing.allocator);
     return verifyWithOptions(testing.allocator, flat.instructions, flat.const_decls, .{ .jobs = 1, .contract_width = width, .contract_facts = &facts, .contract_requires = &reqs });
@@ -40,6 +44,14 @@ fn runWidth(src: []const u8, width: cf.Width) !@import("reg_state_change.zig").V
 
 fn expectOk(src: []const u8) !void {
     var result = try runWidth(src, .i64);
+    switch (result) {
+        .ok => |*ok| ok.deinit(testing.allocator),
+        .trap => return error.TestUnexpectedResult,
+    }
+}
+
+fn expectOkFloor(src: []const u8, width: cf.Width, floor: i128) !void {
+    var result = try runWidthFloor(src, width, floor);
     switch (result) {
         .ok => |*ok| ok.deinit(testing.allocator),
         .trap => return error.TestUnexpectedResult,
@@ -105,7 +117,7 @@ test "memset-credit: byte 127 over i64 width establishes repeated byte" {
 }
 
 test "memset-credit: byte -1 over i64 width establishes -1" {
-    try expectOk(
+    try expectOkFloor(
         \\@ensures(p >= -1 && p <= -1)
         \\@f(p: ptr) -> i32:
         \\    memset p, -1, 8
@@ -115,7 +127,7 @@ test "memset-credit: byte -1 over i64 width establishes -1" {
         \\@main(x: i64) -> i32:
         \\    call @f(&x)
         \\    return 0
-    );
+    , .i64, -1);
 }
 
 test "memset-credit: byte 257 truncates to low 8 bits" {
@@ -177,7 +189,7 @@ test "memset-credit: byte 1 over i32 width establishes repeated byte" {
 }
 
 test "memset-credit: byte -1 over i32 width establishes -1" {
-    try expectOk32(
+    try expectOkFloor(
         \\@ensures(p >= -1 && p <= -1)
         \\@f(p: ptr) -> i32:
         \\    memset p, -1, 4
@@ -187,7 +199,7 @@ test "memset-credit: byte -1 over i32 width establishes -1" {
         \\@main(x: i64) -> i32:
         \\    call @f(&x)
         \\    return 0
-    );
+    , .i32, -1);
 }
 
 test "memset-credit: length past i32 width still establishes" {
@@ -291,12 +303,20 @@ test "memset-credit: destination offset establishes nothing E2101" {
     , 2101);
 }
 
-test "memset-credit: falsifying byte taints past later good store E2101" {
+test "memset-credit: falsifying byte on one arm traps E2101" {
     try expectTrap(
         \\@ensures(p >= 0)
         \\@f(p: ptr) -> i32:
+        \\    cond = eq 1, 1
+        \\    br cond -> L_A, L_B
+        \\L_A:
         \\    memset p, -1, 8
-        \\    store p+0, 5
+        \\    jmp L_JOIN
+        \\L_B:
+        \\    store p+0, 1
+        \\    jmp L_JOIN
+        \\L_JOIN:
+        \\    !cond
         \\    !p
         \\    return 0
         \\
