@@ -800,43 +800,195 @@ fn untaintSubject(tainted: *std.ArrayList([]const u8), name: []const u8) void {
     }
 }
 
-/// Constant value a write establishes for its mutated subject:
-/// `store name+0, <const>` / `atomic_store name, <const>` (offset
-/// absent or +0 only) or a plain assignment `name = <const>`.
-/// Anything else (non-constant value, non-zero offset, expression)
-/// establishes nothing.
-fn constWriteValue(instruction: inst.Instruction) ?i128 {
+/// Local constant bound earlier in the same scan
+/// (contract-constcredit-20261217): a plain assignment of a
+/// resolvable constant records name == value until the name is
+/// mutated or passed to a call, so a later assignment/store from
+/// the name, arithmetic over it, and returning it establish the
+/// same value. The table is per scan: a CFG path scan sees only
+/// assignments on that path, and credit/ret issuance stays gated
+/// on a straight-line (or single-path) scan, so a branch-arm
+/// assignment in the linear fallback never credits.
+const LocalConst = struct { name: []const u8, value: i128 };
+
+fn lookupLocalConst(consts: []const LocalConst, name: []const u8) ?i128 {
+    for (consts) |entry| {
+        if (std.mem.eql(u8, entry.name, name)) return entry.value;
+    }
+    return null;
+}
+
+fn forgetLocalConst(consts: *std.ArrayList(LocalConst), name: []const u8) void {
+    var i: usize = 0;
+    while (i < consts.items.len) {
+        if (std.mem.eql(u8, consts.items[i].name, name)) {
+            _ = consts.swapRemove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn setLocalConst(
+    allocator: std.mem.Allocator,
+    consts: *std.ArrayList(LocalConst),
+    name: []const u8,
+    value: i128,
+) !void {
+    forgetLocalConst(consts, name);
+    try consts.append(allocator, .{ .name = name, .value = value });
+}
+
+fn contractWidthBytes(width: contract_facts.Width) i128 {
+    return switch (width) {
+        .i32 => 4,
+        .i64 => 8,
+    };
+}
+
+/// Resolvable constant operand: an integer literal or a local name
+/// currently bound to a constant in this scan. Anything else
+/// (unknown name, expression, trailing junk) resolves to nothing.
+fn parseConstOperand(text: []const u8, consts: []const LocalConst) ?i128 {
+    const t = std.mem.trim(u8, text, " \t\r");
+    if (t.len == 0) return null;
+    if (std.fmt.parseInt(i128, t, 10)) |value| {
+        return value;
+    } else |_| {}
+    const name = identAt(t, 0) orelse return null;
+    if (name.len != t.len) return null;
+    return lookupLocalConst(consts, name);
+}
+
+/// Resolvable constant expression: a constant operand, or
+/// `add <const>, <const>` / `sub <const>, <const>` over resolvable
+/// operands, wrapped to the contract width like the machine
+/// arithmetic it models. Other operators and non-constant operands
+/// establish nothing.
+fn parseConstExpr(text: []const u8, consts: []const LocalConst, width: contract_facts.Width) ?i128 {
+    const t = std.mem.trim(u8, text, " \t\r");
+    const ops = [_]struct { []const u8, bool }{
+        .{ "add", true },
+        .{ "sub", false },
+    };
+    for (ops) |op| {
+        if (!std.mem.startsWith(u8, t, op[0])) continue;
+        if (t.len <= op[0].len or (t[op[0].len] != 32 and t[op[0].len] != 9)) continue;
+        const rest = t[op[0].len..];
+        const comma = std.mem.indexOfScalar(u8, rest, 44) orelse return null;
+        const lhs = parseConstOperand(rest[0..comma], consts) orelse return null;
+        const rhs = parseConstOperand(rest[comma + 1 ..], consts) orelse return null;
+        return width.wrap(if (op[1]) lhs + rhs else lhs - rhs);
+    }
+    return parseConstOperand(t, consts);
+}
+
+/// Signed byte offset of a write-through destination
+/// (`store name+8, ...` -> 8, `memset name, ...` -> 0), or null
+/// when the destination form does not parse.
+fn writeThroughOffset(raw_text: []const u8) ?i128 {
+    var i: usize = 0;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    const kw = identAt(raw_text, i) orelse return null;
+    i += kw.len;
+    const dest = identAt(raw_text, i) orelse return null;
+    i = std.mem.indexOfPos(u8, raw_text, i, dest) orelse return null;
+    i += dest.len;
+    while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+    if (i < raw_text.len and (raw_text[i] == 43 or raw_text[i] == 45)) {
+        const sign: i128 = if (raw_text[i] == 45) -1 else 1;
+        i += 1;
+        const digits_start = i;
+        while (i < raw_text.len and raw_text[i] >= 48 and raw_text[i] <= 57) i += 1;
+        if (i == digits_start) return null;
+        const magnitude = std.fmt.parseInt(i128, raw_text[digits_start..i], 10) catch return null;
+        return sign * magnitude;
+    }
+    return 0;
+}
+
+/// A store/atomic_store at a positive offset at or past the
+/// subject width writes bytes disjoint from the subject value at
+/// offset +0, so it neither establishes nor destroys the subject:
+/// no credit and no invalidation/taint. Overlapping and negative
+/// offsets keep the conservative mutation treatment (the store
+/// width is not parsed, so a negative offset is never proven
+/// disjoint).
+fn disjointOffsetStore(instruction: inst.Instruction, width: contract_facts.Width) bool {
+    if (instruction.kind != .store and instruction.kind != .atomic_store) return false;
+    const offset = writeThroughOffset(instruction.raw_text) orelse return false;
+    return offset >= contractWidthBytes(width);
+}
+
+/// Store value operand with its optional suffixes: a resolvable
+/// constant, optionally followed by `as <type>` and/or an atomic
+/// ordering word. Any other trailing junk establishes nothing.
+fn parseStoreValue(text: []const u8, consts: []const LocalConst) ?i128 {
+    var tokens = std.mem.tokenizeAny(u8, text, " \t\r");
+    const first = tokens.next() orelse return null;
+    const value = parseConstOperand(first, consts) orelse return null;
+    var tok = tokens.next();
+    if (tok) |word| {
+        if (std.mem.eql(u8, word, "as")) {
+            const type_word = tokens.next() orelse return null;
+            const type_name = identAt(type_word, 0) orelse return null;
+            if (type_name.len != type_word.len) return null;
+            tok = tokens.next();
+        }
+    }
+    if (tok) |word| {
+        const orderings = [_][]const u8{ "relaxed", "acquire", "release", "acq_rel", "seq_cst" };
+        var known = false;
+        for (orderings) |ordering| {
+            if (std.mem.eql(u8, word, ordering)) known = true;
+        }
+        if (!known) return null;
+        if (tokens.next() != null) return null;
+    }
+    return value;
+}
+
+/// Constant value a plain assignment establishes for its bound
+/// name (`name = <const expr>`, type-annotated left value
+/// included), or null for any other right-hand side.
+fn assignedConstValue(instruction: inst.Instruction, consts: []const LocalConst, width: contract_facts.Width) ?i128 {
+    if (assignedSubjectName(instruction.raw_text) == null) return null;
+    const eq = std.mem.indexOfScalar(u8, instruction.raw_text, 61) orelse return null;
+    return parseConstExpr(instruction.raw_text[eq + 1 ..], consts, width);
+}
+
+/// Constant value a write establishes for its mutated subject
+/// (contract-constcredit-20261217 expansion): `store name+0,
+/// <const>` / `atomic_store name, <const>` (offset absent or +0
+/// only, value a resolvable constant with optional `as <type>` /
+/// ordering suffix), `memset name, 0, <len>` with len covering the
+/// contract width (establishes zero; a non-zero byte or a short
+/// length establishes nothing), or a plain assignment of a
+/// resolvable constant expression. A memcpy/memmove destination
+/// establishes nothing: the source value is not a proven constant.
+/// Anything else (non-constant value, overlapping offset,
+/// unknown operand) establishes nothing.
+fn constWriteValue(instruction: inst.Instruction, consts: []const LocalConst, width: contract_facts.Width) ?i128 {
     const raw_text = instruction.raw_text;
     switch (instruction.kind) {
         .store, .atomic_store => {
-            var i: usize = 0;
-            while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
-            const kw = identAt(raw_text, i) orelse return null;
-            i += kw.len;
-            const dest = identAt(raw_text, i) orelse return null;
-            i = std.mem.indexOfPos(u8, raw_text, i, dest) orelse return null;
-            i += dest.len;
-            while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
-            if (i < raw_text.len and (raw_text[i] == 43 or raw_text[i] == 45)) {
-                const sign = raw_text[i];
-                i += 1;
-                const digits_start = i;
-                while (i < raw_text.len and raw_text[i] >= 48 and raw_text[i] <= 57) i += 1;
-                if (i == digits_start) return null;
-                const offset_value = std.fmt.parseInt(i128, raw_text[digits_start..i], 10) catch return null;
-                if (sign != 43 or offset_value != 0) return null;
-                while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
-            }
-            if (i >= raw_text.len or raw_text[i] != 44) return null;
-            const value_text = std.mem.trim(u8, raw_text[i + 1 ..], " \t\r");
-            return std.fmt.parseInt(i128, value_text, 10) catch null;
+            const offset = writeThroughOffset(raw_text) orelse return null;
+            if (offset != 0) return null;
+            const comma = std.mem.indexOfScalar(u8, raw_text, 44) orelse return null;
+            return parseStoreValue(raw_text[comma + 1 ..], consts);
         },
-        else => {
-            if (assignedSubjectName(raw_text) == null) return null;
-            const eq = std.mem.indexOfScalar(u8, raw_text, 61) orelse return null;
-            const value_text = std.mem.trim(u8, raw_text[eq + 1 ..], " \t\r");
-            return std.fmt.parseInt(i128, value_text, 10) catch null;
+        .memset => {
+            const offset = writeThroughOffset(raw_text) orelse return null;
+            if (offset != 0) return null;
+            const comma = std.mem.indexOfScalar(u8, raw_text, 44) orelse return null;
+            const rest = raw_text[comma + 1 ..];
+            const comma2 = std.mem.indexOfScalar(u8, rest, 44) orelse return null;
+            const byte = parseConstOperand(rest[0..comma2], consts) orelse return null;
+            const len = parseConstOperand(rest[comma2 + 1 ..], consts) orelse return null;
+            if (byte != 0 or len < contractWidthBytes(width)) return null;
+            return 0;
         },
+        else => return assignedConstValue(instruction, consts, width),
     }
 }
 
@@ -2113,12 +2265,17 @@ fn checkContractOnce(
     // scan cannot distinguish. Unused in main mode.
     var tainted: std.ArrayList([]const u8) = .empty;
     defer tainted.deinit(allocator);
+    // Local constants bound in this scan (contract-constcredit-
+    // 20261217), forgotten on mutation or call-argument use.
+    var local_consts: std.ArrayList(LocalConst) = .empty;
+    defer local_consts.deinit(allocator);
     // A single CFG path is a straight-line sequence by construction
     // (contract-cfgbody-20261217); only the linear fallback needs
-    // the control-flow detection below.
+    // the control-flow detection below. Main mode needs it too for
+    // ret-via-local-constant issuance.
     var straight_line = true;
     var return_count: usize = 0;
-    if (mode == .body and !path_scan) {
+    if (!path_scan) {
         for (instructions) |instruction| {
             switch (instruction.kind) {
                 .br, .br_null, .jmp, .early_return, .try_ => straight_line = false,
@@ -2135,14 +2292,22 @@ fn checkContractOnce(
                 resolveAliasRoot(aliases.items, raw_name)
             else
                 raw_name;
+            // A disjoint positive-offset store touches neither the
+            // subject value nor the destination binding
+            // (contract-constcredit-20261217).
+            const disjoint = disjointOffsetStore(instruction, options.contract_width);
+            if (!disjoint) {
+                forgetLocalConst(&local_consts, raw_name);
+                forgetLocalConst(&local_consts, name);
+            }
             const consumption = instruction.kind == .move_ or instruction.kind == .release;
-            if (!(mode == .body and consumption) and isContractSubject(options, name, mode)) {
+            if (!disjoint and !(mode == .body and consumption) and isContractSubject(options, name, mode)) {
                 registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
                     return contractTrap(err, raw_text, "contract subject invalidation failed");
                 };
                 if (mode == .body and !std.mem.eql(u8, name, "ret") and isEnsuresSubject(options, name)) {
                     const credit: ?i128 = if (straight_line and (path_scan or !isTainted(tainted.items, name)))
-                        constWriteValue(instruction)
+                        constWriteValue(instruction, local_consts.items, options.contract_width)
                     else
                         null;
                     if (credit) |value| {
@@ -2201,6 +2366,10 @@ fn checkContractOnce(
                 var iter = iter0;
                 while (iter.next()) |arg_name| {
                     const name = resolveAliasRoot(aliases.items, arg_name);
+                    // A name handed to a call is no longer a proven
+                    // local constant (contract-constcredit-20261217).
+                    forgetLocalConst(&local_consts, arg_name);
+                    forgetLocalConst(&local_consts, name);
                     if (isContractSubject(options, name, mode)) {
                         registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
                             return contractTrap(err, raw_text, "contract subject invalidation failed");
@@ -2269,8 +2438,33 @@ fn checkContractOnce(
             }
             if (!replaced) try aliases.append(allocator, bind);
         }
+        // Record a plain constant assignment as a local constant for
+        // later writes and the return binding in this scan
+        // (contract-constcredit-20261217). Recorded after mutation
+        // handling, so a self-referential right-hand side never
+        // resolves through the name being bound.
+        if (assignedSubjectName(instruction.raw_text)) |assigned| {
+            if (assignedConstValue(instruction, local_consts.items, options.contract_width)) |value| {
+                try setLocalConst(allocator, &local_consts, assigned, value);
+            }
+        }
     }
     if (bind_ret) |term| {
+        // Ret via a local constant (contract-constcredit-20261217):
+        // returning a name bound to a proven constant in a
+        // straight-line (or single-path) scan issues name == const
+        // alongside the ret binding, so ensures over ret discharge
+        // against the actual value. A control-flow linear scan
+        // issues nothing: the assignment may be on another arm.
+        if (straight_line) {
+            if (term.var_name) |returned| {
+                if (lookupLocalConst(local_consts.items, returned)) |value| {
+                    _ = registry.issue(stamp, .{ .lhs = .{ .var_name = returned }, .op = .eq, .rhs = .{ .const_value = value } }, "contract-constcredit") catch |err| {
+                        return contractTrap(err, raw_text, "contract ret local constant rejected at issuance");
+                    };
+                }
+            }
+        }
         _ = registry.issue(stamp, .{ .lhs = .{ .var_name = "ret" }, .op = .eq, .rhs = term }, "contract-ret") catch |err| {
             return contractTrap(err, raw_text, "contract ret binding rejected at issuance");
         };
