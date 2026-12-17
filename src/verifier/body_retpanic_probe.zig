@@ -85,3 +85,4 @@ test "body retpanic: constant return no attributes regression" {
         \\    return 0
     );
 }
+

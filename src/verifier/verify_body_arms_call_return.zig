@@ -310,7 +310,11 @@ pub fn armReturn(vb: *VerifyBodyCtx, item: inst.Instruction, classified: classif
     _ = classified;
     if (item.operands[0] == .reg) {
         const ret_id = item.operands[0].reg;
-        const ret_name = vb.current_scope.?.nameOf(&vb.metadata.symbols, ret_id) orelse vb.metadata.symbols.lookupName(vb.current_scope.?.globalId(ret_id)) orelse item.operands[0].text;
+        // operands[0] is .reg here; never fall back to its .text
+        // field (union access panic when the returned name is not
+        // in the symbol table, e.g. parameter return under
+        // attribute lines). Empty name matches other fallbacks.
+        const ret_name = vb.current_scope.?.nameOf(&vb.metadata.symbols, ret_id) orelse vb.metadata.symbols.lookupName(vb.current_scope.?.globalId(ret_id)) orelse "";
         const idx: usize = @intCast(ret_id);
         if (readCheck(item, vb.current_function_text, vb.current_is_ffi_wrapper, ret_name, ret_id, vb.state, vb.flags)) |tr| {
             return tr;

@@ -55,6 +55,23 @@ pub fn emitParsedLine(
     current_package_hash: ?[32]u8,
 ) !void {
     if (instructions.items.len >= max_expanded_instructions) return error.MacroExpansionBudget;
+    // body-retpanic-20261217: @requires/@ensures attribute lines pass
+    // through before classification. Lines containing >=, <= or ==
+    // otherwise classify as assign and allocate registers, shifting
+    // later register ids so a returned parameter/body name no longer
+    // resolves in the verifier symbol table (armReturn panic /
+    // unknown_register). Same raw label-kind shape as the .unknown
+    // branch below; the verifier extracts and filters them.
+    {
+        const t = std.mem.trim(u8, raw_line, " \t\r\n");
+        if (std.mem.startsWith(u8, t, "@requires") or std.mem.startsWith(u8, t, "@ensures")) {
+            try appendNullLoc(loc_table);
+            const raw_copy = try ownText(allocator, owned_text, raw_line);
+            const inst = common_instruction.makeInstruction(.label, source_line, @intCast(instructions.items.len), null, raw_copy);
+            try instructions.append(inst);
+            return;
+        }
+    }
     const classified = classifier.classifyLine(raw_line);
     switch (classified.kind) {
         .blank_or_comment, .version => {},
