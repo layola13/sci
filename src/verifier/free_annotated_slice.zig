@@ -1006,9 +1006,13 @@ fn memCopyValue(
 /// contract-memcpy-20261217): `store name+0, <const>` /
 /// `atomic_store name, <const>` (offset absent or +0 only, value
 /// a resolvable constant with optional `as <type>` / ordering
-/// suffix), `memset name, 0, <len>` with len covering the
-/// contract width (establishes zero; a non-zero byte or a short
-/// length establishes nothing), `memcpy`/`memmove` from a source
+/// suffix), `memset name, <byte>, <len>` with a resolvable byte
+/// and len covering the contract width (establishes the byte,
+/// truncated to its low 8 bits as in the llvm.memset intrinsic
+/// the SA primitive lowers to, repeated across the width and
+/// signed-wrapped; contract-memset-20261217; a short length or
+/// an unknown byte establishes nothing), `memcpy`/`memmove`
+/// from a source
 /// whose pointee constant is proven in this scan (see
 /// memCopyValue), or a plain assignment of a resolvable constant
 /// expression. Anything else (non-constant value, overlapping
@@ -1036,8 +1040,13 @@ fn constWriteValue(
             const comma2 = std.mem.indexOfScalar(u8, rest, 44) orelse return null;
             const byte = parseConstOperand(rest[0..comma2], consts) orelse return null;
             const len = parseConstOperand(rest[comma2 + 1 ..], consts) orelse return null;
-            if (byte != 0 or len < contractWidthBytes(width)) return null;
-            return 0;
+            if (len < contractWidthBytes(width)) return null;
+            const repeated_byte = @mod(byte, 256);
+            const repeated = switch (width) {
+                .i32 => repeated_byte * 0x01010101,
+                .i64 => repeated_byte * 0x0101010101010101,
+            };
+            return width.wrap(repeated);
         },
         .memcpy, .memmove => return memCopyValue(instruction, consts, pointees, aliases, width),
         else => return assignedConstValue(instruction, consts, width),
