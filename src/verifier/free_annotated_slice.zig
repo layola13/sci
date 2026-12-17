@@ -715,6 +715,130 @@ fn isSubjectName(options: VerifyOptions, name: []const u8) bool {
     return false;
 }
 
+/// Callee body re-verification (contract-reverify-20261217, muse
+/// 58544): each summarized callee body in the stream is checked once
+/// with its @requires as entry facts and its bound @ensures atoms as
+/// discharge obligations, so a body violating its own @ensures traps
+/// loudly instead of restoring a caller fact it broke (the callee
+/// segment's trusted-summary residual). In body mode an ensures
+/// subject is also a contract subject: a constant store/assignment
+/// through it in a straight-line body re-establishes subject ==
+/// const, a summarized nested call whose ensures mention it
+/// re-establishes it, and any other mutation (non-constant write,
+/// control-flow body, unre-establishing call) taints it for the rest
+/// of the scan, so the obligation cannot discharge. Move/release
+/// consumption of a parameter is not a value mutation in body mode
+/// (the pointee value the ensures speaks about is unchanged); the
+/// main scan keeps the assign-segment invalidation unchanged.
+/// Ensures atoms naming an unbound variable are skipped here exactly
+/// as at the call site (never issued there either). A summary with
+/// no body in the stream traps E2103, never silently trusted.
+/// Recursion consults the summary at the recursive call (induction
+/// over the body being checked); each summary is re-verified once,
+/// so there is no re-verification recursion.
+const ContractMode = enum { main, body };
+
+fn comparisonMentionsName(cmp: contract_facts.Comparison, name: []const u8) bool {
+    if (cmp.lhs.var_name) |n| if (std.mem.eql(u8, n, name)) return true;
+    if (cmp.rhs.var_name) |n| if (std.mem.eql(u8, n, name)) return true;
+    return false;
+}
+
+fn isEnsuresSubject(options: VerifyOptions, name: []const u8) bool {
+    for (options.contract_requires) |req| {
+        if (comparisonMentionsName(req, name)) return true;
+    }
+    return false;
+}
+
+fn isContractSubject(options: VerifyOptions, name: []const u8, mode: ContractMode) bool {
+    if (isSubjectName(options, name)) return true;
+    return mode == .body and isEnsuresSubject(options, name);
+}
+
+fn isTainted(tainted: []const []const u8, name: []const u8) bool {
+    for (tainted) |entry| {
+        if (std.mem.eql(u8, entry, name)) return true;
+    }
+    return false;
+}
+
+fn taintSubject(
+    allocator: std.mem.Allocator,
+    tainted: *std.ArrayList([]const u8),
+    name: []const u8,
+) !void {
+    if (!isTainted(tainted.items, name)) try tainted.append(allocator, name);
+}
+
+/// Constant value a write establishes for its mutated subject:
+/// `store name+0, <const>` / `atomic_store name, <const>` (offset
+/// absent or +0 only) or a plain assignment `name = <const>`.
+/// Anything else (non-constant value, non-zero offset, expression)
+/// establishes nothing.
+fn constWriteValue(instruction: inst.Instruction) ?i128 {
+    const raw_text = instruction.raw_text;
+    switch (instruction.kind) {
+        .store, .atomic_store => {
+            var i: usize = 0;
+            while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+            const kw = identAt(raw_text, i) orelse return null;
+            i += kw.len;
+            const dest = identAt(raw_text, i) orelse return null;
+            i = std.mem.indexOfPos(u8, raw_text, i, dest) orelse return null;
+            i += dest.len;
+            while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+            if (i < raw_text.len and (raw_text[i] == 43 or raw_text[i] == 45)) {
+                const sign = raw_text[i];
+                i += 1;
+                const digits_start = i;
+                while (i < raw_text.len and raw_text[i] >= 48 and raw_text[i] <= 57) i += 1;
+                if (i == digits_start) return null;
+                const offset_value = std.fmt.parseInt(i128, raw_text[digits_start..i], 10) catch return null;
+                if (sign != 43 or offset_value != 0) return null;
+                while (i < raw_text.len and (raw_text[i] == 32 or raw_text[i] == 9)) i += 1;
+            }
+            if (i >= raw_text.len or raw_text[i] != 44) return null;
+            const value_text = std.mem.trim(u8, raw_text[i + 1 ..], " \t\r");
+            return std.fmt.parseInt(i128, value_text, 10) catch null;
+        },
+        else => {
+            if (assignedSubjectName(raw_text) == null) return null;
+            const eq = std.mem.indexOfScalar(u8, raw_text, 61) orelse return null;
+            const value_text = std.mem.trim(u8, raw_text[eq + 1 ..], " \t\r");
+            return std.fmt.parseInt(i128, value_text, 10) catch null;
+        },
+    }
+}
+
+/// Does subject == value falsify an ensures atom that is fully
+/// evaluable from that equality alone? Such a write taints the
+/// subject: a later good write in scan order may be another branch
+/// arm, so it must not re-establish the obligation.
+fn constFalsifiesEnsures(options: VerifyOptions, name: []const u8, value: i128) bool {
+    for (options.contract_requires) |req| {
+        const lhs = termValueWith(req.lhs, name, value) orelse continue;
+        const rhs = termValueWith(req.rhs, name, value) orelse continue;
+        const holds = switch (req.op) {
+            .lt => lhs < rhs,
+            .le => lhs <= rhs,
+            .gt => lhs > rhs,
+            .ge => lhs >= rhs,
+            .eq => lhs == rhs,
+            .ne => lhs != rhs,
+        };
+        if (!holds) return true;
+    }
+    return false;
+}
+
+fn termValueWith(term: contract_facts.Term, name: []const u8, value: i128) ?i128 {
+    if (term.var_name) |n| {
+        return if (std.mem.eql(u8, n, name)) value else null;
+    }
+    return term.const_value;
+}
+
 /// Callee summary (contract-callee-20261217, muse 58484): attribute
 /// lines before a called function are that callee's summary instead
 /// of the global merge (attribute lines before an uncalled function
@@ -727,8 +851,8 @@ fn isSubjectName(options: VerifyOptions, name: []const u8) bool {
 /// ensures re-establishing the caller predicate restores it. An
 /// ensures atom that cannot substitute (unknown variable, or `ret`
 /// without a result binding) is skipped, leaving the conservative
-/// invalidation in place. The summary is trusted, not re-verified
-/// against the callee body (modular contract assumption, CB135);
+/// invalidation in place. The summary is re-verified against the
+/// callee body (contract-reverify-20261217) before the main scan;
 /// a callee without a summary, and call_indirect, keep the
 /// unconditional invalidation. No attributes = zero change.
 fn callTargetName(raw_text: []const u8) ?[]const u8 {
@@ -914,13 +1038,19 @@ fn checkContract(
     options: VerifyOptions,
     instructions: []const inst.Instruction,
     raw_text: []const u8,
-) !?trap.TrapReport {
+    mode: ContractMode,
+) std.mem.Allocator.Error!?trap.TrapReport {
     if (options.contract_facts.len == 0 and options.contract_requires.len == 0 and options.contract_callees.len == 0) return null;
+    if (mode == .main and options.contract_callees.len != 0) {
+        if (try reverifyCalleeSummaries(allocator, options, instructions)) |report| {
+            return report;
+        }
+    }
     var has_ret_req = false;
     for (options.contract_requires) |req| {
         if (comparisonMentionsRet(req)) has_ret_req = true;
     }
-    if (!has_ret_req) return checkContractOnce(allocator, options, instructions, raw_text, null);
+    if (!has_ret_req) return checkContractOnce(allocator, options, instructions, raw_text, null, mode);
     var saw_return = false;
     for (instructions) |instruction| {
         if (instruction.kind != .return_) continue;
@@ -928,12 +1058,68 @@ fn checkContract(
         const term = returnOperandTerm(instruction.raw_text) orelse {
             return contractTrap(error.OutsideSubset, instruction.raw_text, "contract ensures over ret has unbindable return operand");
         };
-        if (try checkContractOnce(allocator, options, instructions, raw_text, term)) |report| {
+        if (try checkContractOnce(allocator, options, instructions, raw_text, term, mode)) |report| {
             return report;
         }
     }
     if (!saw_return) {
         return contractTrap(error.OutsideSubset, raw_text, "contract ensures over ret but no return point");
+    }
+    return null;
+}
+
+fn summaryTermBound(term: contract_facts.Term, summary: ContractCalleeSummary) bool {
+    const name = term.var_name orelse return true;
+    if (std.mem.eql(u8, name, "ret")) return true;
+    for (summary.params) |param| {
+        if (std.mem.eql(u8, param, name)) return true;
+    }
+    return false;
+}
+
+/// Re-verify every callee summary against its body in the stream
+/// (contract-reverify-20261217): @requires become entry facts, bound
+/// @ensures atoms become discharge obligations, nested summarized
+/// calls consult their summaries (already re-verified here, once
+/// each; a recursive call consults its own summary as induction).
+/// A summary whose function has no body in the stream traps E2103
+/// instead of being silently trusted.
+fn reverifyCalleeSummaries(
+    allocator: std.mem.Allocator,
+    options: VerifyOptions,
+    instructions: []const inst.Instruction,
+) std.mem.Allocator.Error!?trap.TrapReport {
+    for (options.contract_callees) |summary| {
+        var start: ?usize = null;
+        var end: usize = instructions.len;
+        for (instructions, 0..) |instruction, i| {
+            if (instruction.kind != .func_decl) continue;
+            if (start != null) {
+                end = i;
+                break;
+            }
+            if (try parseFuncHeader(allocator, instruction.raw_text)) |header| {
+                defer allocator.free(header.params);
+                if (std.mem.eql(u8, header.name, summary.name)) start = i;
+            }
+        }
+        const body_start = start orelse {
+            return contractTrap(error.OutsideSubset, summary.name, "contract callee summary has no body in stream to re-verify");
+        };
+        var bound_ensures: std.ArrayList(contract_facts.Comparison) = .empty;
+        defer bound_ensures.deinit(allocator);
+        for (summary.ensures) |ens| {
+            if (summaryTermBound(ens.lhs, summary) and summaryTermBound(ens.rhs, summary)) {
+                try bound_ensures.append(allocator, ens);
+            }
+        }
+        var body_options = options;
+        body_options.contract_facts = summary.requires;
+        body_options.contract_requires = bound_ensures.items;
+        body_options.contract_callees = options.contract_callees;
+        if (try checkContract(allocator, body_options, instructions[body_start..end], instructions[body_start].raw_text, .body)) |report| {
+            return report;
+        }
     }
     return null;
 }
@@ -944,7 +1130,8 @@ fn checkContractOnce(
     instructions: []const inst.Instruction,
     raw_text: []const u8,
     bind_ret: ?contract_facts.Term,
-) !?trap.TrapReport {
+    mode: ContractMode,
+) std.mem.Allocator.Error!?trap.TrapReport {
     var registry = contract_facts.Registry.init(allocator, options.contract_width);
     defer registry.deinit();
     const stamp = contract_facts.checkerStamp();
@@ -958,6 +1145,25 @@ fn checkContractOnce(
     }
     var aliases: std.ArrayList(AliasBind) = .empty;
     defer aliases.deinit(allocator);
+    // Body re-verification state: ensures subjects tainted by a
+    // mutation that does not re-establish them, and whether the body
+    // is straight-line (no branch/jump/early-return/try, at most one
+    // return) so a re-establishing write is on every path the linear
+    // scan cannot distinguish. Unused in main mode.
+    var tainted: std.ArrayList([]const u8) = .empty;
+    defer tainted.deinit(allocator);
+    var straight_line = true;
+    var return_count: usize = 0;
+    if (mode == .body) {
+        for (instructions) |instruction| {
+            switch (instruction.kind) {
+                .br, .br_null, .jmp, .early_return, .try_ => straight_line = false,
+                .return_ => return_count += 1,
+                else => {},
+            }
+        }
+        if (return_count > 1) straight_line = false;
+    }
     for (instructions) |instruction| {
         const mutated = mutatedSubjectName(instruction);
         if (mutated) |raw_name| {
@@ -965,10 +1171,27 @@ fn checkContractOnce(
                 resolveAliasRoot(aliases.items, raw_name)
             else
                 raw_name;
-            if (isSubjectName(options, name)) {
+            const consumption = instruction.kind == .move_ or instruction.kind == .release;
+            if (!(mode == .body and consumption) and isContractSubject(options, name, mode)) {
                 registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
                     return contractTrap(err, raw_text, "contract subject invalidation failed");
                 };
+                if (mode == .body and !std.mem.eql(u8, name, "ret") and isEnsuresSubject(options, name)) {
+                    const credit: ?i128 = if (straight_line and !isTainted(tainted.items, name))
+                        constWriteValue(instruction)
+                    else
+                        null;
+                    if (credit) |value| {
+                        _ = registry.issue(stamp, .{ .lhs = .{ .var_name = name }, .op = .eq, .rhs = .{ .const_value = value } }, "contract-reverify") catch |err| {
+                            return contractTrap(err, instruction.raw_text, "contract callee body constant write rejected at issuance");
+                        };
+                        if (constFalsifiesEnsures(options, name, value)) {
+                            try taintSubject(allocator, &tainted, name);
+                        }
+                    } else {
+                        try taintSubject(allocator, &tainted, name);
+                    }
+                }
             }
         }
         if (instruction.kind == .call or instruction.kind == .call_indirect) {
@@ -1012,10 +1235,28 @@ fn checkContractOnce(
                 var iter = iter0;
                 while (iter.next()) |arg_name| {
                     const name = resolveAliasRoot(aliases.items, arg_name);
-                    if (isSubjectName(options, name)) {
+                    if (isContractSubject(options, name, mode)) {
                         registry.invalidateSubject(stamp, name, instruction.raw_text) catch |err| {
                             return contractTrap(err, raw_text, "contract subject invalidation failed");
                         };
+                        if (mode == .body and !std.mem.eql(u8, name, "ret") and isEnsuresSubject(options, name)) {
+                            // A summarized nested call whose ensures
+                            // mention the subject re-establishes it in
+                            // a straight-line body; anything else
+                            // taints it (contract-reverify).
+                            var reestablishes = false;
+                            if (straight_line and !isTainted(tainted.items, name)) {
+                                if (summary) |sum| {
+                                    const result_name = assignedSubjectName(instruction.raw_text);
+                                    for (sum.ensures) |ens| {
+                                        if (substituteSummaryCmp(ens, sum, arg_roots.items, result_name)) |substituted| {
+                                            if (comparisonMentionsName(substituted, name)) reestablishes = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if (!reestablishes) try taintSubject(allocator, &tainted, name);
+                        }
                     }
                 }
             }
@@ -1023,6 +1264,21 @@ fn checkContractOnce(
                 const result_name = assignedSubjectName(instruction.raw_text);
                 for (sum.ensures) |ens| {
                     const substituted = substituteSummaryCmp(ens, sum, arg_roots.items, result_name) orelse continue;
+                    if (mode == .body) {
+                        // No ensures credit in a control-flow body,
+                        // and none for a tainted subject: the linear
+                        // scan cannot tell which arm re-established
+                        // it (contract-reverify).
+                        if (!straight_line) continue;
+                        var mentions_tainted = false;
+                        if (substituted.lhs.var_name) |n| if (isTainted(tainted.items, n)) {
+                            mentions_tainted = true;
+                        };
+                        if (substituted.rhs.var_name) |n| if (isTainted(tainted.items, n)) {
+                            mentions_tainted = true;
+                        };
+                        if (mentions_tainted) continue;
+                    }
                     _ = registry.issue(stamp, substituted, "contract-callee") catch |err| {
                         return contractTrap(err, instruction.raw_text, "contract callee ensures rejected at issuance");
                     };
@@ -1268,7 +1524,7 @@ pub fn verifyWithOptions(
     if (options.stage_reporter) |reporter| reporter.report("start", 0, instructions.len);
 
     if (instructions.len == 0) {
-        if (try checkContract(allocator, options, &.{}, "")) |report| {
+        if (try checkContract(allocator, options, &.{}, "", .main)) |report| {
             return .{ .trap = report };
         }
         const symbols = symbol.SymbolTable.init(allocator);
@@ -1335,7 +1591,7 @@ pub fn verifyWithOptions(
     switch (body_result) {
         .trap => |report| return .{ .trap = report },
         .ok => |body| {
-            if (try checkContract(allocator, options, instructions, instructions[0].raw_text)) |report| {
+            if (try checkContract(allocator, options, instructions, instructions[0].raw_text, .main)) |report| {
                 freeAnnotatedSlice(allocator, body.annotated);
                 return .{ .trap = report };
             }
