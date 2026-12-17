@@ -118,8 +118,11 @@ test "neg-offset: disjoint negative store with as i64 preserves subject" {
     , "store p+8", "    store p-16, -1 as i64");
 }
 
-test "neg-offset: disjoint negative atomic_store preserves subject" {
-    try expectOkMutated(
+test "neg-offset: atomic_store negative form is forbidden syntax" {
+    // The atomic layer re-parses the address (plus-only), so the
+    // negative atomic_store form is rejected before contract
+    // pricing can apply; registering, not expanding syntax.
+    const result = try runMutated(
         \\@requires(p >= 0)
         \\@ensures(p >= 0)
         \\@f(p: ptr) -> i32:
@@ -131,6 +134,13 @@ test "neg-offset: disjoint negative atomic_store preserves subject" {
         \\    call @f(&x)
         \\    return 0
     , "atomic_store p+8", "    atomic_store p-16, -1 as i64");
+    switch (result) {
+        .trap => |report| {
+            try testing.expectEqual(trap.Trap.forbidden_syntax, report.trap);
+            try testing.expectEqual(@as(?u32, 1001), report.trap_code);
+        },
+        .ok => return error.TestUnexpectedResult,
+    }
 }
 
 test "neg-offset: interval ending one byte before zero preserves" {

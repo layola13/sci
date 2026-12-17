@@ -907,17 +907,52 @@ fn writeThroughOffset(raw_text: []const u8) ?i128 {
     return 0;
 }
 
+/// Byte width of a store/atomic_store value from its explicit
+/// as-type suffix, or null when the suffix is absent or the
+/// type name has no known fixed width (contract-negoffset-
+/// 20261217). The value itself need not be constant; only the
+/// written interval is priced.
+fn storeTypeWidth(raw_text: []const u8) ?i128 {
+    const comma = std.mem.indexOfScalar(u8, raw_text, 44) orelse return null;
+    var tokens = std.mem.tokenizeAny(u8, raw_text[comma + 1 ..], " \t\r");
+    while (tokens.next()) |word| {
+        if (!std.mem.eql(u8, word, "as")) continue;
+        const type_word = tokens.next() orelse return null;
+        const widths = [_]struct { []const u8, i128 }{
+            .{ "i8", 1 },   .{ "u8", 1 },   .{ "bool", 1 },
+            .{ "i16", 2 },  .{ "u16", 2 },  .{ "f16", 2 },
+            .{ "i32", 4 },  .{ "u32", 4 },  .{ "f32", 4 },
+            .{ "i64", 8 },  .{ "u64", 8 },  .{ "f64", 8 },
+            .{ "usize", 8 }, .{ "isize", 8 }, .{ "ptr", 8 },
+            .{ "i128", 16 }, .{ "u128", 16 },
+        };
+        for (widths) |entry| {
+            if (std.mem.eql(u8, type_word, entry[0])) return entry[1];
+        }
+        return null;
+    }
+    return null;
+}
+
 /// A store/atomic_store at a positive offset at or past the
 /// subject width writes bytes disjoint from the subject value at
 /// offset +0, so it neither establishes nor destroys the subject:
-/// no credit and no invalidation/taint. Overlapping and negative
-/// offsets keep the conservative mutation treatment (the store
-/// width is not parsed, so a negative offset is never proven
-/// disjoint).
+/// no credit and no invalidation/taint. On the negative side
+/// (contract-negoffset-20261217) disjointness is credited only
+/// when the store width is provable from an explicit
+/// as-type suffix and the whole written interval ends strictly before
+/// offset +0; an edge-touching or overlapping interval, a
+/// missing suffix and an unknown type keep the conservative
+/// mutation treatment. The SA surface syntax has no
+/// negative-offset address form today, so this prices the
+/// verifier raw_text form only and adds no syntax.
 fn disjointOffsetStore(instruction: inst.Instruction, width: contract_facts.Width) bool {
     if (instruction.kind != .store and instruction.kind != .atomic_store) return false;
     const offset = writeThroughOffset(instruction.raw_text) orelse return false;
-    return offset >= contractWidthBytes(width);
+    if (offset >= contractWidthBytes(width)) return true;
+    if (offset >= 0) return false;
+    const store_width = storeTypeWidth(instruction.raw_text) orelse return false;
+    return offset + store_width < 0;
 }
 
 /// Store value operand with its optional suffixes: a resolvable
@@ -2362,7 +2397,7 @@ fn checkContractOnce(
                 resolveAliasRoot(aliases.items, raw_name)
             else
                 raw_name;
-            // A disjoint positive-offset store touches neither the
+            // A disjoint offset store touches neither the
             // subject value nor the destination binding
             // (contract-constcredit-20261217).
             const disjoint = disjointOffsetStore(instruction, options.contract_width);
