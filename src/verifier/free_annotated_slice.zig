@@ -1120,11 +1120,22 @@ fn returnOperandTerm(raw_text: []const u8) ?contract_facts.Term {
 /// instead of one conjunction for every back edge. A segment
 /// ending at a back edge owes the atoms bound to that back edge's
 /// head(s); a segment starting at a head assumes the atoms bound
-/// to that head; other loops' atoms are neither owed nor assumed
-/// (conservative). A label that is not a loop head in the callee
+/// to that head. A label that is not a loop head in the callee
 /// body traps E2103 at re-verification, never silently applied to
 /// another loop. Plain @invariant(P) still applies at every back
 /// edge, and the linear fallback owes every invariant atom.
+/// Other-loop atoms (contract-otherloop-20261217, muse 58907):
+/// when one head's interval [head, last back edge] strictly
+/// contains another's, the enclosing head's atoms join the
+/// enclosed head's segments both as entry facts (segments
+/// starting at the enclosed head) and as obligations (segments
+/// ending at a back edge to the enclosed head), so an exit proof
+/// may use the enclosing invariant and an inner establishment may
+/// use the outer hypothesis, while the enclosing invariant must
+/// hold at enclosed head arrivals and be preserved across
+/// enclosed iterations -- assumption paired with obligation,
+/// never assumed without basis. Sibling loops (neither interval
+/// contains the other) neither owe nor assume each other's atoms.
 const max_cfg_paths: usize = 64;
 const max_cfg_instructions: usize = 4096;
 const max_back_edges: usize = 4;
@@ -1474,6 +1485,115 @@ fn appendLoopAtoms(
     }
 }
 
+/// One loop head's interval in a body slice
+/// (contract-otherloop-20261217): the head label instruction and
+/// the last back-edge instruction targeting it.
+const LoopHeadInterval = struct {
+    label: []const u8,
+    head_index: usize,
+    last_back_index: usize,
+};
+
+/// Head intervals for every back-edge target in the body slice,
+/// one per distinct head label (first label definition, the same
+/// head definition enumerateCfgPaths uses). Caller frees.
+fn loopHeadIntervals(
+    allocator: std.mem.Allocator,
+    instructions: []const inst.Instruction,
+) std.mem.Allocator.Error![]LoopHeadInterval {
+    const labels = try allocator.alloc(?[]const u8, instructions.len);
+    defer allocator.free(labels);
+    for (instructions, 0..) |instruction, i| {
+        labels[i] = if (instruction.kind == .label) labelNameOf(instruction.raw_text) else null;
+    }
+    var intervals: std.ArrayList(LoopHeadInterval) = .empty;
+    errdefer intervals.deinit(allocator);
+    for (instructions, 0..) |instruction, i| {
+        var names: [2]?[]const u8 = .{ null, null };
+        var name_count: usize = 0;
+        switch (instruction.kind) {
+            .jmp => {
+                if (jumpTarget(instruction.raw_text)) |name| {
+                    names[0] = name;
+                    name_count = 1;
+                }
+            },
+            .br, .br_null => {
+                if (branchTargets(instruction.raw_text, &names)) name_count = 2;
+            },
+            else => {},
+        }
+        for (names[0..name_count]) |maybe_name| {
+            const name = maybe_name.?;
+            const target = labelIndexOf(labels, name) orelse continue;
+            if (target > i) continue;
+            var seen = false;
+            for (intervals.items) |*interval| {
+                if (std.mem.eql(u8, interval.label, name)) {
+                    if (i > interval.last_back_index) interval.last_back_index = i;
+                    seen = true;
+                }
+            }
+            if (!seen) try intervals.append(allocator, .{
+                .label = name,
+                .head_index = target,
+                .last_back_index = i,
+            });
+        }
+    }
+    return intervals.toOwnedSlice(allocator);
+}
+
+/// Does the head interval of `outer_label` strictly contain the
+/// head interval of `inner_label` (contract-otherloop-20261217)?
+/// Overlapping but unnested intervals enclose neither way, so
+/// sibling and irreducible shapes assume nothing across loops.
+fn headEncloses(intervals: []const LoopHeadInterval, outer_label: []const u8, inner_label: []const u8) bool {
+    var outer: ?LoopHeadInterval = null;
+    var inner: ?LoopHeadInterval = null;
+    for (intervals) |interval| {
+        if (std.mem.eql(u8, interval.label, outer_label)) outer = interval;
+        if (std.mem.eql(u8, interval.label, inner_label)) inner = interval;
+    }
+    const o = outer orelse return false;
+    const n = inner orelse return false;
+    return o.head_index < n.head_index and n.last_back_index < o.last_back_index;
+}
+
+fn appendLoopAtomsOnce(
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(contract_facts.Comparison),
+    options: VerifyOptions,
+    label: []const u8,
+    seen: *std.ArrayList([]const u8),
+) std.mem.Allocator.Error!void {
+    for (seen.items) |seen_label| {
+        if (std.mem.eql(u8, seen_label, label)) return;
+    }
+    try seen.append(allocator, label);
+    try appendLoopAtoms(allocator, list, options, label);
+}
+
+/// Append the per-loop invariant atoms bound to one loop head
+/// label plus the atoms bound to every head whose interval
+/// strictly contains it (contract-otherloop-20261217), each label
+/// once per segment list.
+fn appendLoopAtomsWithEnclosing(
+    allocator: std.mem.Allocator,
+    list: *std.ArrayList(contract_facts.Comparison),
+    options: VerifyOptions,
+    intervals: []const LoopHeadInterval,
+    label: []const u8,
+    seen: *std.ArrayList([]const u8),
+) std.mem.Allocator.Error!void {
+    try appendLoopAtomsOnce(allocator, list, options, label, seen);
+    for (intervals) |interval| {
+        if (headEncloses(intervals, interval.label, label)) {
+            try appendLoopAtomsOnce(allocator, list, options, interval.label, seen);
+        }
+    }
+}
+
 fn checkContract(
     allocator: std.mem.Allocator,
     options: VerifyOptions,
@@ -1523,25 +1643,39 @@ fn checkContract(
             // back edge owes the atoms bound to that back edge's
             // head(s) on top of the ensures and any plain
             // @invariant; a segment starting at a head assumes the
-            // atoms bound to that head. Other loops' atoms are
-            // neither owed nor assumed on the segment (conservative:
-            // an exit proof needing an enclosing loop's invariant
-            // over-rejects, never silently accepts).
+            // atoms bound to that head. Other-loop atoms
+            // (contract-otherloop-20261217): atoms bound to a head
+            // whose interval strictly contains the segment head's
+            // interval join both sides -- assumed on segments
+            // starting at the enclosed head, owed on segments
+            // ending at a back edge to the enclosed head -- so an
+            // exit proof may use the enclosing invariant while the
+            // enclosing invariant must hold at enclosed head
+            // arrivals and be preserved across enclosed
+            // iterations. Sibling loops' atoms are neither owed
+            // nor assumed (conservative: no assumption without a
+            // covering establishment/preservation segment).
+            const head_intervals = try loopHeadIntervals(allocator, instructions);
+            defer allocator.free(head_intervals);
             var saw_return = false;
             for (paths) |path| {
                 var invariant_obligations: std.ArrayList(contract_facts.Comparison) = .empty;
                 defer invariant_obligations.deinit(allocator);
                 try invariant_obligations.appendSlice(allocator, ensures_no_ret.items);
                 try invariant_obligations.appendSlice(allocator, options.contract_invariant);
+                var owed_labels: std.ArrayList([]const u8) = .empty;
+                defer owed_labels.deinit(allocator);
                 for (path.back_labels) |maybe_label| {
-                    if (maybe_label) |label| try appendLoopAtoms(allocator, &invariant_obligations, options, label);
+                    if (maybe_label) |label| try appendLoopAtomsWithEnclosing(allocator, &invariant_obligations, options, head_intervals, label, &owed_labels);
                 }
                 var invariant_facts: std.ArrayList(contract_facts.Comparison) = .empty;
                 defer invariant_facts.deinit(allocator);
                 try invariant_facts.appendSlice(allocator, options.contract_facts);
                 try invariant_facts.appendSlice(allocator, ensures_no_ret.items);
                 try invariant_facts.appendSlice(allocator, options.contract_invariant);
-                if (path.head_label) |label| try appendLoopAtoms(allocator, &invariant_facts, options, label);
+                var assumed_labels: std.ArrayList([]const u8) = .empty;
+                defer assumed_labels.deinit(allocator);
+                if (path.head_label) |label| try appendLoopAtomsWithEnclosing(allocator, &invariant_facts, options, head_intervals, label, &assumed_labels);
                 var path_options = options;
                 switch (path.kind) {
                     .acyclic => {},
